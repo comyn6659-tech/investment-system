@@ -18,8 +18,8 @@ import pytest
 
 from engine.financials.annual import AnnualFinancials
 from engine.financials.dividends import DividendRecord, build_dividend_book
-from engine.valuation.ddm import DividendDrivers, value_dividend
-from engine.valuation.discounting import (
+from engine.valuation.model import DividendDrivers, value_dividend
+from engine.valuation.model import (
     TerminalValue,
     annuity_present_value,
     discount_stream,
@@ -28,7 +28,7 @@ from engine.valuation.discounting import (
     present_value,
 )
 from engine.valuation.errors import ValuationError
-from engine.valuation.fcff import (
+from engine.valuation.model import (
     EquityBridge,
     FcffDrivers,
     terminal_from_last_year,

@@ -1,16 +1,4 @@
-"""个股正式结论的只追加账本。
-
-规则（施工单 P6 + 第十一批收尾 T2）：
-- 每条记录：分析日期、代码、政策版本、快照 ID、价格及日期、三档价值、
-  等级、安全边际、结论、起约束条件、记录哈希；
-- 同一标的、同一分析日、同一快照的同类记录重复运行且内容一致 → 跳过；
-- 内容不同 → 冲突，拒绝覆盖；
-- `--check` 重新计算哈希，发现历史被改写即报错；
-- `undetermined` 不写入，除非是「改判为无法判断」：该标的账本中最新一条正式结论
-  （候选买点/等待/回避）在本次评估中变为无法判断时，追加一条
-  `record_type="reversal"` 的记录，带原因码、中文原因、政策版本、快照 ID、分析日
-  与 `reversal_of`（被改判的正式记录 id）；旧记录不改。
-"""
+"""个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。"""
 
 from __future__ import annotations
 
@@ -26,30 +14,20 @@ FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 REVERSAL_TYPE = "reversal"
 FORMAL_TYPE = "formal"
 _REQUIRED_COMMON = (
-    "instrument_id",
-    "code",
-    "analysis_date",
-    "policy_version",
-    "policy_digest",
-    "snapshot_id",
-    "conclusion",
+    "instrument_id", "code", "analysis_date", "policy_version", "policy_digest",
+    "snapshot_id", "conclusion",
 )
 _FORMAL_FIELDS = (
-    "price",
-    "price_date",
-    "values",
-    "grade",
-    "margin_of_safety",
-    "binding_condition",
+    "price", "price_date", "values", "grade", "margin_of_safety", "binding_condition",
 )
 
 
 class ConclusionLedgerError(RuntimeError):
-    """账本不可用或格式非法。"""
+    pass
 
 
 class ConclusionConflict(ConclusionLedgerError):
-    """同一标的、分析日、快照已有不同内容：拒绝覆盖。"""
+    pass
 
 
 @dataclass(frozen=True)
@@ -100,7 +78,6 @@ class ConclusionRecord:
                     "reversal_of": self.reversal_of,
                 }
             )
-        # 第五阶段收尾 D3：新记录带追溯信息；旧记录没有该字段时 record_id 不变。
         if self.trace:
             payload["trace"] = dict(self.trace)
         return payload
@@ -111,10 +88,7 @@ class ConclusionRecord:
 
     def key(self) -> tuple[str, str, str, str, str]:
         return (
-            self.instrument_id,
-            self.analysis_date,
-            self.snapshot_id,
-            self.record_type,
+            self.instrument_id, self.analysis_date, self.snapshot_id, self.record_type,
             self.reversal_of,
         )
 
@@ -343,11 +317,7 @@ class ConclusionLedger:
 
 
 __all__ = [
-    "ConclusionConflict",
-    "ConclusionLedger",
-    "ConclusionLedgerError",
-    "ConclusionRecord",
-    "FORMAL_CONCLUSIONS",
-    "LEDGER_SCHEMA_VERSION",
+    "ConclusionConflict", "ConclusionLedger", "ConclusionLedgerError", "ConclusionRecord",
+    "FORMAL_CONCLUSIONS", "FORMAL_TYPE", "LEDGER_SCHEMA_VERSION", "REVERSAL_TYPE",
     "latest_for_instrument",
 ]

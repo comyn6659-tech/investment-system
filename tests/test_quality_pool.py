@@ -561,8 +561,8 @@ def test_pledge_condition_pass_fail_pending(policy_v11):
 
 
 def test_cycle_marker_matches_policy_family_classification(policy_v11):
-    from engine.evidence.applicability import classify_family
-    from engine.evidence.models import AnnualPoint, BusinessEvidence
+    from engine.valuation.evidence import classify_family
+    from engine.valuation.evidence import AnnualPoint, BusinessEvidence
     from engine.quality.cycle import classify_cycle
 
     companies = [

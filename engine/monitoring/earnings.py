@@ -137,7 +137,7 @@ def season_label(period: str) -> str:
 
 
 def _batch_store(directory: Path):
-    from engine.pool_valuation.adapter import BatchStore
+    from engine.valuation.batch import BatchStore
 
     return BatchStore(Path(directory))
 

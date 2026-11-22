@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.policy.conclusion import append_evaluation
-from engine.policy.conclusion_ledger import (
+from engine.valuation.conclusion import append_evaluation
+from engine.ledger.conclusions import (
     ConclusionConflict,
     ConclusionLedger,
     ConclusionLedgerError,

@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from engine.policy.equity import EquityPolicy, PolicyError, load_policy
-from engine.policy.valuation import (
+from engine.valuation.policy import EquityPolicy, PolicyError, load_policy
+from engine.valuation.inputs import (
     CompanyInputs,
     PolicyModelError,
     build_discount,
@@ -27,7 +27,7 @@ from engine.policy.valuation import (
     terminal_spec,
     value_scenario,
 )
-from engine.policy import grading
+from engine.valuation import grading
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_PATH = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
@@ -135,8 +135,8 @@ def test_every_parameter_has_source_or_reason(policy):
 
 def test_policy_module_has_no_hardcoded_policy_numbers():
     """模块源码不得出现政策值；阈值只能来自 JSON。"""
-    for name in ("equity.py", "valuation.py", "grading.py", "trial.py"):
-        source = (ROOT / "engine" / "policy" / name).read_text(encoding="utf-8")
+    for name in ("policy.py", "inputs.py", "grading.py", "pipeline.py"):
+        source = (ROOT / "engine" / "valuation" / name).read_text(encoding="utf-8")
         for literal in ("0.0514", "0.40", "0.25", "0.015", "0.025", "0.8", "0.6"):
             assert literal not in source, f"{name} 出现政策数字 {literal}"
 
@@ -505,7 +505,7 @@ def test_policy_carries_designer_decisions_and_guardrail(policy):
 
 
 # === R1–R14（施工单 4a-R，N1 每项至少一个测试） =============================
-from engine.policy.trial import (  # noqa: E402
+from engine.valuation.pipeline import (  # noqa: E402
     _approximations,
     base_year_anomaly,
     continuity_guardrail_reasons,

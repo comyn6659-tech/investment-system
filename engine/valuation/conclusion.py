@@ -1,32 +1,21 @@
-"""把政策试运行结果转成 CLI 的正式结论载荷。
-
-与试运行共用 `engine.policy.trial.evaluate_company`：不另写一套估值逻辑（P3）。
-结论映射：candidate_buy_point / wait / avoid → decision；其余 → undetermined。
-"""
+"""把政策试运行结果转成 CLI 的正式结论载荷（估值 + 账本记录）。"""
 
 from __future__ import annotations
 
 from typing import Any
-
 from zoneinfo import ZoneInfo
 
 from engine import clock
-from engine.policy import reason_codes as rc
-from engine.evidence.applicability import FAMILY_LABELS
-from engine.policy.conclusion_ledger import (
-    FORMAL_CONCLUSIONS,
-    ConclusionLedger,
-    ConclusionRecord,
-    latest_for_instrument,
+from engine.valuation import reason_codes as rc
+from engine.valuation.evidence import FAMILY_LABELS
+from engine.ledger.conclusions import (
+    FORMAL_CONCLUSIONS, ConclusionLedger, ConclusionRecord, latest_for_instrument,
 )
-from engine.policy.equity import EquityPolicy
+from engine.valuation.policy import EquityPolicy
 
 TZ = ZoneInfo("Asia/Singapore")
-
 POLICY_CONCLUSION_VERSION = "equity-policy-conclusion/1"
-
 _GRADE_MEANING = "A/B/C 衡量的是数据完整度与模型稳定性，不是公司质量。"
-
 _VALUE_USAGE = {
     "pessimistic": "候选买点的第二道约束：现价还须不高于悲观情景价值",
     "base": "安全边际基准：候选买点要求现价 ≤ 基准价值 × (1 − 安全边际)",
@@ -40,59 +29,37 @@ def _amount(value: float | None, unit: str = "CNY_per_share") -> dict[str, Any] 
     return {"value": float(value), "unit": unit, "currency": "CNY"}
 
 
-# 结论只映射成这四个受限字符串（原 contracts/enums.py 的 Decision；值不变）
 DECISION_UNDETERMINED = "undetermined"
-_VALUATION_STATE = {
-    "candidate": "attractive",
-    "wait": "neutral",
-    "avoid": "expensive",
-}
+_VALUATION_STATE = {"candidate": "attractive", "wait": "neutral", "avoid": "expensive"}
 
 
 def decision_for(record: dict[str, Any]) -> str:
     conclusion = (record.get("trial_conclusion") or {}).get("conclusion")
-    return {
-        "candidate_buy_point": "candidate",
-        "wait": "wait",
-        "avoid": "avoid",
-    }.get(conclusion, DECISION_UNDETERMINED)
-
+    return {"candidate_buy_point": "candidate", "wait": "wait", "avoid": "avoid"}.get(conclusion, DECISION_UNDETERMINED)
 
 
 def _binding(record: dict[str, Any]) -> dict[str, Any] | None:
     thresholds = (record.get("trial_conclusion") or {}).get("thresholds") or {}
     if not thresholds:
         return None
-    return {
-        "name": thresholds.get("binding_condition"),
-        "label": thresholds.get("binding_condition_text"),
-        "price": _amount(thresholds.get("binding_price")),
-    }
+    return {"name": thresholds.get("binding_condition"), "label": thresholds.get("binding_condition_text"),
+            "price": _amount(thresholds.get("binding_price"))}
 
 
 def build_policy_conclusion(
-    record: dict[str, Any],
-    *,
-    policy: EquityPolicy,
-    analysis_date: str,
+    record: dict[str, Any], *, policy: EquityPolicy, analysis_date: str
 ) -> dict[str, Any]:
     """构造 CLI 的 `policy_conclusion` 载荷（正式与无法判断都带）。"""
-    grade_node = record.get("grade") or {}
-    grade = grade_node.get("grade", "C")
-    values = record.get("values") or {}
-    price = record.get("price")
+    grade_node = record.get("grade") or {}; grade = grade_node.get("grade", "C")
+    values = record.get("values") or {}; price = record.get("price")
     thresholds = (record.get("trial_conclusion") or {}).get("thresholds") or {}
     entry = thresholds.get("candidate_entry_price")
     distance = None
     if price is not None and entry not in (None, 0):
-        # 百分比数值：+104.2 表示现价仍比候选门槛高 104.2%
         distance = (price / entry - 1.0) * 100.0
-
     conclusion_name = (record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"
-    decision = decision_for(record)
-    usage = {key: text for key, text in _VALUE_USAGE.items()}
-    pessimistic = values.get("pessimistic")
-    value_note = None
+    decision = decision_for(record); usage = {key: text for key, text in _VALUE_USAGE.items()}
+    pessimistic = values.get("pessimistic"); value_note = None
     if pessimistic is not None and pessimistic <= 0:
         pessimistic = None
         value_note = "悲观情景价值非正，负价值不可解释，按政策不展示"
@@ -133,18 +100,13 @@ def build_policy_conclusion(
     }
 
 
-
-
 __all__ = [
     "POLICY_CONCLUSION_VERSION",
     "build_policy_conclusion",
     "decision_for",
-    "record_from_result",
-    "valuation_state_for",
 ]
 
 
-# --- 第十一批收尾 T2：改判为无法判断 ---------------------------------------
 def _reversal_codes(record: dict[str, Any]) -> list[str]:
     codes = [str(code) for code in (record.get("reason_codes") or []) if code]
     route = record.get("route") or {}
@@ -198,30 +160,16 @@ def append_evaluation(
     policy: EquityPolicy,
     analysis_date: str,
 ) -> dict[str, Any]:
-    """按评估结果追加正式结论或改判记录；返回写入结果（不覆盖历史）。
-
-    - 正式结论（候选买点/等待/回避）满足条件时追加正式记录；
-    - 本次为无法判断，且账本中该标的最新一条是正式结论时，追加一条改判记录；
-    - 从未有过正式结论（或最新已是改判）的标的，不写入。
-    """
+    """按评估结果追加正式结论或改判记录；返回写入结果（不覆盖历史）。"""
     conclusion = str((record.get("trial_conclusion") or {}).get("conclusion") or "undetermined")
-    values = record.get("values") or {}
-    grade = (record.get("grade") or {}).get("grade")
+    values = record.get("values") or {}; grade = (record.get("grade") or {}).get("grade")
     status = record.get("status")
-    if (
-        conclusion in FORMAL_CONCLUSIONS
-        and status == "complete"
-        and grade in ("A", "B")
-        and record.get("price") is not None
-        and values
-    ):
+    if (conclusion in FORMAL_CONCLUSIONS and status == "complete"
+            and grade in ("A", "B") and record.get("price") is not None and values):
         item = ConclusionRecord(
-            instrument_id=record["instrument_id"],
-            code=str(record["code"]),
-            analysis_date=analysis_date,
-            policy_version=policy.policy_id,
-            policy_digest=policy.policy_digest,
-            snapshot_id=record["snapshot_id"],
+            instrument_id=record["instrument_id"], code=str(record["code"]),
+            analysis_date=analysis_date, policy_version=policy.policy_id,
+            policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
             price=float(record["price"]),
             price_date=str(record.get("price_as_of") or ""),
             values={key: float(values[key]) for key in ("pessimistic", "base", "optimistic")},
@@ -258,12 +206,9 @@ def append_evaluation(
         return {"type": "none", "reason": "账本最新记录已是改判"}
 
     reversal = ConclusionRecord(
-        instrument_id=record["instrument_id"],
-        code=str(record["code"]),
-        analysis_date=analysis_date,
-        policy_version=policy.policy_id,
-        policy_digest=policy.policy_digest,
-        snapshot_id=record["snapshot_id"],
+        instrument_id=record["instrument_id"], code=str(record["code"]),
+        analysis_date=analysis_date, policy_version=policy.policy_id,
+        policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
         price=None,
         price_date="",
         values={},

@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 import pytest
 
-from engine import ledger_paths
+from engine.ledger import paths as ledger_paths
 from engine.ask.company_type import TYPE_ORDER
 from engine.ask.service import AskService
 from engine.web.app import WebApp

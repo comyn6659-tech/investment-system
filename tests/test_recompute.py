@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from engine.ask.service import AskService
-from engine.policy.conclusion_ledger import ConclusionLedger
-from engine.repro.recompute import recompute
+from engine.ledger.conclusions import ConclusionLedger
+from engine.ledger.recompute import recompute
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
@@ -145,7 +145,7 @@ def test_ask_recompute_command_exit_codes(tmp_path):
 
 def test_recompute_inconsistent_exit_code(tmp_path):
     row = _write_new_records(tmp_path)[0]
-    from engine.policy.conclusion_ledger import ConclusionRecord
+    from engine.ledger.conclusions import ConclusionRecord
 
     tampered = json.loads(json.dumps(row))
     tampered["values"]["base"] = 1.0

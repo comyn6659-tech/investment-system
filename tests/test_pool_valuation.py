@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from engine.pool_valuation.adapter import BatchStore, build_snapshot, load_evidence
-from engine.policy.equity import load_policy
-from engine.policy.trial import evaluate_company
-from engine.policy.valuation import load_macro_series
+from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
+from engine.valuation.policy import load_policy
+from engine.valuation.pipeline import evaluate_company
+from engine.valuation.inputs import load_macro_series
 
 ROOT = Path(__file__).resolve().parent.parent
 POOL_DIR = ROOT / "data" / "pool-valuation"

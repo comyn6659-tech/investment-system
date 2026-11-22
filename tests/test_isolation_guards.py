@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from engine import clock, ledger_paths
+from engine import clock
+from engine.ledger import paths as ledger_paths
 from engine.ask.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent

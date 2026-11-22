@@ -192,7 +192,7 @@ def run_scan(
 
 def monitoring_ledger_monitoring_dir() -> Path:
     """生产账本目录；测试通过 `MonitoringStore(tmp_path)` 注入，不经过这里。"""
-    from engine import ledger_paths
+    from engine.ledger import paths as ledger_paths
 
     return ledger_paths.ledger_dir()
 

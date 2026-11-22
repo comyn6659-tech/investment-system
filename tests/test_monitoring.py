@@ -264,13 +264,13 @@ from engine.monitoring.batch import (  # noqa: E402
     INCOME_COLUMNS,
     build_earnings_snapshot,
 )
-from engine.pool_valuation.adapter import BatchStore, build_snapshot  # noqa: E402
+from engine.valuation.batch import BatchStore, build_snapshot  # noqa: E402
 from engine.quality.snapshot import build_snapshot_dir  # noqa: E402
-from engine.policy.conclusion_ledger import ConclusionLedger, ConclusionRecord  # noqa: E402
+from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord  # noqa: E402
 from engine.monitoring.conclusions import refresh_conclusions  # noqa: E402
 from engine.monitoring.bank_inputs import refresh_inputs  # noqa: E402
-from engine.bank.inputs import current_inputs  # noqa: E402
-from engine.bank.valuation_v2 import BankValuationInputs  # noqa: E402
+from engine.valuation.bank import current_inputs  # noqa: E402
+from engine.valuation.bank import BankValuationInputs  # noqa: E402
 from engine.web.app import WebApp  # noqa: E402
 
 
@@ -389,7 +389,7 @@ def test_m3_earnings_builds_new_snapshot_keeps_old_and_switches(tmp_path, monkey
     facts = {fact.metric: fact.value for fact in snapshot.facts}
     assert facts["net_profit_parent"] == 110
     assert facts["equity_parent"] == 1100
-    import engine.repro.trace as trace_module
+    import engine.ledger.trace as trace_module
 
     monkeypatch.setattr(trace_module, "ROOT", tmp_path)
     assert trace_module.batch_reference(store)["snapshot_id"] == build.snapshot_id

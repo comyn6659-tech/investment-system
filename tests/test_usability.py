@@ -320,9 +320,9 @@ def test_x3_all_in_scope_banks_have_indicator_and_ownership():
 
 # --- batch4l：银行估值 v2 试运行 + 历史位置 --------------------------------
 def _bank_v2_fixture():
-    from engine.bank.valuation_v2 import BankValuationInputs, load_policy, value_bank
-    from engine.policy.equity import load_policy as load_equity_policy
-    from engine.policy.valuation import load_macro_series
+    from engine.valuation.bank import BankValuationInputs, load_policy, value_bank
+    from engine.valuation.policy import load_policy as load_equity_policy
+    from engine.valuation.inputs import load_macro_series
     from engine.quality.tables import read_table
     from pathlib import Path
 

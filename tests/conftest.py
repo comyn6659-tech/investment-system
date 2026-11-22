@@ -17,7 +17,8 @@ def project_root() -> Path:
 # --- 第五阶段收尾 D1/D2：测试隔离与日期无关 ---------------------------------
 import os
 
-from engine import clock, ledger_paths
+from engine import clock
+from engine.ledger import paths as ledger_paths
 
 BASELINE_TODAY = "2026-11-14"
 TEST_ANALYSIS_DATE = "2026-11-14"

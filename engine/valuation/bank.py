@@ -1,26 +1,45 @@
-"""银行专用估值草案 v2：合理市净率法（剩余收益法的稳态形式），只做试运行。
-
-所有参数从 `data/policies/bank-valuation-v2-draft.json` 读取；本模块不另设业务数字。
-不写正式账本，不改变 CLI 银行结论。
-"""
+"""银行专用估值 v2.1、历史位置与正式结论（合并自 engine.bank 的四个模块）。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from engine.policy.equity import EquityPolicy
-from engine.policy.valuation import normalized_risk_free
+from engine.ledger.conclusions import ConclusionLedger
+from engine.quality.tables import read_table
+from engine.valuation.conclusion import append_evaluation
+from engine.valuation.inputs import load_macro_series, normalized_risk_free, resolve_policy_series_file
+from engine.valuation.policy import EquityPolicy, load_policy as load_equity_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
+DEFAULT_POLICY = POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
 POLICY_SCHEMA = "bank-valuation-policy/1"
+BANK_VALUATION_DIR = ROOT / "data" / "bank-pool" / "valuation-v2"
+LEGACY_INPUTS = "inputs.csv.gz"
+LEGACY_HISTORY = "history.csv.gz"
+BANK_REPORT = ROOT / "data" / "bank-pool" / "report.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
+BINDING_TEXT = {
+    "margin_of_safety": "安全边际（基准价值 × (1 − M)）",
+    "pessimistic_value": "悲观价值",
+}
 
 
 class BankValuationV2Error(RuntimeError):
     pass
+
+
+def _num(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def load_policy(path: Path | None = None) -> dict[str, Any]:
@@ -33,15 +52,6 @@ def load_policy(path: Path | None = None) -> dict[str, Any]:
     if payload.get("status") == "approved" and not payload.get("approved"):
         raise BankValuationV2Error("银行估值 v2.1 标记 approved 但 approved 字段不为 true")
     return payload
-
-
-def _num(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 @dataclass(frozen=True)
@@ -71,21 +81,16 @@ class BankValuationInputs:
             code=str(row["code"]).zfill(6),
             name=str(row.get("name") or ""),
             in_scope=str(row.get("in_scope")) == "True",
-            bvps=_num(row.get("bvps")),
-            shares=_num(row.get("shares")),
-            price=_num(row.get("price")),
+            bvps=_num(row.get("bvps")), shares=_num(row.get("shares")), price=_num(row.get("price")),
             price_date=str(row.get("price_date") or "") or None,
             roe_latest=_num(
                 row.get("roe_latest")
                 if row.get("roe_latest") not in (None, "")
                 else row.get("roe_2025")
             ),
-            roe_2022=_num(row.get("roe_2022")),
-            roe_3y_avg=_num(row.get("roe_3y_avg")),
-            roe_5y_avg=_num(row.get("roe_5y_avg")),
-            roe_5y_min=_num(row.get("roe_5y_min")),
-            npl_latest=_num(row.get("npl_latest")),
-            npl_change_5y=_num(row.get("npl_change_5y")),
+            roe_2022=_num(row.get("roe_2022")), roe_3y_avg=_num(row.get("roe_3y_avg")),
+            roe_5y_avg=_num(row.get("roe_5y_avg")), roe_5y_min=_num(row.get("roe_5y_min")),
+            npl_latest=_num(row.get("npl_latest")), npl_change_5y=_num(row.get("npl_change_5y")),
             provision_coverage=_num(row.get("provision_coverage")),
             loss_years_7=(
                 int(float(row["loss_years_7"]))
@@ -133,14 +138,9 @@ def value_bank(
 
     base_mode = policy["parameters"]["roe_base"].get("mode", "min_3y_5y")
     if base_mode == "min_latest_3y_5y":
-        base_available = (
-            inputs.roe_latest is not None
-            and inputs.roe_3y_avg is not None
-            and inputs.roe_5y_avg is not None
-        )
         base_raw = (
             min(inputs.roe_latest, inputs.roe_3y_avg, inputs.roe_5y_avg)
-            if base_available
+            if inputs.roe_latest is not None and inputs.roe_3y_avg is not None and inputs.roe_5y_avg is not None
             else None
         )
     else:
@@ -162,8 +162,7 @@ def value_bank(
     if (
         pessimistic_node.get("mode") == "min5y_deduction_or_decline_extrapolation"
         and decline_years > 0
-        and inputs.roe_latest is not None
-        and inputs.roe_2022 is not None
+        and inputs.roe_latest is not None and inputs.roe_2022 is not None
         and inputs.roe_latest < inputs.roe_2022
     ):
         decline_annual = (inputs.roe_2022 - inputs.roe_latest) / decline_years
@@ -200,21 +199,14 @@ def value_bank(
     )
     implicit_return = None
     implicit_node = policy["parameters"].get("implicit_return") or {}
-    if (
-        implicit_node
-        and inputs.roe_latest is not None
-        and pb_current is not None
-        and pb_current > 0
-    ):
+    if implicit_node and inputs.roe_latest is not None and pb_current is not None and pb_current > 0:
         implicit_g = float(implicit_node["growth"])
         implicit_return = implicit_g + (inputs.roe_latest - implicit_g) / pb_current
 
     base_value = values.get("base")
     pessimistic = values.get("pessimistic")
     optimistic = values.get("optimistic")
-    candidate_entry = (
-        base_value * (1.0 - margin_value) if base_value is not None else None
-    )
+    candidate_entry = base_value * (1.0 - margin_value) if base_value is not None else None
     binding = None
     threshold = None
     if candidate_entry is not None and pessimistic is not None:
@@ -292,10 +284,181 @@ def value_bank(
     }
 
 
+def directory(path: Path | None = None) -> Path:
+    return Path(path) if path is not None else BANK_VALUATION_DIR
+
+
+def _manifest(base: Path) -> dict:
+    path = base / "manifest.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def current_inputs(base: Path | None = None) -> Path:
+    base = directory(base)
+    manifest = _manifest(base)
+    name = str(manifest.get("current_inputs") or LEGACY_INPUTS)
+    return base / name
+
+
+def current_history(base: Path | None = None) -> Path:
+    base = directory(base)
+    manifest = _manifest(base)
+    name = str(manifest.get("current_history") or LEGACY_HISTORY)
+    return base / name
+
+
+@lru_cache(maxsize=1)
+def _rows() -> dict[str, dict[str, Any]]:
+    return {str(row["code"]).zfill(6): row for row in read_table(current_inputs())}
+
+
+def _rows_fresh() -> dict[str, dict[str, Any]]:
+    return {str(row["code"]).zfill(6): row for row in read_table(current_inputs())}
+
+
+def position(code: str) -> dict[str, Any]:
+    row = _rows().get(str(code).zfill(6)) or {}
+    if not row:
+        return {"status": "missing", "months": 0, "pb_percentile": None, "dy_percentile": None}
+    months = int(float(row["history_months"])) if row.get("history_months") not in (None, "") else 0
+    return {
+        "status": row.get("history_status") or "missing",
+        "months": months,
+        "start": row.get("history_start"),
+        "end": row.get("history_end"),
+        "pb_current": _num(row.get("pb_current")),
+        "pb_percentile": _num(row.get("pb_percentile")),
+        "dy_current": _num(row.get("dy_current")),
+        "dy_percentile": _num(row.get("dy_percentile")),
+    }
+
+
+def implicit_return(code: str, price: float | None) -> float | None:
+    row = _rows().get(str(code).zfill(6)) or {}
+    latest_field = row.get("roe_latest") if row.get("roe_latest") not in (None, "") else row.get("roe_2025")
+    if price is None or row.get("bvps") in (None, "") or latest_field in (None, ""):
+        return None
+    try:
+        bvps = float(row["bvps"])
+        latest_roe = float(latest_field)
+        if bvps <= 0 or price <= 0:
+            return None
+        pb = price / bvps
+        growth = float(load_policy()["parameters"]["implicit_return"]["growth"])
+        return growth + (latest_roe - growth) / pb
+    except (TypeError, ValueError, KeyError, ZeroDivisionError):
+        return None
+
+
+def implicit_return_line(code: str, price: float | None) -> str | None:
+    value = implicit_return(code, price)
+    if value is None:
+        return None
+    return (
+        f"隐含长期回报率：约 {value:.1%}（假设净资产收益率保持最新水平、按现价买入；"
+        "描述性，不参与结论）。"
+    )
+
+
+def one_line(code: str) -> str:
+    item = position(code)
+    if item["status"] == "ok" and item["pb_percentile"] is not None and item["dy_percentile"] is not None:
+        return (
+            f"历史位置：市净率处于近 10 年 {item['pb_percentile']:.0f}% 分位，"
+            f"股息率处于 {item['dy_percentile']:.0f}% 分位"
+            f"（历史分位用东方财富市场市净率与分红数据，可用 {item['months']} 个月月末序列；"
+            "市场市净率与卡片普通股口径可能略有差异，未做换算，只作描述，不给买点）。"
+        )
+    if item["status"] == "insufficient":
+        return (
+            f"历史位置：可用月末序列 {item['months']} 个月，不足 5 年，未计算分位。"
+        )
+    return "历史位置：暂无可用历史估值序列。"
+
+
+class BankPolicyRef:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.policy_id = self.data["policy_id"]
+        self.policy_digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        self.status = self.data["status"]
+
+
+def bank_pool_codes() -> set[str]:
+    report = json.loads(BANK_REPORT.read_text(encoding="utf-8"))
+    return {str(row["code"]).zfill(6) for row in report["in_pool"]}
+
+
+def valuation_for(
+    code: str,
+    *,
+    price: float | None = None,
+    price_date: str | None = None,
+):
+    policy = load_policy(POLICY)
+    equity_policy = load_equity_policy(EQUITY_POLICY)
+    series = resolve_policy_series_file(
+        equity_policy.node("discount_rate.risk_free")["series_file"], root=ROOT
+    )
+    macro = load_macro_series(series)
+    row = _rows_fresh().get(str(code).zfill(6))
+    if row is None:
+        return None
+    item = BankValuationInputs.from_row(row, in_bank_pool=str(code).zfill(6) in bank_pool_codes())
+    if price is not None:
+        item = replace(item, price=float(price), price_date=str(price_date or item.price_date or ""))
+    return value_bank(item, policy, equity_policy, macro)
+
+
+def ledger_record(
+    valuation: dict[str, Any], *, analysis_date: str, trace: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    code = str(valuation["code"]).zfill(6)
+    return {
+        "instrument_id": f"EQUITY:{code}.{'SH' if code.startswith('6') else 'SZ'}",
+        "code": code,
+        "analysis_date": analysis_date,
+        "price": valuation["price"],
+        "price_as_of": valuation["price_date"],
+        "values": valuation["values"],
+        "grade": {"grade": "B", "margin_of_safety": valuation["margin_of_safety"]},
+        "status": "complete",
+        "snapshot_id": f"bank-valuation-v2.1:{hashlib.sha256(POLICY.read_bytes()).hexdigest()[:12]}",
+        "trial_conclusion": {
+            "conclusion": valuation["conclusion"],
+            "thresholds": {
+                "binding_condition_text": BINDING_TEXT.get(valuation.get("binding_condition"), ""),
+                "binding_price": valuation.get("threshold_price"),
+            },
+        },
+        "reason_codes": [],
+        "trace": trace or None,
+    }
+
+
+def append_bank_formal(
+    valuation: dict[str, Any],
+    *,
+    ledger_path: Path,
+    analysis_date: str,
+    trace: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    record = ledger_record(valuation, analysis_date=analysis_date, trace=trace)
+    return append_evaluation(
+        ConclusionLedger(ledger_path),
+        record,
+        policy=BankPolicyRef(POLICY),
+        analysis_date=analysis_date,
+    )
+
+
 __all__ = [
-    "BankValuationInputs",
-    "BankValuationV2Error",
-    "DEFAULT_POLICY",
-    "load_policy",
-    "value_bank",
+    "BANK_VALUATION_DIR", "BINDING_TEXT", "BankPolicyRef", "BankValuationInputs",
+    "BankValuationV2Error", "DEFAULT_POLICY", "LEGACY_HISTORY", "LEGACY_INPUTS", "POLICY_SCHEMA",
+    "append_bank_formal", "bank_pool_codes", "current_history", "current_inputs", "directory",
+    "implicit_return", "implicit_return_line", "ledger_record", "load_policy", "one_line",
+    "position", "valuation_for", "value_bank",
 ]

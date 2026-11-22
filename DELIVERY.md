@@ -1,56 +1,46 @@
-# 大修第二批（上）交付：指数线只留估值位置
+# 大修第二批（下）第①步：估值 + 账本合并（DELIVERY）
 
-日期 2026-11-22｜施工单 `batch10a-index-b.md`｜开工基准 `6a25722`｜本批只删不改（按施工单决定退役的内容除外）。
+日期：2026-11-23　施工单：`设计文件/施工单与验收/batch10b-consolidate.md` §5①
+本步只重组不改规则；所有业务输出与开工前（ee8c828）逐字节一致。替换即同批删除旧代码，无兼容层、无备份。
 
-## 1. 做法
+## 做法
 
-- **指数线只做估值位置**：沪深300 / 中证500 / 中证1000 用中证指数官网滚动市盈率日序列；恒生科技用恒生指数公司官方月度市盈率。输出一句话 + 三个数：当前市盈率（日期）、近 5 年百分位（5 年日频窗口，分位 = 100 ×（小于 + 0.5 × 等于）/ 有效观测数）、位置分档（沿用 `index-position-bands-v1` 阈值：偏低/较低/居中/较高/偏高）；历史不足 5 年（恒生科技）照实写「历史不足，暂不给位置」。不给买点、目标点位或仓位建议。页面「指数」页改为 4 行表格，分位走势图删除。
-- **ETF 不再分析**：任何 ETF 问题只回一句「系统不分析 ETF，可以问它跟踪的指数，例如沪深300。」
-- **§3 顺手修复**：「哪些到了买点」「现在有什么能买」「能买什么」现在返回买点总览的候选清单（与页面同源 `_ranking(pool=all)`，无新逻辑）。
-- **每日更新的指数部分**只留官方市盈率序列刷新与补缺、恒生科技月度刷新；行情与监测步骤保持不变（否则价格与监测结果无法与开工前一致）。
+把 7 组旧模块合并成两个包，同一件事只留一份实现：
 
-## 2. 删了什么（同批删净，无备份目录）
+| 新包 | 新模块（行数） | 旧来源（行数） |
+|---|---|---|
+| `engine/valuation` | model 561、inputs 810、evidence 556、grading 330、conclusion 233、pipeline 598、batch 367、bank 464、policy 199、reason_codes 102、freshness 87、errors 45（保留） | valuation/fcff+ddm+discounting 871、policy 3,904（equity/valuation/grading/trial/conclusion/reason_codes/freshness）、evidence 867、pool_valuation 499、bank 估值 4 文件 560 |
+| `engine/ledger` | conclusions 323、paths 56、trace 152、recompute 323、`__init__` 45 | policy/conclusion_ledger 353、repro 624、ledger_paths 62 |
 
-- **代码 40 个文件（engine 32 + tools 1 + tests 7）**：`engine/pipeline.py`（Analyzer）、`engine/contracts/`、`engine/identity/`、`engine/reporting/`、`engine/decision/`、`engine/models/`、`engine/assumptions/`、`engine/signals/`（候选 A）、`engine/backtest/`、`engine/series/{profile,window}.py`、`engine/web/index_trend.py`、`engine/forward/official.py`、`engine/valuation/{runner,bank}.py`；`tools/update_signal_ledger.py`；7 个只测已删功能或已删模块的测试文件。新增 2 个：`engine/ask/index_line.py`、`tests/test_index_line.py`。个股结论仍在用的少量类型/函数已搬进使用方（原因码 → `engine/policy/reason_codes.py`；筛选指标/价格 → `engine/policy/trial.py`；中文标签 → `engine/ask/plain.py`；`DataStatus` → `engine/data/facts.py`），名称识别收敛为 `engine/ask/resolve.py` 一个精简查找。
-- **数据 67 个文件**：2 个账本 `candidate-a-signals.jsonl`、`official-valuation-daily.jsonl`（随施工单决定退役）；`data/evidence/`、`data/snapshots/`；`data/series` 43 个只为信号/画像服务的序列（只留三只中证指数最新官方滚动市盈率）；`engine/web/static` 的走势图脚本与样式。
-- **精简**：`data/registry/instruments.json` 只留代码、简称、常用别名、范围；`data/ask/aliases.json` 去掉未使用的 `index_aliases/etf_aliases`；`data/ledger/README.md` 与 README/CLAUDE/三份 docs 同步改写。
-- **保留**：`data/policy-inputs/`（监测分类与年度重跑仍直接读取，按施工单「以追踪结果为准」保留）；8 个已批准规则文件逐字节未改。
+- 旧 26 个代码文件全部删除（`engine/policy/`、`engine/evidence/`、`engine/pool_valuation/`、`engine/repro/`、`engine/ledger_paths.py`、`engine/bank/{conclusion,inputs,history,valuation_v2}.py`、`engine/valuation/{fcff,ddm,discounting}.py`），并清掉 8 个历史空目录。
+- 只改调用方 import（20 个文件）与 1 处测试内的源码路径断言；无逻辑改动。删除的两处零引用死代码：`candidate_multiple_table`、旧 `__all__` 中两个不存在的名字。
 
-## 3. 净减行数（物理行，`wc -l`）
+## 行数（wc -l 物理行）
 
-| | 拆前 | 拆后 | 变化 |
-|---|---|---|---|
-| engine | 133 文件 / 32,008 行 | 102 文件 / 23,116 行 | −8,892（−27.8%） |
-| tools | 12 / 4,990 | 11 / 4,794 | −196 |
-| tests | 32 / 10,024 | 26 / 7,970 | −2,054 |
-| 合计 | 57,022 | 35,880 | **−21,142（−37.1%）** |
+| 范围 | 开工前 | 本步后 | 变化 |
+|---|---:|---:|---:|
+| 本步合并范围合计 | 7,341 | 5,206 | **−2,135（−29%）** |
+| `engine` 全量 | 23,116 | **20,981** | −2,135（−9.2%） |
+| `tools` | 4,794 | 4,794 | 0（第②步处理） |
+| `tests` | 7,970 | 7,972 | +2（仅 import 行） |
 
-data 569 文件 / 71.2 MB → 502 文件 / 61.4 MB；docs 3 份不变；账本 10 → 8；已批准规则 8 份不变。
-**2.2 万行目标**：engine 物理行 23,116，差 1,116 行未达；按代码行（非空非注释）20,388 行已低于 2.2 万。剩余全部是每天仍要跑的行情补缺、监测、三池、复算与年度重跑代码，删掉会改变本批要求冻结的行为。
+参考上限：valuation ≤3,000、ledger ≤600。实际 valuation 4,353、ledger 899，比参考上限多 1,652 行。差额来自“每项政策计算只留一份”后仍必须保留的部分：三情景与近似项（R4）、敏感性网格、政策校验、复算与追溯。继续压只能删披露计算或改输出，按施工单 §1 先报告差距，不凑数。全批 ≤12,000 行仍需第②③步在各自参考上限之外再压缩约 1,600 行。
 
-## 4. 冻结验收（拆前 → 拆后）
+## 验收（全部通过）
 
-- 232 家（好公司 138 / 收息 142 / 银行 11，去重 232）：结论、等级、三档价值、买点线、距买点线、未满足条件**逐字节一致**；232 张卡片正文**逐字节一致**。
-- 页面 `/api/overview`、`/api/pools` JSON **逐字节一致**。
-- 14 个常用问题：13 个逐字节一致（茅台、招行、平安银行、水星家纺、泸州老窖、宁德时代、比亚迪、好公司池、最近变动、三种排行）；「数据是哪天的」仅指数相关行变化（删「官方当日估值账本」行、指数序列改标「官方估值序列」、退役类别的旧缺口不再列出）。
-- 68 题：4 题指数 + 4 题 ETF 改为新期望；4 题状态随上面的指数行变化；5 题范围外/歧义仅「身份注册表 → 精简查找表」来源措辞变化；其余逐字节一致。68/68 通过。
-- 保留的 8 个账本（equity-conclusions、三池、changes、monitoring-scans、hstech-monthly-valuation、update-log）与 8 份已批准规则**逐字节未变**；两个退役账本按决定删除并写入本节。
-- `run_annual_pools.py --dry-run` 输出一致；`./update --check` `problems=[]`；`run_monitoring.py check` `problems=[]` 且 scans 4 / exclusions 0 / changes 11 与拆前一致；`./web --no-browser` 6 个接口正常；`./ask "招商银行怎么样"` 卡片一致。
-- 测试 **424 项全部通过，用时 161.66 秒**。
+- 232 家三池成员卡片全文、三档价值/买点线/结论逐字节一致；68 题问答、14 个常用问题逐字节一致。
+- 页面 overview/pools/status/indices 四个接口 JSON 逐字节一致；池页 4 行未变。
+- 三池用已提交快照离线重跑（quality/income/bank，`--dry-run --no-ledger`）名单与逐条判定一致（报告仅 `generated_at` 不同）。
+- 最近一次红线扫描（2026-11-17，232/232）按存储证据离线重放，逐家状态全部一致。
+- 8 个账本、8 份已批准规则文件逐字节不变；`data/` 文件哈希不变；测试未写入真实账本。
+- `./ask` 银行/指数/ETF/买点 4 类命令输出一致；`./update --check` 无问题。
+- 测试 424 passed（171.7 秒），步骤③再按新结构重写并压到 ≤60 秒。
 
-## 5. 与施工单字面清单的差异（均有据）
+## 复现
 
-1. `data/policy-inputs/` 未删：监测分类（`engine/monitoring/classify.py`）与年度重跑（`build_income_pool_data.py`、`build_governance_data.py`）仍直接读取，按「以追踪结果为准」保留。
-2. 施工单 §1「每日更新只保留两个步骤」实现为**指数相关步骤**只留官方市盈率序列与恒生科技月度；行情与监测保留，否则无法满足「结果与开工前一致」。
-3. 指数分位按施工单改用官方日序列计算；`index-position-bands-v1` 文件逐字节未改，其 `notes` 里「月度参考池」的旧说明与现实现不再对应，已在 `docs/规则说明.md` 标注。
-4. 状态卡片、范围外/歧义卡片的措辞随删除而调整（见 §4），个股/银行/三池结论未受影响。
+基线工具在仓库外：`/tmp/batch10b/{capture.py,compare.py}`。验收命令：
+`.venv/bin/python /tmp/batch10b/capture.py "$PWD" /tmp/batch10b/after1b` 后运行 `compare.py /tmp/batch10b/before /tmp/batch10b/after1b`（输出 `ALL FROZEN OUTPUTS IDENTICAL`）。
 
-## 6. 复现
+## 下一步
 
-```bash
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider   # 424 passed
-./ask --no-update "沪深300 现在什么位置"   # 新格式：PE（日期）+ 近 5 年分位 + 位置
-./ask --no-update "510300 能买吗"          # 一句范围说明
-./ask --no-update "哪些到了买点"           # 买点总览候选清单
-.venv/bin/python tools/update.py --check && .venv/bin/python tools/run_monitoring.py check
-```
+第②步（三池合并 + 年度重跑）等验收通过后开始。

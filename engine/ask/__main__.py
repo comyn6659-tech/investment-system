@@ -14,7 +14,7 @@ import json
 import sys
 from datetime import date
 
-from engine import ledger_paths
+from engine.ledger import paths as ledger_paths
 from engine.ask.service import AskService
 
 
@@ -41,8 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.recompute:
         from pathlib import Path
 
-        from engine.policy.conclusion_ledger import ConclusionLedger
-        from engine.repro.recompute import recompute
+        from engine.ledger.conclusions import ConclusionLedger
+        from engine.ledger.recompute import recompute
 
         path = (
             Path(args.ledger)
