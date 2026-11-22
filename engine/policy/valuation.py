@@ -28,15 +28,34 @@ from engine.valuation.discounting import TerminalValue, discount_stream
 from engine.valuation.fcff import EquityBridge, FcffDrivers, project_fcff, value_fcff
 
 SCENARIO_NAMES = ("pessimistic", "base", "optimistic")
+ROOT = Path(__file__).resolve().parent.parent.parent
+# 已批准政策文件逐字节冻结，其中记录的仍是迁移前的历史路径；数据文件本体已迁到 data/macro。
+_LEGACY_SERIES_PREFIX = "data/policy-trial/macro/"
+_SERIES_DIR = "data/macro"
 
 
 class PolicyModelError(RuntimeError):
     """政策模型拒绝计算：必须说明缺什么，不给数字。"""
 
 
+def resolve_policy_series_file(value: str | Path, *, root: Path | None = None) -> Path:
+    """把政策里记录的历史序列路径解析成现行数据路径（旧路径不存在时改指 data/macro）。"""
+    raw = Path(value)
+    base = Path(root) if root is not None else ROOT
+    path = raw if raw.is_absolute() else base / raw
+    if path.exists():
+        return path
+    normalized = str(value).replace("\\", "/")
+    if normalized.startswith(_LEGACY_SERIES_PREFIX):
+        migrated = base / _SERIES_DIR / Path(normalized).name
+        if migrated.exists():
+            return migrated
+    return path
+
+
 # --- 宏观 -------------------------------------------------------------------
 def load_macro_series(path: str | Path) -> dict[str, Any]:
-    path = Path(path)
+    path = resolve_policy_series_file(path)
     if not path.exists():
         raise PolicyModelError(f"找不到无风险利率序列: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -1245,6 +1264,7 @@ __all__ = [
     "load_macro_series",
     "net_interest_bearing_debt",
     "normalized_risk_free",
+    "resolve_policy_series_file",
     "risk_free_drift",
     "steady_growth",
     "terminal_spec",

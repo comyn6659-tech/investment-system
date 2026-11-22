@@ -1,11 +1,10 @@
-# 数据采集工具链锁定版本（2026-11-11 实测可安装、可取数）
+# 数据采集工具链锁定版本（2026-11-22 实测：仅保留运行时真正 import 的库）
 # 安装：.venv/bin/python -m pip install -r requirements-data.txt
 #
-# 注意：engine 运行时（python -m engine.cli）不需要 akshare。
-#       akshare 只被 tools/ 下的取数脚本使用。
+# 注意：engine 运行时（./ask、./web）只用标准库，不需要本文件。
+#       akshare 只被 tools/build_quality_pool_data.py 使用；
+#       pypdf 只被 tools/build_governance_data.py 与 engine/forward/hstech.py 使用；
+#       requests 只被 tools/ 下的取数/监测脚本与 engine/monitoring/sources.py 使用。
 akshare==1.20.35
-pandas==3.1.1
-numpy==2.5.4
+pypdf==7.0.1
 requests==2.34.2
-openpyxl==3.1.5
-xlrd==2.0.2

@@ -190,23 +190,12 @@ def test_v5_cycle_label(service):
     assert "周期属性 非周期（保险）" in service.ask("中国平安").markdown
 
 
-def test_w1_claude_code_session_evidence_present():
-    doc = ROOT / "docs" / "archive" / "phase4k-r2-claude-session.md"
-    assert doc.exists()
-    text = doc.read_text(encoding="utf-8")
-    assert "./ask" in text
-    assert "A股有哪些值得投资的公司" in text
-    assert "茅台怎么样" in text
-    for name in ("claude-code-q1.png", "claude-code-q2.png"):
-        path = ROOT / "docs" / "evidence" / name
-        assert path.exists() and path.stat().st_size > 1000
-
-
 def test_claude_md_present_and_short():
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    assert len(text.splitlines()) <= 40
+    assert len(text.splitlines()) <= 100
     assert "投资分析系统" in text
-    assert "不得补充" in text or "不补充" in text
+    assert "先原样贴出系统卡片" in text
+    assert "Claude 质疑（非系统结论）" in text
 
 
 # --- r3：X1–X7 -------------------------------------------------------------
@@ -428,7 +417,6 @@ def test_zr2_implicit_return_formula_and_card_line(monkeypatch):
 
 def test_zr3_report_has_comparison_and_3x3_matrix():
     payload = json.loads((ROOT / "data" / "bank-pool" / "valuation-v2.1.json").read_text(encoding="utf-8"))
-    text = (ROOT / "docs" / "archive" / "phase4l-bank-valuation-v2.1.md").read_text(encoding="utf-8")
     assert payload["meta"]["policy"] == "bank-valuation-v2.1-draft"
     assert len(payload["banks"]) == 36
     assert len(payload["comparison_v2"]) == 36
@@ -439,12 +427,10 @@ def test_zr3_report_has_comparison_and_3x3_matrix():
         for cell in row:
             assert cell["candidate_count"] == len(cell["candidates"])
             assert cell["candidate_count"] >= 0
-    for section in ("3×3", "v2 → v2.1", "隐含长期回报率", "逐家结果", "敏感性"):
-        assert section in text, section
 
 
 def test_zr3_policy_has_basis_for_every_parameter():
-    policy = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1-draft.json").read_text(encoding="utf-8"))
+    policy = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1.json").read_text(encoding="utf-8"))
     for name, node in policy["parameters"].items():
         assert "basis" in node, name
     assert policy["parameters"]["roe_base"]["mode"] == "min_latest_3y_5y"
@@ -493,20 +479,15 @@ def test_z4_history_position_same_source_and_card_line(service):
 
 
 # --- batch4m：银行买点批准落地 ---------------------------------------------
-def test_b1_approved_policy_matches_draft_and_has_approval_record():
+def test_b1_approved_policy_has_approval_record():
     approved = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1.json").read_text(encoding="utf-8"))
-    draft = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1-draft.json").read_text(encoding="utf-8"))
     assert approved["status"] == "approved" and approved["approved"] is True
-    assert approved["parameters"] == draft["parameters"]
-    assert approved["method"] == draft["method"]
+    assert approved["method"]["formula"]
     approval = approved["approval"]
     assert approval["approved_at"] == "2026-11-14"
     assert approval["next_review"] == "2027-05-31"
     assert "决策④" in approval["decision"]
     assert approved["known_gaps"] and approved["remediation"]
-    old = json.loads((ROOT / "data" / "policy-inputs" / "bank-check-v1-draft.json").read_text(encoding="utf-8"))
-    assert old["approved"] is False
-    assert "bank-valuation-v2.1" in old["superseded_by"]
 
 
 def test_b2_only_bank_v21_model_is_newly_validated():

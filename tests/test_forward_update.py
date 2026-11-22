@@ -271,4 +271,4 @@ def test_no_automatic_install_in_runtime():
         text = path.read_text(encoding="utf-8", errors="ignore")
         if install_label in text:
             assert "subprocess" not in text and "os.system" not in text, path
-    assert install_label in (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    assert install_label in (ROOT / "CLAUDE.md").read_text(encoding="utf-8")

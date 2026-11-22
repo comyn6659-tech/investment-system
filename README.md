@@ -9,7 +9,7 @@ A 股个股 / 境内宽基指数 / 境内普通被动 ETF / 三池名单的分�
 - 本地页面：`./web` 只监听 127.0.0.1，六个部分与终端同一套引擎、同一套账本规则。
 - 持续监测：红线周度扫描、财报季自动更新、最近变动（第七阶段，决策⑤）。
 
-**交付入口：[DELIVERY.md](DELIVERY.md)**。
+**交付入口：[DELIVERY.md](DELIVERY.md)**（每批覆盖写，一页以内）。
 
 ## 三份文档
 
@@ -19,7 +19,9 @@ A 股个股 / 境内宽基指数 / 境内普通被动 ETF / 三池名单的分�
 | [docs/规则说明.md](docs/规则说明.md) | 已批准的全部规则（个股政策 v1.1、三池、银行 v2.1、监测与财报季、周期清单、指数位置分档）、决策①–⑤、已知局限与未做事项 |
 | [docs/维护说明.md](docs/维护说明.md) | 每日自动更新（含红线扫描、财报季）、年度重跑三池、半年更新无风险利率与 ERP、2027-05 结论账本复盘、出错处理 |
 
-历史批次过程报告在 [docs/archive/](docs/archive/)（保留不删）；验收截图在 `docs/evidence/`。
+对话规则只有根目录一份：[CLAUDE.md](CLAUDE.md)（原 `SKILL.md` 已合并，大修第一批）。
+历史批次报告与验收截图已按大修第一批施工单删除；结论证据以账本、已提交快照与
+`data/ask/acceptance.json` 为准。
 
 ## 快速开始
 
@@ -40,13 +42,13 @@ cd /Users/comyn/Documents/投资/投资分析系统/investment-system
 ## 目录
 
 ```text
-engine/        运行时代码（不联网取数、不调用大模型）
+engine/        运行时代码（不联网取数、不调用大模型；只用标准库）
 engine/web/    本地页面（标准库 http.server + 静态页面；只监听 127.0.0.1）
 data/          已提交的固定数据：快照、政策、账本、注册表、序列
 tools/         取数、建快照、年度重跑、验收与报告工具（需要时才联网）
-tests/         离线测试（829 项）
-docs/          三份股东文档；docs/archive/ 为历史批次报告；docs/evidence/ 为验收截图
-scripts/       干净归档验证、账本快照校验、每日更新安装
+tests/         离线测试（584 项）
+docs/          三份股东文档（历史批次报告与验收截图已删除）
+scripts/       每日更新安装/卸载
 ask / update   两个入口脚本
 web            本地页面入口脚本
 ```
@@ -73,15 +75,17 @@ web            本地页面入口脚本
   扫描记录逐家写质押/审计/公告证据（返工 R1–R6）；
 - 质押红线每周实查每家明细：已提交为 0 也查，基准日后有新公告才重算；取不到记未完成，
   扫描记录与汇总写 `live_checked`（质押补丁 P1–P3）；
-- 已知局限：ETF 执行检查未做、券商保险不做、创业板指已移出（见《规则说明》第 7 节）。
+- 大修第一批（2026-11-22，只删不改）：删除追踪不到的旧代码、一次性工具、历史批次产物与
+  未批准草稿；三池成员结论/合理价/买点线/名单与拆前逐项一致（见 `DELIVERY.md`）；
+- 已知局限：ETF 执行检查未做、券商保险不做、创业板指已移出（见《规则说明》第 7 节）；
+  历史批次（第四、五批）的部分旧快照与草案已删除，早期个别账本记录的「复算」会如实返回
+  「不可复算」并说明原因，旧记录本身不改写。
 
 ## 复现与验证
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider   # 829 passed
-scripts/verify-clean-archive.sh
-.venv/bin/python scripts/verify-ledger-snapshots.py
-.venv/bin/python tools/run_ask_acceptance.py
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider   # 584 passed
+.venv/bin/python tools/run_ask_acceptance.py                                  # 68/68，全部通过=True
 ```
 
 所有结果不构成投资建议。

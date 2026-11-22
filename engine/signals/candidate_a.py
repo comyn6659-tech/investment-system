@@ -10,9 +10,7 @@
 
 from __future__ import annotations
 
-import json
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 from engine.backtest.weekly import (
@@ -35,8 +33,6 @@ from engine.series.models import (
 from engine.series.profile import is_official_source
 from engine.signals.ledger import RULE_VERSION
 
-BACKTEST_JSON = "data/backtest/candidate-a.json"
-BACKTEST_REPORT = "docs/archive/phase3c-backtest.md"
 MODEL_ID = "index_strategy_a_valuation_reversion"
 MAIN_BASIS = "total_return"
 MAIN_LAG = 1
@@ -65,55 +61,11 @@ def _index_code(instrument_id: str) -> str:
     return body.split(".", 1)[0]
 
 
-def load_backtest_summary(
-    path: str | Path = BACKTEST_JSON, instrument_id: str = ""
-) -> dict[str, Any] | None:
-    path = Path(path)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    entry = (data.get("indices") or {}).get(_index_code(instrument_id))
-    if not entry:
-        return None
-    runs = entry.get("runs") or {}
-    run = ((runs.get(MAIN_BASIS) or {}).get(f"lag{MAIN_LAG}") or {}).get(
-        f"{int(MAIN_COST_BP)}"
-    )
-    if not run:
-        return None
-    full = run.get("full") or {}
-    benchmarks = entry.get("benchmarks") or {}
-    return {
-        "return_basis": MAIN_BASIS,
-        "execution_lag": MAIN_LAG,
-        "cost_bp": MAIN_COST_BP,
-        "start": full.get("start"),
-        "end": full.get("end"),
-        "trades": full.get("trades"),
-        "cumulative_return": full.get("cumulative_return"),
-        "annualized_return": full.get("annualized_return"),
-        "max_drawdown": (full.get("max_drawdown") or {}).get("max_drawdown"),
-        "benchmark_total_return": benchmarks.get("total_return_buy_hold"),
-        "excess_vs_total_return": full.get("excess_vs_total_return"),
-        "generated_at": data.get("generated_at"),
-        "report_path": BACKTEST_REPORT,
-        "data_path": BACKTEST_JSON,
-        "note": (
-            "回测记录摘要，只用于说明该规则的历史测算结果；"
-            "样本交易次数少、理论指数不可直接投资，不能据此推断规则好坏"
-        ),
-    }
-
-
 def build_candidate_a_signal(
     store: SeriesStore,
     instrument_id: str,
     *,
     as_of: str,
-    backtest_path: str | Path = BACKTEST_JSON,
 ) -> dict[str, Any]:
     """返回最新周度观察点的研究信号（缺序列时如实说明）。"""
     close = store.find(instrument_id, METRIC_OFFICIAL_CLOSE, frequency=FREQ_DAILY)
@@ -159,7 +111,6 @@ def build_candidate_a_signal(
         },
         "source_policy": "only_csindex_or_cnindex",
         "rejected_non_official_metrics": rejected,
-        "backtest": load_backtest_summary(backtest_path, instrument_id),
     }
 
     if close is None or pe is None:
@@ -241,10 +192,7 @@ def build_candidate_a_signal(
 
 
 __all__ = [
-    "BACKTEST_JSON",
-    "BACKTEST_REPORT",
     "MODEL_ID",
     "build_candidate_a_signal",
     "classify_signal",
-    "load_backtest_summary",
 ]

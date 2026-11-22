@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from engine.income.evaluator import evaluate_company, evaluate_pool  # noqa: E402
-from engine.income.report import build_report, render_markdown  # noqa: E402
+from engine.income.report import build_report  # noqa: E402
 from engine.quality.policy import load_policy  # noqa: E402
 from engine.quality.snapshot import load_snapshot_dir  # noqa: E402
 from engine.quality.tables import read_table  # noqa: E402
@@ -36,7 +36,6 @@ QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"
 INCOME_SNAPSHOT = INCOME_DIR / json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["current"]
 DIVIDEND_DIR = INCOME_SNAPSHOT
 REPORT_JSON = INCOME_DIR / "report.json"
-REPORT_MD = ROOT / "docs" / "archive" / "phase4g-income-pool-report.md"
 LEDGER = ROOT / "data" / "ledger" / "income-pool.jsonl"
 
 STATUS_LABELS = {"in_pool": "入池", "pending": "待定", "out_of_scope": "范围外"}
@@ -335,8 +334,6 @@ def main() -> int:
     report["ownership_distribution"] = _ownership_distribution(by_code, quality_codes, income_codes)
     REPORT_JSON.parent.mkdir(parents=True, exist_ok=True)
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    REPORT_MD.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_MD.write_text(render_markdown(report, run, policy) + "\n", encoding="utf-8")
 
     counts = run.counts
     print(
@@ -345,7 +342,7 @@ def main() -> int:
         f"待定 {counts['pending']}，范围外 {counts['out_of_scope']}",
         flush=True,
     )
-    print(f"报告：{REPORT_JSON}；{REPORT_MD}", flush=True)
+    print(f"报告：{REPORT_JSON}", flush=True)
     if args.no_ledger:
         return 0
     return _append_ledger(run, dry_run=args.dry_run)

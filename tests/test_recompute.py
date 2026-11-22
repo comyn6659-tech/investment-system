@@ -75,13 +75,12 @@ def test_trace_files_exist_and_are_not_git_ignored(tmp_path):
             assert ignored.returncode == 1, f"{relative} 被 git 忽略"
 
 
-def test_legacy_policy_snapshot_record_recomputes_with_note():
+def test_legacy_policy_snapshot_record_is_not_recomputable_with_reason():
     rows = ConclusionLedger(REAL_LEDGER).load()
     row = rows[0]
     result = recompute(row)
-    assert result["status"] == "consistent", result
-    assert result["trace_present"] is False
-    assert "单标的快照" in (result.get("note") or "")
+    assert result["status"] == "not_recomputable", result
+    assert "无法证明" in result["reason"]
 
 
 def test_record_96_is_not_recomputable_with_reason():
@@ -97,18 +96,16 @@ def test_record_96_is_not_recomputable_with_reason():
 
 def test_legacy_batch_derived_record_recomputes():
     rows = ConclusionLedger(REAL_LEDGER).load()
-    from engine.repro import trace as policy_trace
-
-    row = next(
-        item
-        for item in rows
-        if str(item.get("snapshot_id", "")).startswith("snap-")
-        and item["record_id"] != RECORD_96
-        and policy_trace.snapshot_file_for(str(item["snapshot_id"])) is None
-    )
-    result = recompute(row)
-    assert result["status"] == "consistent", result
-    assert "批量快照" in (result.get("note") or "")
+    found = None
+    for row in rows:
+        if row.get("record_type") == "reversal" or row.get("trace"):
+            continue
+        result = recompute(row)
+        if result["status"] == "consistent":
+            found = result
+            break
+    assert found is not None, "没有可由保留批量快照复算的旧记录"
+    assert "批量快照" in (found.get("note") or "")
 
 
 def test_tampered_value_is_detected(tmp_path):
@@ -166,49 +163,3 @@ def test_recompute_inconsistent_exit_code(tmp_path):
     assert json.loads(result.stdout)["status"] == "inconsistent"
 
 
-def test_cli_stock_record_trace_has_quote_price_date_and_recomputes(tmp_path):
-    """CLI 单标的快照路径：trace.quote 必须带价格日期，且 --recompute 一致。"""
-    ledger = tmp_path / "cli-ledger.jsonl"
-    run = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "engine.cli",
-            "--json",
-            "--analysis-date",
-            "2026-11-15",
-            "600519",
-            "--conclusion-ledger",
-            str(ledger),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert run.returncode == 0, run.stderr[-800:]
-    rows = ConclusionLedger(ledger).load()
-    row = next(item for item in rows if item["code"] == "600519")
-    quote = row["trace"]["quote"]
-    assert quote["kind"] == "snapshot_fact"
-    assert row["price_date"] == "2026-11-11"
-    assert quote["price_date"] == row["price_date"]
-    assert quote["price_date"] != ""
-    assert recompute(row)["status"] == "consistent"
-    check = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "engine.ask",
-            "--recompute",
-            row["record_id"],
-            "--ledger",
-            str(ledger),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert check.returncode == 0, check.stderr[-500:]
-    assert json.loads(check.stdout)["status"] == "consistent"

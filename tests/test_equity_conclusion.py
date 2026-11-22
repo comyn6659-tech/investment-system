@@ -1,4 +1,4 @@
-"""第四阶段第二批验收（P1–P7）：批准落地、模型状态、CLI 正式结论、新鲜度、账本。"""
+"""个股结论与账本：批准落地、模型状态、新鲜度护栏、只追加账本。"""
 
 from __future__ import annotations
 
@@ -11,10 +11,8 @@ from pathlib import Path
 import pytest
 
 from engine.contracts import reason_codes as rc
-from engine.data.facts import Fact
-from engine.data.snapshot import Snapshot, SnapshotStore
+from engine.data.snapshot import Snapshot
 from engine.models.registry import MODELS, MODELS_BY_ID, VALIDATED_MODEL_IDS
-from engine.pipeline import Analyzer, AnalyzerConfig
 from engine.policy.conclusion_ledger import (
     ConclusionConflict,
     ConclusionLedger,
@@ -27,17 +25,8 @@ from engine.version import POLICY_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 APPROVED = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-DRAFT = ROOT / "data" / "policies" / "equity-policy-v1.1-draft.json"
-TRIAL = ROOT / "data" / "policy-trial" / "trial-report.json"
-SNAPSHOTS = ROOT / "data" / "policy-trial" / "snapshots"
+SNAPSHOT_600519 = ROOT / "data" / "snapshots" / "snap-791670f4b3c68cab.json"
 LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-
-_MAP = {
-    "candidate_buy_point": "candidate",
-    "wait": "wait",
-    "avoid": "avoid",
-    "undetermined": "undetermined",
-}
 
 
 @pytest.fixture(scope="module")
@@ -45,44 +34,17 @@ def approved():
     return load_policy(APPROVED)
 
 
-@pytest.fixture(scope="module")
-def trial():
-    return json.loads(TRIAL.read_text(encoding="utf-8"))
-
-
-@pytest.fixture(scope="module")
-def policy_analyzer():
-    return Analyzer(AnalyzerConfig(use_policy_path=True))
-
-
-@pytest.fixture(scope="module")
-def policy_results(policy_analyzer, trial):
-    out = {}
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-
-    now = datetime.fromisoformat("2026-11-12T12:00:00").replace(tzinfo=ZoneInfo("Asia/Singapore"))
-    for record in trial["records"]:
-        out[record["code"]] = policy_analyzer.analyze(record["code"], now=now)
-    return out
-
-
 # --- P1 ---------------------------------------------------------------------
-def test_p1_approved_policy_matches_draft_parameters(approved):
-    draft = load_policy(DRAFT)
+def test_p1_approved_policy_has_approval_record(approved):
     assert approved.status == "approved"
     assert approved.approved is True
     assert approved.policy_id == "equity-policy-v1.1"
-    assert approved.data["parameters"] == draft.data["parameters"]
     approval = approved.data["approval"]
     assert approval["approved_by"] == "股东"
     assert approval["approved_at"] == "2026-11-12"
     assert approval["review_date"] > approval["approved_at"]
     assert approval["decision"] == "决策②"
     assert approval["basis"]
-    # 草案仍保留且仍是未批准
-    assert draft.status == "draft_unapproved"
-    assert draft.approved is False
 
 
 def test_p1_policy_version_uses_approved_identifier(approved):
@@ -109,121 +71,12 @@ def test_p2_only_policy_routes_are_validated():
     assert MODELS_BY_ID["bank_dividend_discount"].status == "research"
 
 
-def test_p2_formal_result_requires_validated_policy_model(policy_results):
-    result = policy_results["600519"]
-    assert result.model_status == "validated"
-    assert result.model_plan["model_status"] == "validated"
-    assert result.model_results[0]["model_status"] == "validated"
-    assert result.decision == "wait"
+# --- P5：新鲜度护栏 ---------------------------------------------------------
+def _snapshot_copy() -> Snapshot:
+    return Snapshot.from_dict(json.loads(SNAPSHOT_600519.read_text(encoding="utf-8")))
 
 
-# --- P3 ---------------------------------------------------------------------
-def test_p3_thirty_cli_conclusions_match_trial(policy_results, trial):
-    mismatches = []
-    for record in trial["records"]:
-        result = policy_results[record["code"]]
-        expected = _MAP[record["trial_conclusion"]["conclusion"]]
-        if result.decision != expected:
-            mismatches.append((record["code"], expected, result.decision))
-    assert mismatches == []
-    assert len(policy_results) == 30
-
-
-def test_p3_cli_and_trial_share_evaluate_company(monkeypatch, policy_analyzer):
-    from engine.policy import trial as trial_module
-
-    calls = []
-    original = trial_module.evaluate_company
-
-    def spy(*args, **kwargs):
-        calls.append(kwargs.get("code"))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(trial_module, "evaluate_company", spy)
-    policy_analyzer.analyze("600519")
-    assert calls == ["600519"]
-
-
-# --- P4 ---------------------------------------------------------------------
-def test_p4_formal_output_contains_required_fields(policy_results):
-    result = policy_results["600519"]
-    assert result.decision == "wait"
-    block = result.payload["policy_conclusion"]
-    for key in (
-        "policy",
-        "grade",
-        "values",
-        "price",
-        "candidate_entry_price",
-        "distance_to_candidate_pct",
-        "binding_condition",
-        "conclusion",
-        "snapshot_id",
-        "disclaimer",
-    ):
-        assert key in block
-    assert block["grade"]["grade"] in ("A", "B")
-    assert block["grade"]["meaning"]
-    assert set(block["values"]) >= {"pessimistic", "base", "optimistic", "usage"}
-    assert block["policy"]["status"] == "approved"
-    assert block["disclaimer"]
-
-
-def test_p4_text_output_contains_all_fields(tmp_path, capsys):
-    from engine.cli import main
-
-    ledger = tmp_path / "ledger.jsonl"
-    assert (
-        main(
-            [
-                "600519",
-                "--analysis-date",
-                "2026-11-12",
-                "--conclusion-ledger",
-                str(ledger),
-            ]
-        )
-        == 0
-    )
-    text = capsys.readouterr().out
-    for keyword in (
-        "等级：B",
-        "A/B/C 衡量的是数据完整度与模型稳定性，不是公司质量",
-        "三档价值",
-        "起约束条件",
-        "距候选门槛",
-        "equity-policy-v1.1",
-        "snap-",
-        "不构成投资建议",
-    ):
-        assert keyword in text, keyword
-    assert ledger.exists()
-
-
-def test_p4_c_partial_unsupported_insufficient_are_undetermined(policy_results):
-    assert policy_results["600887"].decision == "undetermined"
-    assert "POLICY_GRADE_C" in policy_results["600887"].reason_codes
-    assert policy_results["000858"].decision == "undetermined"
-    assert "BASE_YEAR_ANOMALY" in policy_results["000858"].reason_codes
-    assert policy_results["600031"].analysis_status == "unsupported"
-    assert policy_results["600031"].decision == "undetermined"
-    assert policy_results["600036"].analysis_status == "insufficient_data"
-    assert policy_results["600036"].decision == "undetermined"
-
-
-# --- P5 ---------------------------------------------------------------------
-def _snapshot_copy(code: str = "600519") -> Snapshot:
-    store = SnapshotStore(SNAPSHOTS)
-    return Snapshot.from_dict(
-        json.loads(
-            (SNAPSHOTS / f"{store.latest_for(f'EQUITY:{code}.SH')}.json").read_text(
-                encoding="utf-8"
-            )
-        )
-    )
-
-
-def _with_facts(snapshot: Snapshot, facts: list[Fact]) -> Snapshot:
+def _with_facts(snapshot: Snapshot, facts: list) -> Snapshot:
     return Snapshot(
         instrument_id=snapshot.instrument_id,
         asset_class=snapshot.asset_class,
@@ -268,29 +121,12 @@ def test_p5_missing_policy_field_hits(approved):
 
 
 def test_p5_fresh_snapshot_passes(approved):
-    assert check_freshness(approved, _snapshot_copy(), analysis_date=date(2026, 11, 12)) == []
-
-
-def test_p5_stale_price_forces_undetermined_end_to_end(tmp_path, approved):
-    snapshot = _snapshot_copy()
-    facts = [
-        replace(f, period="2026-11-04") if f.fact_id == "price.close" else f
-        for f in snapshot.facts
-    ]
-    store = SnapshotStore(tmp_path)
-    store.save(_with_facts(snapshot, facts))
-    store.rebuild_manifest()
-    analyzer = Analyzer(
-        AnalyzerConfig(use_policy_path=True, policy_snapshot_dir=tmp_path)
+    assert (
+        check_freshness(approved, _snapshot_copy(), analysis_date=date(2026, 11, 12)) == []
     )
-    result = analyzer.analyze("600519")
-    assert result.decision == "undetermined"
-    assert "STALE_PRICE" in result.reason_codes
-    assert result.analysis_status == "partial"
-    assert result.payload["policy_conclusion"]["conclusion"] == "undetermined"
 
 
-# --- P6 ---------------------------------------------------------------------
+# --- P6：只追加账本 ---------------------------------------------------------
 def _record(conclusion: str = "wait", *, price: float = 1402.3) -> ConclusionRecord:
     return ConclusionRecord(
         instrument_id="EQUITY:600519.SH",
@@ -338,18 +174,13 @@ def test_p6_undetermined_cannot_be_written(tmp_path):
         ledger.append([_record("undetermined")])
 
 
-def test_p6_first_write_has_seven_formal_conclusions(policy_results):
-    formal = [
-        code
-        for code, result in policy_results.items()
-        if result.decision in ("candidate", "wait", "avoid")
-    ]
-    assert len(formal) >= 7
-    assert len(ConclusionLedger(LEDGER).load()) >= 7
+def test_p6_repository_ledger_has_formal_conclusions():
+    rows = ConclusionLedger(LEDGER).load()
+    assert len(rows) >= 7
     assert ConclusionLedger(LEDGER).check() == []
 
 
-# --- P7 ---------------------------------------------------------------------
+# --- P7：研究信号账本 -------------------------------------------------------
 def test_p7_index_and_signal_ledger_unchanged():
     from engine.signals.ledger import SignalLedger
 
@@ -358,29 +189,3 @@ def test_p7_index_and_signal_ledger_unchanged():
     original = [row for row in signal.load() if row.get("date") == "2026-11-06"]
     assert len(original) == 3
     assert signal.check() == []
-    analyzer = Analyzer(AnalyzerConfig())
-    result = analyzer.analyze("沪深300")
-    assert result.decision == "undetermined"
-    assert result.model_status == "research"
-    assert result.payload["candidate_a_signal"]["latest"]["percentile_display"] == 67.72
-
-
-def test_p7_backtest_file_is_read_only():
-    backtest = ROOT / "data" / "backtest" / "candidate-a.json"
-    assert backtest.exists()
-    data = json.loads(backtest.read_text(encoding="utf-8"))
-    assert data["schema_version"] == "candidate-a-backtest/1"
-    assert data["strategy"] == "candidate_a_weekly_valuation_percentile"
-    assert len(data["indices"]) == 3
-
-
-def test_p6_cli_check_detects_tampering(tmp_path):
-    from engine.cli import main
-
-    path = tmp_path / "ledger.jsonl"
-    ConclusionLedger(path).append([_record()])
-    assert main(["--check-conclusions", "--conclusion-ledger", str(path)]) == 0
-    line = json.loads(path.read_text(encoding="utf-8"))
-    line["price"] = 1.0
-    path.write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert main(["--check-conclusions", "--conclusion-ledger", str(path)]) == 1

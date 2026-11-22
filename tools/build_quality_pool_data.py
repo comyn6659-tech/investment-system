@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""好公司池（quality-pool-v1-draft）的数据采集与固定快照构建。
+"""好公司池（quality-pool-v1.2，已批准）的数据采集与固定快照构建。
 
 施工单：第四阶段第四批（`batch4d-quality-pool-instructions.md`）。
 本工具只负责“把公开数据按报告期批量取回来 + 落成可重放的固定快照”，
@@ -741,7 +741,7 @@ def build(*, probe_only: bool = False) -> int:
         "finished_at": max((meta.get("fetched_at") or "" for meta in metas), default=_stamp(_now())),
         "statement_metas": metas,
     }
-    policy = load_policy(ROOT / "data" / "policies" / "quality-pool-v1-draft.json")
+    policy = load_policy(ROOT / "data" / "policies" / "quality-pool-v1.2.json")
 
     companies, stats = build_companies(
         universe["rows"],

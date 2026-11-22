@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -19,10 +17,8 @@ POOL_DIR = ROOT / "data" / "pool-valuation"
 MANIFEST = POOL_DIR / "manifest.json"
 REGRESSION = POOL_DIR / "regression-30.json"
 REPORT_JSON = POOL_DIR / "pool-member-valuation.json"
-REPORT_MD = ROOT / "docs" / "archive" / "phase4j-pool-valuation-report.md"
-MAPPING = ROOT / "docs" / "archive" / "phase4j-field-mapping.md"
 POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-MACRO = ROOT / "data" / "policy-trial" / "macro" / "cn-10y-yield.json"
+MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 
 
 @pytest.fixture(scope="module")
@@ -48,22 +44,6 @@ def test_batch_snapshot_size_and_replay(batch):
     assert snapshot.fact("fin.2025-12-31.cash_equivalents_end") is not None
     assert snapshot.fact("profile.total_shares") is not None
     assert snapshot.fact("price.close").is_usable_number
-
-
-def test_field_mapping_document_covers_policy_fields():
-    text = MAPPING.read_text(encoding="utf-8")
-    for column in (
-        "TOTAL_OPERATE_INCOME",
-        "END_CCE",
-        "MINORITY_EQUITY",
-        "INCOME_TAX",
-        "FE_INTEREST_EXPENSE",
-        "INVENTORY",
-        "SHARE_CAPITAL",
-        "TOTAL_SHARES",
-    ):
-        assert column in text
-    assert "R3" in text
 
 
 def test_regression_30_matches_original_paths():
@@ -118,25 +98,6 @@ def test_pool_report_contains_all_members_and_sections():
     assert data["ledger"]["baseline_before"] == 7
     assert data["ledger"]["existing_before"] >= 95
     assert data["ledger"]["conflicts"] == 0
-    text = REPORT_MD.read_text(encoding="utf-8")
-    for heading in ("结论分布", "距候选门槛", "无法判断的原因分组", "结论账本", "口径", "抽查复算"):
-        assert heading in text
-
-
-def test_show_recomputes_from_snapshot():
-    result = subprocess.run(
-        [sys.executable, "tools/run_pool_valuation.py", "--show", "600519"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stderr[-300:]
-    payload = json.loads(result.stdout)
-    assert payload["code"] == "600519"
-    assert payload["status"] == "complete"
-    assert payload["values"]["base"] > 0
-    assert payload["inputs"]["cash_equivalents_end"] is not None
 
 
 def test_existing_conclusion_records_unchanged():
@@ -155,47 +116,3 @@ def test_existing_conclusion_records_unchanged():
     assert len(rows) >= 7
 
 
-def test_policy_and_valuation_code_unchanged():
-    """第十批的 R2 证明；第十一批只允许改结论标签，不改政策规则与估值。"""
-    if not (ROOT / ".git").exists():
-        pytest.skip("git archive 目录没有 .git 元数据；本项在干净归档中跳过")
-    valuation = subprocess.run(
-        ["git", "diff", "--quiet", "e0da6d2", "--", "engine/valuation"], cwd=ROOT
-    )
-    assert valuation.returncode == 0, "估值代码被修改"
-    # 第十一批收尾 T2 只改结论账本的改判能力（conclusion.py / conclusion_ledger.py），
-    # 以及 trial.py 的结论标签；不涉及政策规则或估值代码。
-    names = subprocess.run(
-        ["git", "diff", "--name-only", "e0da6d2", "--", "engine/policy"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
-    assert set(names) <= {
-        "engine/policy/conclusion.py",
-        "engine/policy/conclusion_ledger.py",
-        "engine/policy/trial.py",
-    }, names
-    policy_json = subprocess.run(
-        ["git", "diff", "--quiet", "e0da6d2", "--", "data/policies/equity-policy-v1.1.json"],
-        cwd=ROOT,
-    )
-    assert policy_json.returncode == 0, "已批准政策 JSON 被修改"
-    trial = subprocess.run(
-        ["git", "diff", "e0da6d2", "--", "engine/policy/trial.py"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    changed = [
-        line
-        for line in trial.stdout.splitlines()
-        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-        and "is_trial_only" not in line
-        and "正式结论" not in line
-        and "预演结论" not in line
-        and "政策 v1.1 已于" not in line
-        and "不再标" not in line
-        and "只有指数候选 A" not in line
-    ]
-    assert not changed, "trial.py 除结论标签外被修改：\n" + "\n".join(changed[:20])

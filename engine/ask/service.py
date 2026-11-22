@@ -70,7 +70,7 @@ from engine import ledger_paths
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-MACRO = ROOT / "data" / "policy-trial" / "macro" / "cn-10y-yield.json"
+MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"
 INCOME_REPORT = ROOT / "data" / "income-pool" / "report.json"
@@ -2067,12 +2067,6 @@ class AskService:
                 lines.append(
                     f"- 原始研究信号：{signal.get('signal')}（候选 A；规则未批准）"
                     f"，最新观察点 {latest.get('date') if latest else '—'}"
-                )
-            backtest = signal.get("backtest") or {}
-            if backtest:
-                lines.append(
-                    f"- 候选 A 回测：{backtest.get('start')}→{backtest.get('end')}，{backtest.get('trades')} 笔，"
-                    f"累计 {_pct(backtest.get('cumulative_return'))}，最大回撤 {_pct(backtest.get('max_drawdown'))}"
                 )
         return {
             "markdown": "\n".join(lines),

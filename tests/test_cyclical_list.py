@@ -22,9 +22,8 @@ from engine.pool_valuation.adapter import BatchStore, build_snapshot, load_evide
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "data" / "policies" / "cyclical-industries-v1.json"
 RERUN = ROOT / "data" / "pool-valuation" / "cyclical-rerun.json"
-REPORT = ROOT / "docs" / "archive" / "phase4k-cyclical-rerun.md"
 POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-MACRO = ROOT / "data" / "policy-trial" / "macro" / "cn-10y-yield.json"
+MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 
 
 def _evidence(industry: str, annual) -> BusinessEvidence:
@@ -125,16 +124,6 @@ def test_rerun_changes_are_recorded():
     assert pool["ledger"]["conflicts"] == []
     assert payload["test_set"]["total"] == 30
     assert payload["test_set"]["changed_count"] == 0
-
-
-def test_report_explains_junzheng_and_thresholds():
-    text = REPORT.read_text(encoding="utf-8")
-    assert "君正集团判定说明" in text
-    assert "化学原料" in text
-    assert "18.3%" in text
-    assert "阈值" in text
-    assert "不改" in text or "未改" in text
-    assert "无法判断" in text
 
 
 def test_policy_thresholds_unchanged():

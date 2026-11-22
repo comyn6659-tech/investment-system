@@ -4,7 +4,6 @@ from engine.signals.candidate_a import (
     MODEL_ID,
     build_candidate_a_signal,
     classify_signal,
-    load_backtest_summary,
 )
 from engine.signals.ledger import (
     LedgerConflict,
@@ -21,5 +20,4 @@ __all__ = [
     "SignalLedger",
     "build_candidate_a_signal",
     "classify_signal",
-    "load_backtest_summary",
 ]

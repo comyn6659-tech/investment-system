@@ -12,9 +12,7 @@ from engine.data.facts import Fact
 from engine.data.snapshot import Snapshot, SnapshotStore
 from engine.identity.catalog import IdentityCatalog
 from engine.pipeline import Analyzer, AnalyzerConfig
-from engine.reporting.json_exporter import export_json
 from engine.reporting.product_check import build_product_check
-from engine.reporting.text_summary import render_text
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT_DIR = ROOT / "data" / "snapshots"
@@ -209,20 +207,16 @@ def test_etf_exports_validate_and_have_no_formal_decision(analyzer):
     assert result.analysis_status == "complete"
     assert result.model_status == "research"
     assert result.decision == "undetermined"
-    payload = json.loads(export_json(result))
+    payload = result.to_dict()
     assert payload["payload"]["premium_discount"] is None
     assert payload["payload"]["product_check"]["premium_discount_same_day"]["value"] is not None
-    text = render_text(result.to_dict())
-    assert "【ETF 产品资料完整性检查】" in text
-    assert "【5 年月度估值画像（描述性统计，不是交易信号）】" in text
-    assert "不构成买卖条件" in text
-
+    
 
 def test_product_check_cannot_claim_validated(analyzer):
     from engine.contracts.validation import validate_result
 
     result = analyzer.analyze("510300")
-    data = json.loads(export_json(result))
+    data = result.to_dict()
     data["model_status"] = "validated"
     problems = validate_result(data)
     assert any("model_status" in item for item in problems)
@@ -232,11 +226,11 @@ def test_index_profile_cannot_be_a_trading_signal(analyzer):
     from engine.contracts.validation import validate_result
 
     result = analyzer.analyze("沪深300")
-    data = json.loads(export_json(result))
+    data = result.to_dict()
     data["payload"]["valuation_profile"]["is_trading_signal"] = True
     assert any("is_trading_signal" in item for item in validate_result(data))
 
-    data2 = json.loads(export_json(result))
+    data2 = result.to_dict()
     data2["model_results"][0]["is_trading_signal"] = True
     assert any("is_trading_signal" in item for item in validate_result(data2))
 
@@ -245,7 +239,7 @@ def test_index_profile_without_model_result_is_rejected(analyzer):
     from engine.contracts.validation import validate_result
 
     result = analyzer.analyze("沪深300")
-    data = json.loads(export_json(result))
+    data = result.to_dict()
     data["model_results"] = []
     problems = validate_result(data)
     assert any("model_result" in item.lower() or "model_results" in item for item in problems)
@@ -352,7 +346,7 @@ def test_e1_pipeline_never_exports_a_stale_premium(catalog):
     monkey = analyzer_._load_snapshot
     try:
         analyzer_._load_snapshot = lambda *a, **k: changed  # type: ignore[assignment]
-        data = json.loads(export_json(analyzer_.analyze("510300")))
+        data = analyzer_.analyze("510300").to_dict()
     finally:
         analyzer_._load_snapshot = monkey  # type: ignore[assignment]
     premium = data["payload"]["product_check"]["premium_discount_same_day"]["value"]

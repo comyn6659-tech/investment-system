@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from engine.bank.evaluator import BANK_TEST_CODES, evaluate_company, evaluate_pool  # noqa: E402
-from engine.bank.report import build_report, render_markdown  # noqa: E402
+from engine.bank.report import build_report  # noqa: E402
 from engine.quality.policy import load_policy  # noqa: E402
 from engine.quality.snapshot import load_snapshot_dir  # noqa: E402
 
@@ -31,8 +31,6 @@ POLICY_PATH = ROOT / "data" / "policies" / "bank-pool-v1.json"
 BANK_DIR = ROOT / "data" / "bank-pool"
 MANIFEST_PATH = BANK_DIR / "manifest.json"
 REPORT_JSON = BANK_DIR / "report.json"
-REPORT_MD = ROOT / "docs" / "archive" / "phase4h-bank-pool-report.md"
-REHEARSAL_JSON = BANK_DIR / "valuation-rehearsal.json"
 LEDGER = ROOT / "data" / "ledger" / "bank-pool.jsonl"
 
 STATUS_LABELS = {"in_pool": "入池", "pending": "待定", "out_of_scope": "范围外"}
@@ -243,23 +241,6 @@ def _ownership_distribution(companies_by_code, codes) -> dict:
     return {"total": len(codes), "marked": marked, **counts}
 
 
-def _rehearsal_summary() -> dict:
-    if not REHEARSAL_JSON.exists():
-        return {}
-    data = json.loads(REHEARSAL_JSON.read_text(encoding="utf-8"))
-    rows = data.get("banks") or []
-    summary = {"total": len(rows), "grade_b": 0, "grade_c": 0, "insufficient": 0}
-    for row in rows:
-        grade = row.get("grade")
-        if grade == "B":
-            summary["grade_b"] += 1
-        elif grade == "C":
-            summary["grade_c"] += 1
-        else:
-            summary["insufficient"] += 1
-    return summary
-
-
 def _show(company, result) -> None:
     print(f"{result.code} {result.name}｜{result.board}｜{result.industry or '—'}｜{result.status}")
     if result.reason:
@@ -335,11 +316,8 @@ def main() -> int:
     report["ownership_distribution"] = _ownership_distribution(
         by_code, {item.code for item in run.in_pool}
     )
-    report["valuation_rehearsal_summary"] = _rehearsal_summary()
     REPORT_JSON.parent.mkdir(parents=True, exist_ok=True)
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    REPORT_MD.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_MD.write_text(render_markdown(report, run, policy) + "\n", encoding="utf-8")
 
     counts = run.counts
     print(
@@ -348,7 +326,7 @@ def main() -> int:
         f"待定 {counts['pending']}，范围外 {counts['out_of_scope']}",
         flush=True,
     )
-    print(f"报告：{REPORT_JSON}；{REPORT_MD}", flush=True)
+    print(f"报告：{REPORT_JSON}", flush=True)
     if args.no_ledger:
         return 0
     return _append_ledger(run, dry_run=args.dry_run)

@@ -17,7 +17,6 @@ from typing import Any
 
 from engine.bank.conclusion import BINDING_TEXT, valuation_for as bank_valuation_for
 from engine.data.snapshot import Snapshot
-from engine.evidence.models import EvidenceBook
 from engine.repro import trace as policy_trace
 from engine.policy.equity import load_policy
 from engine.policy.freshness import check_freshness
@@ -28,8 +27,7 @@ from engine.pool_valuation.adapter import BatchStore, build_snapshot, load_evide
 ROOT = Path(__file__).resolve().parent.parent.parent
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
 BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
-MACRO = ROOT / "data" / "policy-trial" / "macro" / "cn-10y-yield.json"
-POLICY_EVIDENCE = ROOT / "data" / "policy-trial" / "evidence"
+MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
     ROOT / "data" / "pool-valuation" / "pool-member-valuation.json",
     ROOT / "data" / "pool-valuation" / "cyclical-rerun.json",
@@ -235,8 +233,14 @@ def _evaluate_stock_snapshot(record: dict[str, Any], snapshot_id: str) -> dict[s
     )
     policy = load_policy(EQUITY_POLICY)
     macro = load_macro_series(MACRO)
-    evidence = EvidenceBook(POLICY_EVIDENCE).get(str(record["instrument_id"]))
-    result = evaluate_company(policy, snapshot=snapshot, evidence=evidence, macro=macro, code=str(record["code"]))
+    code = str(record["code"]).zfill(6)
+    evidence = load_evidence(
+        code,
+        name=str(record.get("name") or code),
+        industry=None,
+        snapshot=snapshot,
+    )
+    result = evaluate_company(policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code)
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,11 +30,9 @@ from engine.quality.policy import load_policy
 from engine.quality.snapshot import load_snapshot_dir
 
 ROOT = Path(__file__).resolve().parent.parent
-BANK_POLICY = ROOT / "data" / "policies" / "bank-pool-v1-draft.json"
-QUALITY_V12 = ROOT / "data" / "policies" / "quality-pool-v1.2-draft.json"
+BANK_POLICY = ROOT / "data" / "policies" / "bank-pool-v1.json"
+QUALITY_V12 = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
 BANK_DIR = ROOT / "data" / "bank-pool"
-BANK_REPORT = ROOT / "docs" / "archive" / "phase4h-bank-pool-report.md"
-REHEARSAL = ROOT / "docs" / "archive" / "phase4h-bank-valuation-rehearsal.md"
 
 
 @pytest.fixture(scope="module")
@@ -135,9 +132,9 @@ def _condition(result, condition_id: str):
 
 
 def test_policy_versioned_and_all_parameters_have_basis(policy):
-    assert policy.policy_id == "bank-pool-v1-draft"
-    assert policy.approved is False
-    assert policy.status == "draft_unapproved"
+    assert policy.policy_id == "bank-pool-v1"
+    assert policy.approved is True
+    assert policy.status == "approved"
     assert len(policy.conditions()) == 12
     for name, node in policy.raw["parameters"].items():
         assert node.get("basis"), name
@@ -348,8 +345,6 @@ def test_bank_snapshot_and_report():
         (item.code, item.status) for item in second.results
     ]
 
-    if not BANK_REPORT.exists():
-        pytest.skip("银行报告尚未生成")
     report = json.loads((BANK_DIR / "report.json").read_text(encoding="utf-8"))
     assert report["meta"]["policy_id"] == "bank-pool-v1"
     assert report["meta"]["snapshot_id"] == manifest["snapshot_id"]
@@ -362,33 +357,6 @@ def test_bank_snapshot_and_report():
     assert report["ownership_distribution"]["total"] == 11
     assert report["valuation_rehearsal_summary"]["total"] == 36
 
-    text = BANK_REPORT.read_text(encoding="utf-8")
-    for heading in ("首页", "入池名单", "只差一条", "漏斗", "敏感性", "两家测试集银行", "所有制分布", "估值预演摘要"):
-        assert heading in text
-    assert not re.search(r"\d% ≥ [\d.]+%，未通过", text)
-
-
-def test_bank_valuation_rehearsal_report():
-    if not REHEARSAL.exists():
-        pytest.skip("预演报告尚未生成")
-    payload = json.loads((BANK_DIR / "valuation-rehearsal.json").read_text(encoding="utf-8"))
-    assert payload["meta"]["policy"] == "equity-policy-v1.1"
-    assert payload["meta"]["bank_check"] == "bank-check-v1-draft"
-    assert len(payload["banks"]) == 36
-    assert payload["summary"]["grade_b"] + payload["summary"]["grade_c"] + payload["summary"]["insufficient"] == 36
-    for row in payload["banks"]:
-        assert row["route"] == "bank_dividend_discount"
-        assert row["status"] in ("complete", "insufficient_data")
-        assert row["grade"] in ("B", "C")
-        assert row["rehearsal_conclusion"]
-        if row["status"] == "complete":
-            assert set(row["values"]) == {"pessimistic", "base", "optimistic"}
-            assert all(value > 0 for value in row["values"].values())
-            assert len(row["sensitivity"]) == 3
-    text = REHEARSAL.read_text(encoding="utf-8")
-    assert "不写入正式结论账本" in text
-    assert "安全边际门槛价" in text
-    assert "股权成本 ±0.5pp" in text
 
 
 def test_bank_ledger_and_other_ledgers_unchanged():
@@ -419,9 +387,9 @@ def test_bank_ledger_and_other_ledgers_unchanged():
     assert any(str(row.get("code")).zfill(6) == "600036" for row in bank_rows)
 
 
-def test_cli_bank_conclusion_is_formal_v21():
+def test_ask_json_bank_conclusion_is_formal_v21():
     result = subprocess.run(
-        [sys.executable, "-m", "engine.cli", "--json", "600036"],
+        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "招商银行怎么样"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -429,7 +397,5 @@ def test_cli_bank_conclusion_is_formal_v21():
     )
     assert result.returncode == 0, result.stderr[-500:]
     payload = json.loads(result.stdout)
-    assert payload["analysis_status"] == "complete"
-    assert payload["conclusion"] == "candidate_buy_point"
-    assert payload["model_status"] == "validated"
-    assert payload["model_id"] == "bank_valuation_v2"
+    assert payload["data"]["conclusion"] == "candidate_buy_point"
+    assert "银行专用估值政策" in payload["markdown"]

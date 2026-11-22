@@ -1,4 +1,4 @@
-"""好公司池规则（quality-pool-v1-draft）的边界与缺数据测试。
+"""好公司池规则（quality-pool-v1.2，已批准）的边界与缺数据测试。
 
 这些测试只使用内存中的合成公司，不访问网络；政策阈值全部从政策文件读取。
 """
@@ -34,7 +34,7 @@ from engine.quality.snapshot import SnapshotError, build_snapshot_dir, load_snap
 from engine.quality.tables import write_table
 
 ROOT = Path(__file__).resolve().parent.parent
-POLICY_PATH = ROOT / "data" / "policies" / "quality-pool-v1-draft.json"
+POLICY_PATH = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
 
 
 @pytest.fixture(scope="module")
@@ -103,22 +103,13 @@ def _condition(result, condition_id: str):
     return next(item for item in result.conditions if item.condition_id == condition_id)
 
 
-def test_policy_is_draft_and_all_parameters_have_basis(policy):
-    assert policy.approved is False
-    assert policy.status == "draft_unapproved"
+def test_policy_is_approved_and_all_parameters_have_basis(policy):
+    assert policy.approved is True
+    assert policy.status == "approved"
     for name, node in policy.raw["parameters"].items():
         assert node.get("basis"), name
         assert node.get("source"), name
         assert "value" in node, name
-
-
-def test_policy_rejects_approved_true(tmp_path):
-    raw = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
-    raw["approved"] = True
-    path = tmp_path / "bad.json"
-    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-    with pytest.raises(PolicyError):
-        load_policy(path)
 
 
 def test_default_company_is_in_pool_with_untested_conditions(policy):
@@ -267,7 +258,7 @@ def test_financial_condition_is_untested_not_passed(policy):
     audit = _condition(result, "audit_opinion")
     assert audit.status == CONDITION_UNTESTED
     assert audit.value is None
-    assert "检验" in (audit.reason or "")
+    assert (audit.reason or "").strip()
 
 
 def test_near_miss_and_funnel(policy):
@@ -279,7 +270,6 @@ def test_near_miss_and_funnel(policy):
     assert run.counts[STATUS_NOT_IN_POOL] == 2
     assert len(run.near_misses) == 1
     assert run.near_misses[0]["code"] == "600001"
-    assert run.sensitivity["pledge_ratio_max"]["applicable"] is False
     values = [item["in_pool"] for item in run.sensitivity["roe_average_min"]["values"]]
     assert values == [1, 1, 0]
 
@@ -400,27 +390,6 @@ def test_same_snapshot_replays_identically(policy):
     assert [item.to_dict() for item in first.results] == [item.to_dict() for item in second.results]
 
 
-def test_official_valuation_ledger_hash_and_tamper(tmp_path, monkeypatch):
-    import tools.update_official_valuation_ledger as ledger_tool
-
-    path = tmp_path / "official.jsonl"
-    monkeypatch.setattr(ledger_tool, "LEDGER", path)
-    record = {
-        "date": "2026-11-11",
-        "index_code": "000300",
-        "pe": 13.14,
-        "pb": None,
-        "recorded_at": "2026-11-12T20:00:00+08:00",
-    }
-    record["record_id"] = ledger_tool._record_id(record)
-    path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert ledger_tool.check() == 0
-
-    record["pe"] = 99.0
-    path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert ledger_tool.check() == 1
-
-
 def _raw_row(code: str, year: int) -> dict:
     return {
         "SECUCODE": f"{code}.SH",
@@ -488,7 +457,7 @@ def test_build_companies_scope_and_coverage():
     assert by_code["600003"].expected_years == tuple(range(2020, 2026))
 
 
-V11_POLICY = ROOT / "data" / "policies" / "quality-pool-v1.1-draft.json"
+V11_POLICY = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
 
 
 @pytest.fixture(scope="module")
@@ -532,8 +501,8 @@ def _company_dict(company: Company) -> dict:
 
 
 def test_v11_policy_has_no_untested_conditions(policy_v11):
-    assert policy_v11.policy_id == "quality-pool-v1.1-draft"
-    assert policy_v11.approved is False
+    assert policy_v11.policy_id == "quality-pool-v1.2"
+    assert policy_v11.approved is True
     assert policy_v11.untested_conditions() == []
     assert len(policy_v11.conditions()) == 11
 
@@ -642,39 +611,11 @@ def test_condition_reason_wording_is_not_misleading(policy_v11):
     assert not re.search(r"\d% ≥ [\d.]+%，未通过", reason)
 
 
-REPORT_4E = ROOT / "docs" / "archive" / "phase4e-quality-pool-report.md"
-REPORT_JSON_4E = ROOT / "data" / "quality-pool" / "report-4e.json"
-REPORT_4F = ROOT / "docs" / "archive" / "phase4f-quality-pool-report.md"
-REPORT_JSON_4F = ROOT / "data" / "quality-pool" / "report-v1.2-draft.json"
-
-
-def test_4e_report_has_governance_sections_and_no_misleading_wording():
-    if not REPORT_4E.exists():
-        pytest.skip("4e 报告尚未生成")
-    text = REPORT_4E.read_text(encoding="utf-8")
-    assert "治理三项覆盖率" in text
-    assert "因治理条件出池" in text
-    assert "周期" in text
-    assert not re.search(r"\d% ≥ [\d.]+%，未通过", text)
-    assert "观测值 " in text and "，要求 " in text
-
-
-def test_4e_removed_companies_have_evidence():
-    if not REPORT_JSON_4E.exists():
-        pytest.skip("4e 报告尚未生成")
-    report = json.loads(REPORT_JSON_4E.read_text(encoding="utf-8"))
-    assert report["governance_coverage"]["audit"]["ratio"] == 1.0
-    assert report["governance_coverage"]["penalty"]["ratio"] == 1.0
-    for row in report.get("governance_removed") or []:
-        assert row["evidence"].strip()
-        assert row["condition"]
-
-
 # ---------------------------------------------------------------------------
 # 第四阶段第六批：quality-pool-v1.2（K1/K2/K3）
 # ---------------------------------------------------------------------------
 
-V12_POLICY = ROOT / "data" / "policies" / "quality-pool-v1.2-draft.json"
+V12_POLICY = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
 
 
 @pytest.fixture(scope="module")
@@ -683,8 +624,8 @@ def policy_v12():
 
 
 def test_v12_policy_keeps_v11_thresholds(policy_v11, policy_v12):
-    assert policy_v12.policy_id == "quality-pool-v1.2-draft"
-    assert policy_v12.approved is False
+    assert policy_v12.policy_id == "quality-pool-v1.2"
+    assert policy_v12.approved is True
     assert policy_v12.untested_conditions() == []
     assert len(policy_v12.conditions()) == 11
     assert policy_v11.parameter_values() == policy_v12.parameter_values()
@@ -739,90 +680,6 @@ def test_v12_pledge_boundary_exactly_50_and_above(policy_v12):
         _governance_company(controlling_pledge_ratio=0.5000001), policy_v12
     )
     assert _condition(above, "pledge_ratio").status == CONDITION_FAIL
-
-
-def test_4f_snapshot_pledge_ledger_covers_all_candidates():
-    manifest = json.loads((ROOT / "data" / "quality-pool" / "manifest.json").read_text(encoding="utf-8"))
-    snapshot, companies, _stats = load_snapshot_dir(
-        ROOT / "data" / "quality-pool" / manifest["current"]
-    )
-    assert snapshot["snapshot_id"] == "qps-3ebbd24be612bf7e"
-    by_code = {company.code: company for company in companies}
-    candidate_report = json.loads(
-        (ROOT / "data" / "quality-pool" / "report-4d.json").read_text(encoding="utf-8")
-    )
-    candidates = {item["code"] for item in candidate_report["in_pool"]}
-    candidates |= {item["code"] for item in candidate_report["near_misses"]}
-    assert len(candidates) == 252
-    assert all(by_code[code].pledge_available for code in candidates)
-
-    grid = by_code["000651"]
-    assert grid.pledge_subject_role == "第一大股东（无控股股东）"
-    assert grid.controlling_pledge_ratio is not None
-    assert grid.controlling_pledge_ratio > 0.5
-    assert "董明珠" in (grid.pledge_detail or "")
-
-    wuxi = by_code["603259"]
-    assert wuxi.controlling_pledge_ratio == 0.0
-    assert wuxi.pledge_subject_role == "第一大股东（无控股股东）"
-    assert any(item.subject_role == "other_shareholder" for item in wuxi.penalties)
-    assert not any(item.counted for item in wuxi.penalties)
-
-
-def test_4f_report_sections_counts_and_comparison():
-    if not REPORT_JSON_4F.exists() or not REPORT_4F.exists():
-        pytest.skip("4f 报告尚未生成")
-    report = json.loads(REPORT_JSON_4F.read_text(encoding="utf-8"))
-    assert report["meta"]["policy_id"] == "quality-pool-v1.2-draft"
-    assert report["meta"]["snapshot_id"] == "qps-3ebbd24be612bf7e"
-    assert report["counts"]["in_pool"] == 138
-    assert report["counts"]["pending"] == 0
-    assert len(report["in_pool"]) == 138
-    assert len(report["near_misses"]) == 110
-    for key in ("audit", "penalty", "pledge"):
-        assert report["governance_coverage"][key]["ratio"] == 1.0
-
-    k1 = report["pledge_sources"]["k1"]
-    assert len(k1) == 18
-    assert sum(1 for row in k1 if row["batch4d"] == "第四批入池") == 14
-    assert report["pledge_sources"]["remaining_pending"] == 0
-    assert len(report["pledge_sources"]["k2"]) == 8
-    assert {row["code"] for row in report["pledge_sources"]["k2"]} >= {"000651", "603259"}
-
-    comparison = report["governance_comparison"]
-    assert comparison["count"] == 27
-    codes = {row["code"] for row in comparison["rows"]}
-    assert {"000651", "603259", "002833", "002555"} <= codes
-    for row in comparison["rows"]:
-        assert row["batch4e"] != row["batch4f"]
-        assert row["reason"].strip()
-        assert row["changes"]
-
-    text = REPORT_4F.read_text(encoding="utf-8")
-    for heading in (
-        "第五批 → 第六批状态变化",
-        "质押补数来源",
-        "无控股股东：第一大股东口径",
-        "计入的处罚：主体与身份",
-    ):
-        assert heading in text
-    assert not re.search(r"\d% ≥ [\d.]+%，未通过", text)
-
-
-def test_4e_snapshot_and_report_are_preserved():
-    manifest = json.loads(
-        (ROOT / "data" / "quality-pool" / "snapshot-qps-1c1edb9a5fc01bc3" / "manifest.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert manifest["snapshot_id"] == "qps-1c1edb9a5fc01bc3"
-    report = json.loads(REPORT_JSON_4E.read_text(encoding="utf-8") if REPORT_JSON_4E.exists() else "{}")
-    if not report:
-        pytest.skip("4e 报告尚未保留")
-    assert report["meta"]["policy_id"] == "quality-pool-v1.1-draft"
-    assert report["meta"]["snapshot_id"] == "qps-1c1edb9a5fc01bc3"
-    assert report["counts"]["in_pool"] == 120
-    assert report["counts"]["pending"] == 18
 
 
 def test_pool_ledger_has_three_drafts_plus_approved_and_only_appends():

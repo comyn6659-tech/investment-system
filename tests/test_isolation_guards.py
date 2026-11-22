@@ -56,13 +56,13 @@ def test_clock_env_injection_changes_default_analysis_date(monkeypatch):
     assert service.analysis_date == date(2027, 6, 1)
 
 
-def test_cli_writes_to_temp_ledger_not_repo(monkeypatch):
+def test_ask_command_writes_to_temp_ledger_not_repo(monkeypatch):
     before = _sha(EQUITY_LEDGER)
     directory = Path(os.environ[ledger_paths.LEDGER_DIR_ENV])
     ledger = directory / "equity-conclusions.jsonl"
     original = ledger.read_text(encoding="utf-8") if ledger.exists() else ""
     result = subprocess.run(
-        [sys.executable, "-m", "engine.cli", "--json", "600036"],
+        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "招商银行怎么样"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -70,7 +70,7 @@ def test_cli_writes_to_temp_ledger_not_repo(monkeypatch):
         env=dict(os.environ),
     )
     assert result.returncode == 0, result.stderr[-800:]
-    assert _sha(EQUITY_LEDGER) == before, "CLI 不得写真实账本"
+    assert _sha(EQUITY_LEDGER) == before, "ask 不得写真实账本"
     text = ledger.read_text(encoding="utf-8")
     assert len(text.splitlines()) >= len(original.splitlines())
     rows = [json.loads(line) for line in text.splitlines() if line.strip()]

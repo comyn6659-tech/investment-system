@@ -12,7 +12,6 @@ import pytest
 from engine.pipeline import Analyzer, AnalyzerConfig
 from engine.policy.equity import EquityPolicy, load_policy
 from engine.policy.valuation import leverage_guardrail, leverage_ratio
-from engine.reporting.text_summary import render_text
 from engine.series.models import SeriesStore
 from engine.signals.candidate_a import build_candidate_a_signal, classify_signal
 from engine.signals.ledger import (
@@ -25,7 +24,6 @@ from engine.signals.ledger import (
 ROOT = Path(__file__).resolve().parent.parent
 SERIES_DIR = ROOT / "data" / "series"
 LEDGER_PATH = ROOT / "data" / "ledger" / "candidate-a-signals.jsonl"
-BACKTEST_JSON = ROOT / "data" / "backtest" / "candidate-a.json"
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +33,7 @@ def store() -> SeriesStore:
 
 @pytest.fixture(scope="module")
 def policy() -> EquityPolicy:
-    return load_policy(ROOT / "data" / "policies" / "equity-policy-v1-draft.json")
+    return load_policy(ROOT / "data" / "policies" / "equity-policy-v1.1.json")
 
 
 def _record(**overrides) -> LedgerRecord:
@@ -84,18 +82,6 @@ def test_candidate_a_signal_for_csi300(store):
     assert signal["rule"]["entry_percentile"] == 20.0
     assert signal["rule"]["exit_percentile"] == 60.0
     assert signal["rule"]["max_hold_months"] == 12
-
-
-def test_signal_backtest_summary_matches_machine_readable_record(store):
-    signal = build_candidate_a_signal(store, "INDEX:000300.SH", as_of="2026-11-10")
-    summary = signal["backtest"]
-    data = json.loads(BACKTEST_JSON.read_text(encoding="utf-8"))
-    full = data["indices"]["000300"]["runs"]["total_return"]["lag1"]["10"]["full"]
-    assert summary["trades"] == full["trades"]
-    assert summary["cumulative_return"] == pytest.approx(full["cumulative_return"])
-    assert summary["execution_lag"] == 1
-    assert summary["cost_bp"] == 10.0
-    assert summary["report_path"] == "docs/archive/phase3c-backtest.md"
 
 
 def test_signal_uses_only_data_up_to_as_of(store):
@@ -219,10 +205,6 @@ def test_index_report_contains_research_signal():
     assert result.model_status == "research"
     assert "INDEX_SIGNAL_RESEARCH_ONLY" in result.reason_codes
     assert signal["ledger"]["status"] in ("ok", "empty")
-    text = render_text(result.to_dict())
-    assert "候选 A 研究信号（未批准）" in text
-    assert "只追加账本" in text
-    assert "不构成买卖建议" in text
 
 
 def test_history_coverage_separates_snapshot_path_from_series_library():
@@ -249,10 +231,6 @@ def test_history_coverage_separates_snapshot_path_from_series_library():
             assert block["series_id"].startswith("ser-")
             assert block["observations"] > 1000
             assert block["start"] < block["end"]
-        text = render_text(result.to_dict())
-        assert "序列库（候选 A 研究信号与回测使用）" in text
-        assert "支持 5 年周度历史：是" in text
-        assert "快照实时抓取路径（不是候选 A 序列库）" in text
 
 
 def test_signal_percentile_display_is_two_decimals(store):
@@ -263,8 +241,6 @@ def test_signal_percentile_display_is_two_decimals(store):
     assert display == pytest.approx(round(raw, 2))
     analyzer = Analyzer(AnalyzerConfig())
     result = analyzer.analyze("沪深300")
-    text = render_text(result.to_dict())
-    assert f"{raw:.2f}%" in text
 
 
 def test_leverage_guardrail_boundary(policy):

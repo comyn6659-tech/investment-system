@@ -7,8 +7,6 @@ import pytest
 from engine.contracts.enums import AnalysisStatus, Decision, ModelStatus, ValuationState
 from engine.contracts.result import AnalysisResult
 from engine.contracts.validation import ContractViolation, enforce, validate_result
-from engine.reporting.json_exporter import export_json
-from engine.reporting.text_summary import render_text
 
 
 def _result(**overrides) -> AnalysisResult:
@@ -162,18 +160,3 @@ def test_enforce_raises_with_all_problems():
     with pytest.raises(ContractViolation) as exc:
         enforce(bad)
     assert exc.value.problems
-
-
-def test_text_and_json_share_the_same_validation():
-    bad = _result(decision=Decision.CANDIDATE.value)
-    with pytest.raises(ContractViolation):
-        export_json(bad)
-    # 文本出口同样先校验：这里直接校验字典形式
-    with pytest.raises(ContractViolation):
-        enforce(bad.to_dict())
-
-
-def test_text_render_contains_required_sections():
-    text = render_text(_result().to_dict())
-    for marker in ("【标的】", "【结论】", "【方法】", "【数据时点】", "【版本】"):
-        assert marker in text

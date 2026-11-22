@@ -98,7 +98,7 @@ def batch_price_reference(batch) -> dict[str, Any]:
 
 
 def snapshot_file_for(snapshot_id: str) -> Path | None:
-    for base in (ROOT / "data" / "policy-trial" / "snapshots", ROOT / "data" / "snapshots"):
+    for base in (ROOT / "data" / "snapshots",):
         path = base / f"{snapshot_id}.json"
         if path.exists():
             return path

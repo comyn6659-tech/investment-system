@@ -32,10 +32,9 @@ from engine.quality.policy import load_policy
 from engine.quality.snapshot import load_snapshot_dir
 
 ROOT = Path(__file__).resolve().parent.parent
-INCOME_POLICY = ROOT / "data" / "policies" / "income-pool-v1-draft.json"
-QUALITY_V12 = ROOT / "data" / "policies" / "quality-pool-v1.2-draft.json"
+INCOME_POLICY = ROOT / "data" / "policies" / "income-pool-v1.json"
+QUALITY_V12 = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
 INCOME_DIR = ROOT / "data" / "income-pool"
-INCOME_REPORT_MD = ROOT / "docs" / "archive" / "phase4g-income-pool-report.md"
 
 
 @pytest.fixture(scope="module")
@@ -119,9 +118,9 @@ def _condition(result, condition_id: str):
 
 
 def test_policy_versioned_and_every_parameter_has_basis(policy):
-    assert policy.policy_id == "income-pool-v1-draft"
-    assert policy.approved is False
-    assert policy.status == "draft_unapproved"
+    assert policy.policy_id == "income-pool-v1"
+    assert policy.approved is True
+    assert policy.status == "approved"
     assert len(policy.conditions()) == 11
     for name, node in policy.raw["parameters"].items():
         assert node.get("basis"), name
@@ -365,8 +364,6 @@ def test_income_snapshot_and_report_and_ledger():
         (item.code, item.status) for item in second.results
     ]
 
-    if not INCOME_REPORT_MD.exists():
-        pytest.skip("收息型报告尚未生成")
     report = json.loads((INCOME_DIR / "report.json").read_text(encoding="utf-8"))
     assert report["meta"]["policy_id"] == "income-pool-v1"
     assert report["meta"]["snapshot_id"] == manifest["snapshot_id"]
@@ -404,27 +401,6 @@ def test_quality_pool_unchanged():
     assert len(ledger) == 4
     assert ledger[-1]["policy_id"] == "quality-pool-v1.2"
     assert ledger[-1]["pool_hash"] == "qph-fc548bf288b854fe"
-
-
-def test_income_report_has_required_sections_and_no_old_wording():
-    if not INCOME_REPORT_MD.exists():
-        pytest.skip("收息型报告尚未生成")
-    text = INCOME_REPORT_MD.read_text(encoding="utf-8")
-    for heading in (
-        "治理三项覆盖率",
-        "分红数据覆盖",
-        "同时属于两个池的公司",
-        "所有制分布",
-        "入池名单",
-        "只差一条",
-        "漏斗",
-        "敏感性",
-        "固定 30 只测试集成绩单",
-        "行业分布",
-    ):
-        assert heading in text
-    assert not re.search(r"\d% ≥ [\d.]+%，未通过", text)
-    assert "观测值 " in text and "，要求 " in text
 
 
 def test_missing_window_year_fails_financial_conditions(policy):

@@ -15,7 +15,7 @@ from engine.ask.service import AskService
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"
 LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-SKILL = ROOT / "SKILL.md"
+CLAUDE = ROOT / "CLAUDE.md"
 FORMAL_LABEL = "正式结论（政策 equity-policy-v1.1，已批准）"
 CONCLUSIONS = ("候选买点", "等待", "回避", "无法判断")
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
@@ -190,8 +190,8 @@ def test_help_lists_supported_questions(service):
         assert item.split("：")[0] in text
 
 
-def test_skill_file_tells_claude_to_present_verbatim():
-    text = SKILL.read_text(encoding="utf-8")
+def test_claude_md_tells_claude_to_present_verbatim():
+    text = CLAUDE.read_text(encoding="utf-8")
     assert "./ask" in text
     assert "原样" in text
     assert "不得改写" in text or "不改写" in text
@@ -227,11 +227,5 @@ def test_acceptance_report_present_and_all_passed():
     assert len(data["sections"]["indices"]) == 4
     assert len(data["sections"]["banks"]) == 2
     assert len(data["sections"]["etfs"]) == 3
-    assert (ROOT / "docs" / "archive" / "phase4k-acceptance.md").exists()
 
 
-def test_samples_document_has_five_real_cards():
-    text = (ROOT / "docs" / "archive" / "phase4k-samples.md").read_text(encoding="utf-8")
-    assert text.count("## 样例") == 5
-    assert "**结论：" in text
-    assert text.count("不构成投资建议") >= 5

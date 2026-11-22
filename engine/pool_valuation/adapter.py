@@ -22,7 +22,6 @@ from engine.quality.tables import read_table
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 POOL_DIR = ROOT / "data" / "pool-valuation"
-POLICY_EVIDENCE = ROOT / "data" / "policy-trial" / "evidence"
 
 BALANCE_MAP = {
     "TOTAL_PARENT_EQUITY": "equity_parent",
@@ -467,9 +466,6 @@ def load_evidence(
 ) -> BusinessEvidence:
     code = str(code).zfill(6)
     venue = "SH" if code.startswith("6") else "SZ"
-    path = POLICY_EVIDENCE / f"EQUITY-{code}.{venue}.json"
-    if path.exists():
-        return BusinessEvidence.from_dict(json.loads(path.read_text(encoding="utf-8")))
     annual = []
     if snapshot is not None:
         from engine.financials.annual import load_annual_history

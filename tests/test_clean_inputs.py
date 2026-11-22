@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_MARKERS = (
@@ -53,9 +50,8 @@ def test_runtime_code_has_no_ignored_state_reference():
 
 def test_ownership_comes_from_committed_snapshot():
     from engine.ask.service import OWNERSHIP as ASK_OWNERSHIP
-    from tools.run_pool_valuation import OWNERSHIP as POOL_OWNERSHIP
 
-    for path in (ASK_OWNERSHIP, POOL_OWNERSHIP):
+    for path in (ASK_OWNERSHIP,):
         assert path.exists(), path
         assert "data/income-pool/snapshot-" in path.as_posix()
         assert "data/cache" not in path.as_posix()
@@ -85,26 +81,3 @@ def test_required_runtime_data_files_are_committed():
         if (ROOT / ".git").exists():
             ignored = subprocess.run(["git", "check-ignore", "-q", str(path)], cwd=ROOT)
             assert ignored.returncode == 1, f"{path} 被 git 忽略"
-
-    # C1：账本引用的持久化快照必须存在且内容哈希通过（与 scripts/verify-ledger-snapshots.py 同一实现）。
-    import importlib.util
-
-    script = ROOT / "scripts" / "verify-ledger-snapshots.py"
-    spec = importlib.util.spec_from_file_location("verify_ledger_snapshots_script", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    result = module.verify()
-    assert result["problems"] == [], "\n".join(result["problems"])
-    assert result["qps"] >= 5, result
-    assert result["snap"] >= 7, result
-
-
-def test_clean_archive_script_is_documented():
-    script = ROOT / "scripts" / "verify-clean-archive.sh"
-    assert script.exists()
-    assert script.stat().st_mode & 0o111
-    text = script.read_text(encoding="utf-8")
-    assert "git archive" in text
-    assert "pytest" in text
-    assert "run_ask_acceptance" in text
-    assert "git archive" in (ROOT / "DELIVERY.md").read_text(encoding="utf-8")

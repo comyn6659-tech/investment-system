@@ -12,7 +12,7 @@ from engine.bank.valuation_v2 import BankValuationInputs, load_policy, value_ban
 from engine.policy.conclusion import append_evaluation
 from engine.policy.conclusion_ledger import ConclusionLedger
 from engine.policy.equity import load_policy as load_equity_policy
-from engine.policy.valuation import load_macro_series
+from engine.policy.valuation import load_macro_series, resolve_policy_series_file
 from engine.quality.tables import read_table
 from engine.bank.inputs import current_inputs
 
@@ -54,9 +54,9 @@ def valuation_for(
 ):
     policy = load_policy(POLICY)
     equity_policy = load_equity_policy(EQUITY_POLICY)
-    series = Path(equity_policy.node("discount_rate.risk_free")["series_file"])
-    if not series.is_absolute():
-        series = ROOT / series
+    series = resolve_policy_series_file(
+        equity_policy.node("discount_rate.risk_free")["series_file"], root=ROOT
+    )
     macro = load_macro_series(series)
     row = _rows().get(str(code).zfill(6))
     if row is None:

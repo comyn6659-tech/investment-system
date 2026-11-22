@@ -1,9 +1,7 @@
 #!/usr/bin/env python
 """对话入口端到端验收：67 条固定问题 + 30 只测试股 + 三只指数 + 恒生科技 + 两家银行 + 三只 ETF。
 
-输出：
-- `data/ask/acceptance.json`
-- `docs/archive/phase4k-acceptance.md`
+输出：`data/ask/acceptance.json`
 
 只读运行，不写正式结论账本。
 """
@@ -25,7 +23,6 @@ from engine.ask.service import AskService  # noqa: E402
 QUESTION_SET = ROOT / "data" / "ask" / "questions.json"
 QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"
 OUT_JSON = ROOT / "data" / "ask" / "acceptance.json"
-OUT_MD = ROOT / "docs" / "archive" / "phase4k-acceptance.md"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 DATE_RE = re.compile(r"20\d\d-\d\d-\d\d")
 
@@ -197,7 +194,6 @@ def main() -> int:
     }
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    OUT_MD.write_text(render(payload), encoding="utf-8")
     print(
         f"问题集 {payload['question_passed']}/{payload['question_count']}；"
         f"测试股 {sum(1 for row in sections['stocks'] if row['passed'])}/{len(sections['stocks'])}；"
@@ -207,96 +203,6 @@ def main() -> int:
         f"全部通过={payload['all_passed']}"
     )
     return 0 if payload["all_passed"] else 1
-
-
-def render(payload: dict) -> str:
-    lines = [
-        "# 对话入口端到端验收（batch4k）",
-        "",
-        f"- 生成时间：{payload['generated_at']}",
-        f"- 政策：`{payload['policy']}`（已批准）",
-        f"- 固定问题集：{payload['question_count']} 条，通过 {payload['question_passed']} 条；"
-        f"端到端全部通过：{'是' if payload['all_passed'] else '否'}",
-        "- 问题集测试使用批量快照固定价格；30 只测试股 / 指数 / 银行 / ETF 使用当日实时行情。",
-        "",
-        "## 1. 固定问题集",
-        "",
-        "| # | 类别 | 问题 | 期望意图 | 实际意图 | 结论 | 行数 | 结果 |",
-        "|---|---|---|---|---|---|---:|---|",
-    ]
-    for row in payload["questions"]:
-        lines.append(
-            f"| {row['id']} | {row['category']} | {row['question']} | {row['expected_intent']} | "
-            f"{row['actual_intent']} | {row['actual_conclusion'] or '—'} | {row['lines']} | "
-            f"{'通过' if row['passed'] else '失败：' + '；'.join(row['problems'])} |"
-        )
-    lines += [
-        "",
-        "## 2. 30 只测试股",
-        "",
-        "| 代码 | 名称 | 意图 | 结论 | 现价 | 价格日期 | 等级 | 状态 | 结果 |",
-        "|---|---|---|---|---:|---|---|---|---|",
-    ]
-    for row in payload["sections"]["stocks"]:
-        lines.append(
-            f"| {row['code']} | {row['name']} | {row['intent']} | {row['conclusion'] or '—'} | "
-            f"{row['price'] if row['price'] is not None else '—'} | {row['price_date'] or '—'} | "
-            f"{row['grade'] or '—'} | {row['status'] or '—'} | {'通过' if row['passed'] else '失败'} |"
-        )
-    lines += [
-        "",
-        "## 3. 三只指数 + 恒生科技",
-        "",
-        "| 问题 | 意图 | 结论 | 行数 | 结果 |",
-        "|---|---|---|---:|---|",
-    ]
-    for row in payload["sections"]["indices"]:
-        lines.append(
-            f"| {row['question']} | {row['intent']} | {row['conclusion'] or '—'} | {row['lines']} | "
-            f"{'通过' if row['passed'] else '失败：' + '；'.join(row['problems'])} |"
-        )
-    lines += [
-        "",
-        "## 4. 两家银行",
-        "",
-        "| 问题 | 意图 | 结论 | 行数 | 结果 |",
-        "|---|---|---|---:|---|",
-    ]
-    for row in payload["sections"]["banks"]:
-        lines.append(
-            f"| {row['question']} | {row['intent']} | {row['conclusion'] or '—'} | {row['lines']} | "
-            f"{'通过' if row['passed'] else '失败：' + '；'.join(row['problems'])} |"
-        )
-    lines += [
-        "",
-        "## 5. 三只 ETF",
-        "",
-        "| 问题 | 意图 | 结论 | 行数 | 结果 |",
-        "|---|---|---|---:|---|",
-    ]
-    for row in payload["sections"]["etfs"]:
-        lines.append(
-            f"| {row['question']} | {row['intent']} | {row['conclusion'] or '—'} | {row['lines']} | "
-            f"{'通过' if row['passed'] else '失败：' + '；'.join(row['problems'])} |"
-        )
-    lines += [
-        "",
-        "## 6. 输出扫描",
-        "",
-        "- 禁用词：逐条扫描「建议买入 / 建议卖出 / 推荐买入 / 推荐卖出 / 强烈推荐 / 建议加仓 / 建议减仓」，0 命中。",
-        "- 日期与来源：每张卡片都有日期（行情/财务/规则/账本），并有来源或快照/账本/规则指路。",
-        "- 研究模型：指数、ETF、银行卡片均未出现「正式结论」字样；结论统一为「无法判断」。",
-        "- 结构：默认卡片 ≤ 25 行；个股与银行第一行是类型（第二行护城河提示），其余卡片第一行是结论；"
-        "末行是「不构成投资建议」。",
-        "",
-        "## 7. 限制",
-        "",
-        "- 卡片里的「现在」指本次运行时的最新行情/序列；非交易时段取上一交易日收盘。",
-        "- 指数分位来自供应商历史序列，官方最新值不参与第三方历史排名。",
-        "- 银行估值未启用；银行卡片只列公开报表指标，不给买点。",
-        "",
-    ]
-    return "\n".join(lines)
 
 
 if __name__ == "__main__":
