@@ -13,6 +13,30 @@
       "file": "ser-0a043ec0defae285.json"
     },
     {
+      "series_id": "ser-5348e4a92039554c",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2005-04-08",
+      "end_date": "2026-11-16",
+      "observation_count": 5249,
+      "file": "ser-5348e4a92039554c.json"
+    },
+    {
+      "series_id": "ser-a958bc14175dd030",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2005-04-08",
+      "end_date": "2026-11-20",
+      "observation_count": 5253,
+      "file": "ser-a958bc14175dd030.json"
+    },
+    {
       "series_id": "ser-fb818db17e36a9a4",
       "instrument_id": "INDEX:000300.SH",
       "metric": "official_pe_ratio_1",
@@ -25,6 +49,18 @@
       "file": "ser-fb818db17e36a9a4.json"
     },
     {
+      "series_id": "ser-84f0321a5cc51eec",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2011-06-28",
+      "end_date": "2026-11-16",
+      "observation_count": 3671,
+      "file": "ser-84f0321a5cc51eec.json"
+    },
+    {
       "series_id": "ser-cbbf2d714e0e8c2a",
       "instrument_id": "INDEX:000300.SH",
       "metric": "official_pe_rolling",
@@ -35,6 +71,18 @@
       "end_date": "2026-11-11",
       "observation_count": 3668,
       "file": "ser-cbbf2d714e0e8c2a.json"
+    },
+    {
+      "series_id": "ser-fae323efcbec5163",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2011-06-28",
+      "end_date": "2026-11-20",
+      "observation_count": 3675,
+      "file": "ser-fae323efcbec5163.json"
     },
     {
       "series_id": "ser-370e315c2b1150f2",
@@ -85,6 +133,42 @@
       "file": "ser-a1211121f5c38cfa.json"
     },
     {
+      "series_id": "ser-d5db8bd97bee05ae",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2005-04-08",
+      "end_date": "2026-11-16",
+      "observation_count": 5250,
+      "file": "ser-d5db8bd97bee05ae.json"
+    },
+    {
+      "series_id": "ser-d617d62f3915f07f",
+      "instrument_id": "INDEX:000300.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2005-04-08",
+      "end_date": "2026-11-20",
+      "observation_count": 5254,
+      "file": "ser-d617d62f3915f07f.json"
+    },
+    {
+      "series_id": "ser-36026b9f76374955",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-16",
+      "observation_count": 2938,
+      "file": "ser-36026b9f76374955.json"
+    },
+    {
       "series_id": "ser-72878a74548eb9d0",
       "instrument_id": "INDEX:000852.SH",
       "metric": "official_close",
@@ -95,6 +179,18 @@
       "end_date": "2026-11-11",
       "observation_count": 2935,
       "file": "ser-72878a74548eb9d0.json"
+    },
+    {
+      "series_id": "ser-a31cdc4a959bb82f",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-20",
+      "observation_count": 2942,
+      "file": "ser-a31cdc4a959bb82f.json"
     },
     {
       "series_id": "ser-e532ae694a2bcbec",
@@ -109,6 +205,18 @@
       "file": "ser-e532ae694a2bcbec.json"
     },
     {
+      "series_id": "ser-64cb4c70d3a7ff83",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-16",
+      "observation_count": 2938,
+      "file": "ser-64cb4c70d3a7ff83.json"
+    },
+    {
       "series_id": "ser-6a18097aa17a9fa6",
       "instrument_id": "INDEX:000852.SH",
       "metric": "official_pe_rolling",
@@ -119,6 +227,18 @@
       "end_date": "2026-11-11",
       "observation_count": 2935,
       "file": "ser-6a18097aa17a9fa6.json"
+    },
+    {
+      "series_id": "ser-80ea1c1b8613079d",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-20",
+      "observation_count": 2942,
+      "file": "ser-80ea1c1b8613079d.json"
     },
     {
       "series_id": "ser-0e3c14ff893c9985",
@@ -157,6 +277,18 @@
       "file": "ser-28caf9643ab189b3.json"
     },
     {
+      "series_id": "ser-10e2727d3f0055be",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-20",
+      "observation_count": 2942,
+      "file": "ser-10e2727d3f0055be.json"
+    },
+    {
       "series_id": "ser-13845103862bf524",
       "instrument_id": "INDEX:000852.SH",
       "metric": "total_return_close",
@@ -169,6 +301,30 @@
       "file": "ser-13845103862bf524.json"
     },
     {
+      "series_id": "ser-a08d4c443973bc31",
+      "instrument_id": "INDEX:000852.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2014-10-17",
+      "end_date": "2026-11-16",
+      "observation_count": 2938,
+      "file": "ser-a08d4c443973bc31.json"
+    },
+    {
+      "series_id": "ser-8258ae7e98982381",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2007-01-15",
+      "end_date": "2026-11-16",
+      "observation_count": 4821,
+      "file": "ser-8258ae7e98982381.json"
+    },
+    {
       "series_id": "ser-97a7306364847e2e",
       "instrument_id": "INDEX:000905.SH",
       "metric": "official_close",
@@ -179,6 +335,18 @@
       "end_date": "2026-11-11",
       "observation_count": 4818,
       "file": "ser-97a7306364847e2e.json"
+    },
+    {
+      "series_id": "ser-fd64a347fc5833bf",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "official_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2007-01-15",
+      "end_date": "2026-11-20",
+      "observation_count": 4825,
+      "file": "ser-fd64a347fc5833bf.json"
     },
     {
       "series_id": "ser-6e65fde212602766",
@@ -203,6 +371,30 @@
       "end_date": "2026-11-11",
       "observation_count": 3669,
       "file": "ser-1273dc466b80a8a7.json"
+    },
+    {
+      "series_id": "ser-17c5aa44384693c1",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2011-06-28",
+      "end_date": "2026-11-16",
+      "observation_count": 3672,
+      "file": "ser-17c5aa44384693c1.json"
+    },
+    {
+      "series_id": "ser-b630c21a6043c109",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "official_pe_rolling",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2011-06-28",
+      "end_date": "2026-11-20",
+      "observation_count": 3676,
+      "file": "ser-b630c21a6043c109.json"
     },
     {
       "series_id": "ser-90f582c9b5cb421b",
@@ -239,6 +431,30 @@
       "end_date": "2026-11-11",
       "observation_count": 5307,
       "file": "ser-caf4924a40523148.json"
+    },
+    {
+      "series_id": "ser-00333d8b2eaa1f51",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-22T19:40:55+08:00",
+      "start_date": "2007-01-15",
+      "end_date": "2026-11-20",
+      "observation_count": 4825,
+      "file": "ser-00333d8b2eaa1f51.json"
+    },
+    {
+      "series_id": "ser-22d157e336816c7f",
+      "instrument_id": "INDEX:000905.SH",
+      "metric": "total_return_close",
+      "frequency": "daily",
+      "source_id": "csindex.indicators",
+      "retrieved_at": "2026-11-17T14:06:57+08:00",
+      "start_date": "2007-01-15",
+      "end_date": "2026-11-16",
+      "observation_count": 4821,
+      "file": "ser-22d157e336816c7f.json"
     },
     {
       "series_id": "ser-5ab1aa6a153cf8bf",

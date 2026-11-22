@@ -7,6 +7,53 @@
       "rows": 5225,
       "content_hash": "5ace1a670b2b09a0",
       "fetched_at": "2026-11-13T19:12:05+08:00"
+    },
+    {
+      "file": "quotes-2026-11-16.json",
+      "price_date": "2026-11-16",
+      "rows": 5225,
+      "content_hash": "cf43f02304403366",
+      "fetched_at": "2026-11-17T14:06:57+08:00"
+    },
+    {
+      "file": "quotes-2026-11-17.json",
+      "price_date": "2026-11-17",
+      "rows": 5225,
+      "content_hash": "d9774cc7d3ae6efb",
+      "fetched_at": "2026-11-17T15:01:51+08:00"
+    },
+    {
+      "file": "quotes-2026-11-18.json",
+      "price_date": "2026-11-18",
+      "rows": 5225,
+      "content_hash": "9d53b79d6d3e6767",
+      "fetched_at": "2026-11-18T18:30:02+08:00"
+    },
+    {
+      "file": "quotes-2026-11-19.json",
+      "price_date": "2026-11-19",
+      "rows": 5225,
+      "content_hash": "c2bb27536d7072f7",
+      "fetched_at": "2026-11-19T18:36:01+08:00"
+    },
+    {
+      "file": "quotes-2026-11-20.json",
+      "price_date": "2026-11-20",
+      "rows": 5225,
+      "content_hash": "ee2845bc625c0342",
+      "fetched_at": "2026-11-22T19:40:55+08:00",
+      "source": "backfill",
+      "source_url": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+      "validation": {
+        "sample_codes": [
+          "600519",
+          "000001",
+          "601398"
+        ],
+        "source": "live",
+        "reference_date": "2026-11-20",
+        "tolerance": 0.01
+      }
     }
   ]
 }
