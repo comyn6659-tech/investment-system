@@ -814,6 +814,19 @@ function renderStatus(payload) {
       hstech.date ? hstech.date + '（PE ' + hstech.pe + '，股息率 ' + hstech.dividend_yield_pct + '%）' : '—',
     ],
   );
+  const gaps = status.remaining_gaps || [];
+  const gapCounts = (status.update && status.update.gap_counts) || {};
+  rows.push(
+    [
+      '未补数据缺口',
+      gaps.length ? gaps.length + ' 个' : '无',
+    ],
+    [
+      '上次更新缺口',
+      (gapCounts.found === undefined ? '—' : gapCounts.found + ' 个') +
+        '（仍未补 ' + (gapCounts.remaining === undefined ? '—' : gapCounts.remaining + ' 个') + '）',
+    ],
+  );
   rows.push(
     [
       '个股政策',
@@ -835,6 +848,14 @@ function renderStatus(payload) {
       : '尚未运行（下次每日更新自动扫描）',
   ]);
   rows.push(['已出池', String(monitoring.exclusions || 0) + ' 家']);
+  const gapHtml = gaps.length
+    ? '<h3 class="changes-title">仍未补上的缺口</h3><ul class="change-list">' +
+      gaps.map((item) =>
+        '<li><span class="change-date">' + esc(item.label || item.kind || '数据') + '</span>' +
+        '<span class="change-type">' + esc(item.key || '') + '</span>' +
+        '<span>' + esc(item.reason || '原因未记录') + '</span></li>'
+      ).join('') + '</ul>'
+    : '<p class="hint">最近一次更新没有未补的数据缺口。</p>';
   const changes = (monitoring.changes || {}).items || [];
   const changeHtml = changes.length
     ? '<ul class="change-list">' + changes.map((item) =>
@@ -847,6 +868,7 @@ function renderStatus(payload) {
     '<dl class="status-grid">' +
     rows.map((row) => '<dt>' + esc(row[0]) + '</dt><dd>' + esc(row[1]) + '</dd>').join('') +
     '</dl>' +
+    gapHtml +
     '<h3 class="changes-title">最近变动（最近 365 天，共 ' + changes.length + ' 条）</h3>' +
     changeHtml +
     '<p class="review-line">下一次复核日期：<strong>' + esc(payload.next_review_date || '—') + '</strong></p>' +

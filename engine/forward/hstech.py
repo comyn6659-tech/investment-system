@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.forward.gaps import completed_months
+from engine.forward.retry import retry_call
+
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER = ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
@@ -39,8 +42,12 @@ def _now(now: datetime | None = None) -> datetime:
 def _get(url: str, params: dict[str, str], *, timeout: int = 90) -> bytes:
     query = urllib.parse.urlencode(params)
     request = urllib.request.Request(f"{url}?{query}", headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+
+    def load() -> bytes:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+
+    return retry_call(load)
 
 
 def _en_date(match) -> str | None:
@@ -182,12 +189,77 @@ def is_fresh(*, now: datetime | None = None) -> bool:
     return latest >= first_of_previous_month.isoformat()
 
 
+def _latest_completed_month(clock: datetime) -> str:
+    first = clock.date().replace(day=1)
+    previous = first - timedelta(days=1)
+    return f"{previous.year:04d}-{previous.month:02d}"
+
+
+def gaps(*, now: datetime | None = None, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """恒生科技官方月度估值的缺口（只看窗口内已结束的自然月）。"""
+    clock = _now(now)
+    rows = rows if rows is not None else read_ledger()
+    if not rows:
+        months = [{"month": _latest_completed_month(clock)}]
+    else:
+        first = min(str(row.get("date"))[:10] for row in rows)
+        # 官方月度单张在月末后发布；当月即使到了最后一天也不先记为缺口。
+        completed_end = clock.date().replace(day=1) - timedelta(days=1)
+        months = completed_months(completed_end, first=first)
+    present = {str(row.get("date"))[:7] for row in rows}
+    output = []
+    for item in months:
+        month = item["month"]
+        if month not in present:
+            output.append(
+                {
+                    "kind": "hstech_monthly",
+                    "key": month,
+                    "label": "恒生科技官方月度估值",
+                    "detail": f"{month} 没有官方月度估值记录",
+                }
+            )
+    return output
+
+
+def _unfilled_reason(item: dict[str, Any], record_date: str | None) -> str:
+    if record_date and str(record_date)[:7] == str(item["key"]):
+        return "来源返回了该月，但未写入"
+    return f"无法补：官方来源只提供最新一期（{record_date or '未知'}）"
+
+
 def run(*, now: datetime | None = None, skip_network: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    clock = _now(now)
+    before = gaps(now=clock)
     if skip_network:
-        return {"status": "skipped", "reason": "skip-network"}
-    record = build_record(now=now)
+        return {
+            "status": "skipped",
+            "reason": "skip-network",
+            "gaps_found": len(before),
+            "gaps_filled": 0,
+            "unfilled": [{"key": item["key"], "reason": "skip-network"} for item in before],
+        }
+    if not before:
+        return {
+            "status": "skipped",
+            "reason": "官方月度估值已覆盖最近已结束月份",
+            "gaps_found": 0,
+            "gaps_filled": 0,
+            "unfilled": [],
+        }
+    record = build_record(now=clock)
     result = append_record(record, dry_run=dry_run)
+    after = gaps(now=clock)
+    before_keys = {item["key"] for item in before}
+    after_keys = {item["key"] for item in after}
+    filled = 0 if dry_run else len(before_keys - after_keys)
     result["record"] = record
+    result["gaps_found"] = len(before)
+    result["gaps_filled"] = filled
+    result["unfilled"] = [
+        {"key": item["key"], "reason": _unfilled_reason(item, str(record.get("date")))}
+        for item in after
+    ]
     return result
 
 
@@ -198,6 +270,7 @@ __all__ = [
     "build_record",
     "check",
     "fetch_factsheet",
+    "gaps",
     "parse_factsheet_text",
     "read_ledger",
     "record_id",

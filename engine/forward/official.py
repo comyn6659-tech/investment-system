@@ -10,10 +10,13 @@ import hashlib
 import json
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from engine.forward.gaps import latest_completed_trading_day, trading_day_window
+from engine.forward.retry import retry_call
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -35,8 +38,12 @@ def _now(now: datetime | None = None) -> datetime:
 def _get_json(url: str, params: dict[str, str], *, timeout: int = 60) -> dict:
     query = urllib.parse.urlencode(params)
     request = urllib.request.Request(f"{url}?{query}", headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+
+    def load() -> dict:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    return retry_call(load)
 
 
 def fetch_csi_pe(code: str) -> dict[str, Any]:
@@ -169,13 +176,77 @@ def is_fresh(*, now: datetime | None = None) -> bool:
     return all(code in covered for code, _ in INDICES)
 
 
+def expected_valuation_date(now: datetime | None = None) -> str:
+    return latest_completed_trading_day(_now(now), cutoff_hour=17).isoformat()
+
+
+def gaps(
+    *, now: datetime | None = None, rows: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """官方当日估值的缺口：每个指数每个交易日一条。
+
+    接口只返回“最新一日”，所以历史缺口通常只能报告、不能按日期回补；
+    这里不含“猜一个别的日子”的替代值。
+    """
+    clock = _now(now)
+    rows = rows if rows is not None else read_ledger()
+    expected = date.fromisoformat(expected_valuation_date(clock))
+    output = []
+    for code, name in INDICES:
+        dates = [str(row.get("date")) for row in rows if str(row.get("index_code")) == code]
+        if not dates:
+            continue
+        present = set(dates)
+        for day in trading_day_window(expected, first=min(dates)):
+            key = day.isoformat()
+            if key not in present:
+                output.append(
+                    {
+                        "kind": "official_valuation",
+                        "key": f"{code}/{key}",
+                        "label": f"官方当日估值 {name}",
+                        "detail": f"{key} 没有 {name} 的官方估值记录",
+                    }
+                )
+    return output
+
+
+def _unfilled_reason(item: dict[str, Any], latest_date: str | None) -> str:
+    day = str(item["key"]).split("/")[-1]
+    if latest_date and day == latest_date:
+        return "来源返回了该日，但未写入"
+    return f"无法补：来源只提供当日（最新 {latest_date or '未知'}）"
+
+
 def run(*, now: datetime | None = None, skip_network: bool = False, dry_run: bool = False) -> dict[str, Any]:
+    clock = _now(now)
+    before = gaps(now=clock)
     if skip_network:
-        return {"status": "skipped", "reason": "skip-network", "added": [], "skipped": [], "conflicts": []}
-    records = build_records(now=now)
+        return {
+            "status": "skipped",
+            "reason": "skip-network",
+            "added": [],
+            "skipped": [],
+            "conflicts": [],
+            "gaps_found": len(before),
+            "gaps_filled": 0,
+            "unfilled": [{"key": item["key"], "reason": "skip-network"} for item in before],
+        }
+    records = build_records(now=clock)
     result = append_records(records, dry_run=dry_run)
+    latest_date = max((str(record.get("date")) for record in records), default=None)
+    after = gaps(now=clock)
+    before_keys = {item["key"] for item in before}
+    after_keys = {item["key"] for item in after}
+    filled = 0 if dry_run else len(before_keys - after_keys)
     result["status"] = "ok" if not result["conflicts"] else "conflict"
     result["records"] = records
+    result["gaps_found"] = len(before)
+    result["gaps_filled"] = filled
+    result["unfilled"] = [
+        {"key": item["key"], "reason": _unfilled_reason(item, latest_date)} for item in after
+    ]
+    result["backfill_note"] = "来源只提供最新一日；历史日期缺口只报告，不用别的日子顶替"
     return result
 
 
@@ -186,7 +257,9 @@ __all__ = [
     "append_records",
     "build_records",
     "check",
+    "expected_valuation_date",
     "fetch_csi_pe",
+    "gaps",
     "read_ledger",
     "record_id",
     "run",

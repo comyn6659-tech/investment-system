@@ -660,6 +660,23 @@ class AskService:
             monitoring_id = "pool-monitoring-v1"
             monitoring_review = None
         last_scan = self.monitoring.last_scan()
+        kind_labels = {
+            "quotes": "全市场行情",
+            "official_series": "官方日频序列",
+            "official_valuation": "官方当日估值",
+            "signal_weekly": "候选 A 周度信号",
+            "hstech_monthly": "恒生科技官方月度估值",
+        }
+        remaining_gaps = []
+        for item in state.get("remaining_gaps") or []:
+            if not isinstance(item, dict):
+                continue
+            remaining_gaps.append(
+                {
+                    **item,
+                    "label": kind_labels.get(str(item.get("kind")), str(item.get("kind") or "数据")),
+                }
+            )
         return {
             "quote_date": quote_date,
             "quote_rows": len(quote_payload["rows"]) if quote_payload else 0,
@@ -693,7 +710,9 @@ class AskService:
                 "run_at": state.get("run_at"),
                 "status": state.get("status"),
                 "light": state.get("light"),
+                "gap_counts": state.get("gap_counts") or {},
             },
+            "remaining_gaps": remaining_gaps,
             "monitoring": {
                 "policy_id": monitoring_id,
                 "review_date": monitoring_review,
@@ -750,6 +769,17 @@ class AskService:
             f"- 最近变动：{monitoring.get('changes', {}).get('count', 0)} 条（最近 365 天；"
             "问「最近有什么变动」查看）"
         )
+        gaps = data.get("remaining_gaps") or []
+        if gaps:
+            lines.append(f"- 未补数据缺口：{len(gaps)} 个（最近一次更新仍未补上）")
+            for gap in gaps[:8]:
+                lines.append(
+                    f"  - {gap.get('label')} {gap.get('key')}：{gap.get('reason') or '原因未记录'}"
+                )
+            if len(gaps) > 8:
+                lines.append(f"  - 另 {len(gaps) - 8} 个，见页面「数据状态」")
+        else:
+            lines.append("- 未补数据缺口：无")
         if detail:
             lines += [
                 "",

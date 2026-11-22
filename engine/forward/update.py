@@ -22,6 +22,14 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 LOG = ROOT / "data" / "ledger" / "update-log.jsonl"
 SCHEMA_VERSION = "forward-update/1"
 
+GAP_KIND_BY_STEP = {
+    "official_series": "official_series",
+    "signal_ledger": "signal_weekly",
+    "quotes": "quotes",
+    "official_valuations": "official_valuation",
+    "hstech_monthly": "hstech_monthly",
+}
+
 
 def _now(now: datetime | None = None) -> datetime:
     return now or datetime.now(TZ)
@@ -62,6 +70,70 @@ def should_attempt(now: datetime | None = None) -> bool:
         last.get("status") == "ok"
         and str(last.get("run_at") or "").startswith(clock.date().isoformat())
     )
+
+
+def scan_gaps(now: datetime | None = None) -> list[dict[str, Any]]:
+    """只读扫描各前向数据的缺口；单项失败不阻断其他项。"""
+    clock = _now(now)
+    output: list[dict[str, Any]] = []
+    scanners = (
+        ("official_series", series.gaps),
+        ("signal_weekly", series.signal_gaps),
+        ("quotes", quotes.gaps),
+        ("official_valuation", official.gaps),
+        ("hstech_monthly", hstech.gaps),
+    )
+    for _kind, func in scanners:
+        try:
+            output.extend(func(now=clock) or [])
+        except Exception:  # noqa: BLE001 - 状态扫描失败不让整次更新失败
+            continue
+    return output
+
+
+def _attach_gap_counts(
+    steps: list[dict[str, Any]],
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    for item in steps:
+        kind = GAP_KIND_BY_STEP.get(str(item.get("step")))
+        if kind is None:
+            item.setdefault("gaps_found", 0)
+            item.setdefault("gaps_filled", 0)
+            item.setdefault("gaps_unfilled", 0)
+            item.setdefault("unfilled", [])
+            item["gap_summary"] = "发现缺口 0 个、补上 0 个、无法补 0 个"
+            continue
+        found_items = [gap for gap in before if gap.get("kind") == kind]
+        after_items = [gap for gap in after if gap.get("kind") == kind]
+        found = int(item.get("gaps_found", len(found_items)))
+        unfilled = item.get("unfilled")
+        if not isinstance(unfilled, list):
+            unfilled = [
+                {
+                    "key": gap.get("key"),
+                    "reason": item.get("error") or item.get("reason") or "本次未补上",
+                }
+                for gap in after_items
+            ]
+        filled = item.get("gaps_filled")
+        if filled is None:
+            filled = max(0, found - len(unfilled))
+        item["gaps_found"] = found
+        item["gaps_filled"] = int(filled)
+        item["gaps_unfilled"] = len(unfilled)
+        item["unfilled"] = unfilled
+        reasons = "；".join(
+            f"{gap.get('key')} {gap.get('reason')}" for gap in unfilled[:4] if gap.get("reason")
+        )
+        if len(unfilled) > 4:
+            reasons += f"；另 {len(unfilled) - 4} 项"
+        item["gap_summary"] = (
+            f"发现缺口 {found} 个、补上 {int(filled)} 个、无法补 {len(unfilled)} 个"
+            + (f"（{reasons}）" if reasons else "")
+        )
+    return steps
 
 
 def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, Any]]:
@@ -106,6 +178,7 @@ def run(
     追加、行情、官方当日估值与恒生科技月度估值；完整刷新由每日定时任务执行。
     """
     clock = _now(now)
+    before_gaps = scan_gaps(clock)
     steps = []
     if not light:
         steps.append(
@@ -133,9 +206,40 @@ def run(
     )
     if not light and not skip_network:
         steps.extend(run_monitoring(clock, dry_run=dry_run))
+    after_gaps = scan_gaps(clock)
+    steps = _attach_gap_counts(steps, before_gaps, after_gaps)
     failed = [item for item in steps if item["status"] == "failed"]
     conflicts = [item for item in steps if item["status"] == "conflict"]
     status = "ok" if not failed and not conflicts else ("failed" if failed else "conflict")
+    remaining: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in steps:
+        kind = GAP_KIND_BY_STEP.get(str(item.get("step")), str(item.get("step")))
+        for gap in item.get("unfilled") or []:
+            key = (kind, str(gap.get("key")))
+            if key in seen:
+                continue
+            seen.add(key)
+            remaining.append(
+                {
+                    "kind": kind,
+                    "key": gap.get("key"),
+                    "reason": gap.get("reason"),
+                }
+            )
+    # 轻量更新会跳过官方长序列；本次没跑的类别也要把仍未补的缺口列出来。
+    for gap in after_gaps:
+        key = (str(gap.get("kind")), str(gap.get("key")))
+        if key in seen:
+            continue
+        seen.add(key)
+        remaining.append(
+            {
+                "kind": gap.get("kind"),
+                "key": gap.get("key"),
+                "reason": "尚未补上（见下一轮更新）",
+            }
+        )
     payload = {
         "schema_version": SCHEMA_VERSION,
         "run_at": clock.isoformat(timespec="seconds"),
@@ -144,6 +248,11 @@ def run(
         "skip_network": skip_network,
         "light": light,
         "steps": steps,
+        "gap_counts": {
+            "found": len(before_gaps),
+            "remaining": len(after_gaps),
+        },
+        "remaining_gaps": remaining,
     }
     if not dry_run:
         LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -176,6 +285,8 @@ def summary_text(payload: dict[str, Any]) -> str:
             detail = f"{item.get('status')} {item.get('date') or ''}".strip()
         if item["step"] == "signal_ledger":
             detail = f"新写 {item.get('added')} 条，跳过 {item.get('skipped')} 条"
+        if item.get("gap_summary"):
+            detail = item["gap_summary"] + (f"；{detail}" if detail else "")
         if item["step"] == "earnings_update":
             snaps = item.get("snapshots") or []
             detail = (
@@ -201,4 +312,13 @@ def summary_text(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["LOG", "SCHEMA_VERSION", "last_run", "run", "should_attempt", "summary_text"]
+__all__ = [
+    "GAP_KIND_BY_STEP",
+    "LOG",
+    "SCHEMA_VERSION",
+    "last_run",
+    "run",
+    "scan_gaps",
+    "should_attempt",
+    "summary_text",
+]
