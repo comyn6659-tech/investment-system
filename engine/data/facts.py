@@ -13,11 +13,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
-from engine.contracts.enums import DataStatus
 from engine.data.numeric import require_finite
 from engine.data.timeutil import parse_instant
+
+
+class DataStatus(str, Enum):
+    """单个数据点的状态（原 contracts/enums.py，随事实模型一起并入）。
+
+    区分「已知为零」「缺失」「不适用」「过期」「冲突」，禁止把任何一种悄悄当成 0。
+    """
+
+    KNOWN = "known"
+    KNOWN_ZERO = "known_zero"
+    MISSING = "missing"
+    NOT_APPLICABLE = "not_applicable"
+    STALE = "stale"
+    CONFLICT = "conflict"
 
 
 class FactError(ValueError):

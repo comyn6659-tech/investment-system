@@ -73,12 +73,6 @@ def hint_line() -> str:
     return f"提示：{MOAT_HINT}。"
 
 
-def type_sort_key(company_type: str) -> int:
-    try:
-        return TYPE_ORDER.index(company_type)
-    except ValueError:
-        return len(TYPE_ORDER)
-
 
 def ordered_types(types: list[str] | tuple[str, ...]) -> list[str]:
     """按施工单顺序排列出现的类型（去重）。"""

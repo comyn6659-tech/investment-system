@@ -265,38 +265,6 @@ table.grid tr.group-row:hover { background: #edf2f8; }
 }
 .subtab.active { border-color: var(--accent); color: var(--accent); background: var(--chip); font-weight: 600; }
 
-/* 指数 */
-.index-card {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 18px 20px;
-  margin: 16px 0;
-}
-.index-card h3 { margin: 0 0 10px; }
-.index-grid { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
-@media (max-width: 900px) { .index-grid { grid-template-columns: 1fr; } }
-.chart { margin: 0; }
-.chart svg { width: 100%; height: auto; background: #fbfcfe; border: 1px solid var(--line); border-radius: 10px; }
-.chart figcaption { color: var(--muted); font-size: 12px; margin-top: 6px; }
-.chart .grid { stroke: #e8edf4; stroke-width: 1; }
-.chart .axis-line { stroke: #cfd7e3; stroke-width: 1; }
-.chart .axis { fill: #87919f; font-size: 11px; }
-.chart .chart-title { fill: #48525f; font-size: 12px; font-weight: 600; }
-.chart .trend { fill: none; stroke: #1f5fa8; stroke-width: 2; }
-.chart .dot { fill: #1f5fa8; stroke: #fff; stroke-width: 2; }
-.chart-empty {
-  min-height: 120px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: 13px;
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  padding: 18px;
-  text-align: center;
-}
 
 /* 数据状态 */
 dl.status-grid { display: grid; grid-template-columns: 200px 1fr; gap: 10px 18px; margin: 14px 0; }

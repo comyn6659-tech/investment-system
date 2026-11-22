@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from engine.contracts import reason_codes as rc
+from engine.policy import reason_codes as rc
 from engine.evidence.cyclical import match_industry
 from engine.evidence.models import BusinessEvidence
 

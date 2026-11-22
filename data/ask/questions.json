@@ -149,10 +149,10 @@
         "code": "000300",
         "conclusion": "undetermined",
         "contains": [
-          "月度参考",
-          "官方周度",
-          "研究信号",
-          "较高位置"
+          "当前市盈率",
+          "近 5 年百分位",
+          "位置：",
+          "中证指数有限公司官方历史行情"
         ]
       }
     },
@@ -165,9 +165,10 @@
         "code": "000905",
         "conclusion": "undetermined",
         "contains": [
-          "月度参考",
-          "官方周度",
-          "研究信号"
+          "当前市盈率",
+          "近 5 年百分位",
+          "位置：",
+          "中证指数有限公司官方历史行情"
         ]
       }
     },
@@ -180,9 +181,10 @@
         "code": "000852",
         "conclusion": "undetermined",
         "contains": [
-          "月度参考",
-          "官方周度",
-          "研究信号"
+          "当前市盈率",
+          "近 5 年百分位",
+          "位置：",
+          "中证指数有限公司官方历史行情"
         ]
       }
     },
@@ -195,9 +197,10 @@
         "code": "HSTECH",
         "conclusion": "undetermined",
         "contains": [
-          "官方月度",
-          "股息率",
-          "无法给出近 5 年位置"
+          "当前市盈率",
+          "历史不足",
+          "暂不给位置",
+          "恒生指数有限公司"
         ]
       }
     },
@@ -210,9 +213,8 @@
         "code": "510300",
         "conclusion": "undetermined",
         "contains": [
-          "产品资料",
-          "跟踪指数位置",
-          "管理费"
+          "系统不分析 ETF",
+          "跟踪的指数"
         ]
       }
     },
@@ -225,8 +227,8 @@
         "code": "510500",
         "conclusion": "undetermined",
         "contains": [
-          "产品资料",
-          "跟踪指数位置"
+          "系统不分析 ETF",
+          "跟踪的指数"
         ]
       }
     },
@@ -239,7 +241,8 @@
         "code": "512100",
         "conclusion": "undetermined",
         "contains": [
-          "产品资料"
+          "系统不分析 ETF",
+          "跟踪的指数"
         ]
       }
     },
@@ -248,10 +251,12 @@
       "category": "ETF",
       "question": "159915 能买吗",
       "expect": {
-        "intent": "out_of_scope",
+        "intent": "etf",
         "code": "159915",
+        "conclusion": "undetermined",
         "contains": [
-          "已移出"
+          "系统不分析 ETF",
+          "跟踪的指数"
         ]
       }
     },
@@ -482,7 +487,7 @@
         "intent": "status",
         "contains": [
           "行情：",
-          "官方当日估值账本"
+          "指数官方估值序列："
         ]
       }
     },

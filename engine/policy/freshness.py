@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
-from engine.contracts import reason_codes as rc
+from engine.policy import reason_codes as rc
 from engine.data.snapshot import Snapshot
 from engine.financials.annual import load_annual_history
 from engine.policy.equity import EquityPolicy

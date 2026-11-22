@@ -9,15 +9,14 @@ import json
 import re
 import threading
 import time
-from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.ask import index_line
 from engine.ask.intent import SUPPORTED_QUESTIONS, Intent, parse
-from engine.ask.index_bands import band_for
 from engine.ask.company_type import (
     TYPE_BANK,
     classify as classify_company_type,
@@ -28,20 +27,10 @@ from engine.ask.company_type import (
 from engine.ask.not_found import unknown_subject
 from engine.monitoring.changes import changes_data
 from engine.monitoring.ledger import MonitoringStore
-from engine.ask.plain import (
-    BANNED_TERMS,
-    cycle_text,
-    reason_plain,
-    record_reasons,
-    route_reason,
-    unmet_plain,
-)
-from engine.ask.resolve import Target, TargetIndex, board_only, overseas
-from engine.clock import TZ as CLOCK_TZ
+from engine.ask.plain import condition_labels, cycle_text, reason_plain, record_reasons, route_reason, unmet_plain
+from engine.ask.resolve import Target, TargetIndex
 from engine.clock import now as clock_now
-from engine.contracts import reason_codes as rc
-from engine.data.snapshot import SnapshotStore
-from engine.evidence.models import BusinessEvidence
+from engine.policy import reason_codes as rc
 from engine.forward import quotes, update
 from engine.bank import history as bank_history
 from engine.bank.conclusion import append_bank_formal, valuation_for as bank_valuation_for
@@ -49,11 +38,7 @@ from engine.forward.calendar import is_trading_day
 from engine.income.evaluator import evaluate_company as evaluate_income
 from engine.bank.evaluator import evaluate_company as evaluate_bank
 from engine.policy.conclusion import build_policy_conclusion
-from engine.policy.conclusion_ledger import (
-    ConclusionConflict,
-    ConclusionLedger,
-    ConclusionRecord,
-)
+from engine.policy.conclusion_ledger import ConclusionConflict, ConclusionLedger
 from engine.repro import trace as policy_trace
 from engine.policy.equity import load_policy
 from engine.policy.freshness import check_freshness
@@ -63,7 +48,6 @@ from engine.pool_valuation.adapter import BatchStore, build_snapshot, load_evide
 from engine.quality.evaluator import evaluate_company as evaluate_quality
 from engine.quality.policy import load_policy as load_pool_policy
 from engine.quality.snapshot import load_snapshot_dir
-from engine.reporting.labels import condition_labels, family_label
 from engine.quality.tables import read_table
 from engine import ledger_paths
 
@@ -86,8 +70,9 @@ OWNERSHIP = INCOME_SNAPSHOT / "ownership.csv.gz"
 BANK_INPUTS = ROOT / "data" / "bank-pool" / "valuation-inputs.csv.gz"
 BANK_INDICATORS = BANK_SNAPSHOT / "bank-indicators.csv.gz"
 BANK_OWNERSHIP = BANK_SNAPSHOT / "ownership.csv.gz"
-OFFICIAL_LEDGER = ROOT / "data" / "ledger" / "official-valuation-daily.jsonl"
 HSTECH_LEDGER = ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
+
+ETF_REPLY = "系统不分析 ETF，可以问它跟踪的指数，例如沪深300。"
 
 CONCLUSION_LABELS = {
     "candidate_buy_point": "候选买点",
@@ -96,7 +81,7 @@ CONCLUSION_LABELS = {
     "undetermined": "无法判断",
 }
 POOL_LABELS = {"quality": "好公司池", "income": "稳定收息池", "bank": "银行池"}
-PRICE_INTENTS = {"stock", "bank", "index", "etf", "ranking", "pool_list", "status"}
+PRICE_INTENTS = {"stock", "bank", "index", "ranking", "pool_list", "status"}
 
 
 def _now(now: datetime | None = None) -> datetime:
@@ -121,15 +106,6 @@ def _pct(value: Any, digits: int = 1) -> str:
         return str(value)
 
 
-def _pct_points(value: Any, digits: int = 2) -> str:
-    """已经是百分数的值（例如费率 0.15 表示 0.15%），直接加 %。"""
-    if value is None:
-        return "—"
-    try:
-        return f"{float(value):.{digits}f}%"
-    except (TypeError, ValueError):
-        return str(value)
-
 
 def _pct_number(value: Any, digits: int = 1) -> str:
     if value is None:
@@ -148,23 +124,6 @@ def _plain_condition_label(label: str) -> str:
     """条款标签转成股东能读的中文，不改变条件含义。"""
     return str(label).replace("ROE", "净资产收益率")
 
-
-def _clean_reason(text: str | None) -> str:
-    """把内部英文标记换成中文，卡片默认不出现内部条件名。"""
-    value = str(text or "")
-    replacements = {
-        "（*_by_default）": "",
-        "(*_by_default)": "",
-        "*_by_default": "机制默认",
-        "by_default": "机制默认",
-        "partial": "部分完成",
-        "undetermined": "无法判断",
-        "research": "研究",
-        "route_not_evaluable": "路线不可评估",
-    }
-    for old, new in replacements.items():
-        value = value.replace(old, new)
-    return value
 
 
 @dataclass
@@ -211,12 +170,10 @@ class AskService:
         self.update_timeout = float(update_timeout)
         self.monitoring = monitoring or MonitoringStore(ledger_paths.ledger_dir())
         self._batch: BatchStore | None = None
-        self._catalog = None
         self._target_index: TargetIndex | None = None
         self._policy = None
         self._macro = None
         self._quotes: dict[str, dict] | None = None
-        self._analyzer = None
         self._pool_sets: dict[str, set[str]] | None = None
         self._pool_rows: dict[str, dict[str, dict]] | None = None
         self._ownership: dict[str, str] | None = None
@@ -246,19 +203,9 @@ class AskService:
         return self._batch
 
     @property
-    def catalog(self):
-        if self._catalog is None:
-            from engine.identity.catalog import IdentityCatalog
-
-            catalog = IdentityCatalog.load(ROOT / "data" / "registry" / "instruments.json")
-            catalog.merge_equity_list(ROOT / "data" / "registry" / "cn_a_equities.json")
-            self._catalog = catalog
-        return self._catalog
-
-    @property
     def target_index(self) -> TargetIndex:
         if self._target_index is None:
-            self._target_index = TargetIndex.load(self.batch, self.catalog)
+            self._target_index = TargetIndex.load(self.batch)
         return self._target_index
 
     @property
@@ -281,14 +228,6 @@ class AskService:
             except Exception:  # noqa: BLE001 - 行情快照损坏时回退到批量快照
                 self._quotes = {}
         return self._quotes
-
-    @property
-    def analyzer(self):
-        if self._analyzer is None:
-            from engine.pipeline import Analyzer, AnalyzerConfig
-
-            self._analyzer = Analyzer(AnalyzerConfig())
-        return self._analyzer
 
     @property
     def pool_sets(self) -> dict[str, set[str]]:
@@ -527,7 +466,7 @@ class AskService:
         lines += [
             "",
             "把问题换成上面的说法再试一次，例如「茅台怎么样」「好公司池有哪些」。",
-            "数据与来源：本地固定快照、政策文件与身份注册表（核实 2026-11-11）；"
+            "数据与来源：本地固定快照、政策文件与标的精简查找表（核实 2026-11-11）；"
             "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
         ]
         return "\n".join(lines)
@@ -543,7 +482,7 @@ class AskService:
         lines += [
             "",
             "把问题换成上面的说法再试一次，例如「茅台怎么样」「600519 贵不贵」。",
-            "数据与来源：全市场 A 股名单 data/registry/cn_a_equities.json（核实 2026-11-11）；"
+            "数据与来源：全市场 A 股名单与标的精简查找表（核实 2026-11-11）；"
             "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
             "不构成投资建议。",
         ]
@@ -565,7 +504,7 @@ class AskService:
             lines.append("请给出 6 位代码或完整名称。")
         lines += [
             "",
-            "数据与来源：标的身份来自 data/registry/instruments.json（核实 2026-11-11）；"
+            "数据与来源：标的来自 data/registry/instruments.json 精简查找表（核实 2026-11-11）；"
             "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
             "不构成投资建议。",
         ]
@@ -573,8 +512,11 @@ class AskService:
 
     def _out_of_scope_card(self, question: str, intent: Intent) -> str:
         target = intent.target
+        scope = getattr(target, "scope", None) if target is not None else None
         reason = intent.reason or (
-            rc.describe(target.scope.reason_code) if target and getattr(target, "scope", None) else None
+            rc.describe(scope.get("reason_code"))
+            if isinstance(scope, dict) and scope.get("reason_code")
+            else None
         )
         if target is not None:
             payload = getattr(target, "instrument_id", None)
@@ -595,16 +537,15 @@ class AskService:
             lines.append("说明：创业板指（399006）已于 2026-11-13 移出（官方历史估值不可得）。")
         lines += [
             "",
-            "本版覆盖：境内 A 股个股、沪深300/中证500/中证1000/恒生科技指数、"
-            "跟踪这些指数的境内普通被动 ETF。",
+            "本版覆盖：境内 A 股个股、沪深300/中证500/中证1000/恒生科技指数；ETF 不在分析范围。",
             "范围外不代表对该公司或产品的投资价值判断。",
         ]
         if intent.name == "out_of_scope" and "境外" in (reason or ""):
             lines.append("境外市场个股/基金需要另一套数据与规则，本版不接入。")
         lines += [
             "",
-            "数据与来源：标的身份来自 data/registry/instruments.json（核实 2026-11-11）；"
-            "研究范围与移出记录见同一文件。",
+            "数据与来源：标的范围来自 data/registry/instruments.json（核实 2026-11-11）；"
+            "指数线范围见 docs/规则说明.md。",
             "不构成投资建议。",
         ]
         return "\n".join(lines)
@@ -631,12 +572,6 @@ class AskService:
             stale = quotes.price_lag(now=clock_now())
         except Exception:  # noqa: BLE001 - 数据状态不因行情清单异常而失败
             stale = None
-        official_rows: list[dict[str, Any]] = []
-        if OFFICIAL_LEDGER.exists():
-            official_rows = [
-                json.loads(line) for line in OFFICIAL_LEDGER.read_text(encoding="utf-8").splitlines() if line
-            ]
-        official_latest = max((row.get("date") for row in official_rows), default=None)
         hstech_rows: list[dict[str, Any]] = []
         if HSTECH_LEDGER.exists():
             hstech_rows = [
@@ -648,7 +583,7 @@ class AskService:
         approval = policy.data.get("approval") or {}
         q_policy = json.loads(QUALITY_POLICY.read_text(encoding="utf-8")).get("approval") or {}
         bank_policy = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8")).get("approval") or {}
-        index_date = self._latest_text_series("INDEX:000300.SH", "official_close")[0]
+        index_date = self._latest_text_series("INDEX:000300.SH", "official_pe_rolling")[0]
         changes = changes_data(self.monitoring, now=self.clock)
         try:
             from engine.monitoring.policy import load_policy as load_monitoring_policy
@@ -660,21 +595,21 @@ class AskService:
             monitoring_id = "pool-monitoring-v1"
             monitoring_review = None
         last_scan = self.monitoring.last_scan()
+        # 只保留仍在前向更新里的缺口类别；已退役的类别（候选 A 信号、官方当日估值）
+        # 不再进入状态卡片，旧更新日志本身不改。
         kind_labels = {
             "quotes": "全市场行情",
-            "official_series": "官方日频序列",
-            "official_valuation": "官方当日估值",
-            "signal_weekly": "候选 A 周度信号",
+            "official_series": "官方市盈率序列",
             "hstech_monthly": "恒生科技官方月度估值",
         }
         remaining_gaps = []
         for item in state.get("remaining_gaps") or []:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or str(item.get("kind")) not in kind_labels:
                 continue
             remaining_gaps.append(
                 {
                     **item,
-                    "label": kind_labels.get(str(item.get("kind")), str(item.get("kind") or "数据")),
+                    "label": kind_labels[str(item.get("kind"))],
                 }
             )
         return {
@@ -682,9 +617,7 @@ class AskService:
             "quote_rows": len(quote_payload["rows"]) if quote_payload else 0,
             "stale": stale,
             "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
-            "index_official_series_date": index_date,
-            "official_valuation_latest": official_latest,
-            "official_valuation_records": len(official_rows),
+            "index_pe_series_date": index_date,
             "hstech": {
                 "date": (hstech_latest or {}).get("date"),
                 "pe": (hstech_latest or {}).get("pe"),
@@ -738,8 +671,7 @@ class AskService:
             "",
             f"- 行情：{quote_date}（腾讯财经全市场快照；收盘前取上一交易日收盘）",
             f"- 财务：{data['financial']}",
-            f"- 指数官方序列：{data['index_official_series_date'] or '—'}（中证指数官网）",
-            f"- 官方当日估值账本：{data['official_valuation_latest'] or '—'}（沪深300 / 中证500 / 中证1000）",
+            f"- 指数官方估值序列：{data['index_pe_series_date'] or '—'}（中证指数官网滚动市盈率）",
         ]
         if hstech["date"]:
             lines.append(
@@ -784,8 +716,7 @@ class AskService:
             lines += [
                 "",
                 "【详情】",
-                f"- 官方估值账本记录：{data['official_valuation_records']} 条；"
-                f"恒生科技月度记录：{hstech['records']} 条",
+                f"- 恒生科技月度记录：{hstech['records']} 条",
                 f"- 行情快照行数：{data['quote_rows']}",
                 f"- 政策文件：{POLICY.relative_to(ROOT)}",
                 f"- 更新日志：data/ledger/update-log.jsonl",
@@ -1052,25 +983,6 @@ class AskService:
         if "五年以后" in headline:
             extras = [text for text in extras if "五年以后" not in text]
         return extras
-
-    def _undetermined_reason(self, result: dict[str, Any]) -> str:
-        record = result["record"]
-        route = record.get("route") or {}
-        if route.get("status") == "family_not_implemented":
-            fam = family_label(route.get("family"))
-            category = route.get("applicable_model_category") or "对应专用口径"
-            return f"{fam}企业路线首版未实现（{category}）；按已批准政策不给正式结论。"
-        status = record.get("status")
-        if status == "insufficient_data":
-            return (record.get("status_reason") or "资料不足").replace("：", "；")
-        if status == "partial":
-            return (record.get("status_reason") or "结果状态 partial").replace("研究价值仅供研究参考，不用于结论", "不给结论")
-        grade = (record.get("grade") or {}).get("grade")
-        if grade == "C":
-            unmet = condition_labels((record.get("grade") or {}).get("unmet_conditions") or [])
-            detail = "、".join(unmet) if unmet else "未满足 A/B 级条件"
-            return f"确定性等级 C（{detail}）；按政策不给正式结论。"
-        return record.get("status_reason") or "按政策无法给出正式结论。"
 
     # --- 卡片：排行 ---------------------------------------------------------
     def _pool_codes(self, pool: str | None) -> list[str]:
@@ -1928,250 +1840,104 @@ class AskService:
             },
         }
 
-    @staticmethod
-    def _percentile_sentence(percentile: float) -> str:
-        if percentile >= 50:
-            return f"比过去 5 年里 {percentile:.0f}% 的时间都贵"
-        return f"比过去 5 年里 {100 - percentile:.0f}% 的时间都便宜"
-
-    # --- 卡片：指数 ---------------------------------------------------------
+    # --- 卡片：指数（只做估值位置）------------------------------------------
     def _index_card(self, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
         if target is None:
             return {"markdown": self._help_card(Intent("unrecognized")), "data": {}}
-        scope = target.scope or {}
-        if scope.get("status") == "out_of_scope":
+        try:
+            line = index_line.position(target.instrument_id, as_of=self.analysis_date)
+        except Exception as exc:  # noqa: BLE001
             return {
-                "markdown": self._out_of_scope_card(target.name, Intent("out_of_scope", target=target, reason=scope.get("detail"))),
+                "markdown": f"**结论：无法判断** — 指数数据读取失败：{type(exc).__name__}: {exc}",
                 "data": {},
             }
-        try:
-            result = self.analyzer.analyze(target.name or target.code)
-        except Exception as exc:  # noqa: BLE001
-            return {"markdown": f"**结论：无法判断** — 指数数据读取失败：{type(exc).__name__}: {exc}", "data": {}}
-        payload = result.to_dict().get("payload") or {}
-        profile = payload.get("valuation_profile") or {}
-        signal = payload.get("candidate_a_signal") or {}
-        if not profile:
-            reason = "；".join(rc.describe(code) for code in result.reason_codes[:3])
+        if line.get("status") == "unknown_index":
             return {
-                "markdown": "\n".join(
-                    [
-                        f"**结论：无法判断** — {target.name}没有可用的官方估值历史，不能计算分位。",
-                        "",
-                        f"原因：{reason or '官方估值历史不足'}",
-                        "本版只对已接入的沪深300、中证500、中证1000、恒生科技给出可核实的数据。",
-                        "不构成投资建议。",
-                    ]
+                "markdown": self._out_of_scope_card(
+                    "",
+                    Intent(
+                        "out_of_scope",
+                        target=target,
+                        reason="本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置",
+                    ),
                 ),
                 "data": {},
             }
-        metrics = profile.get("metrics") or {}
-        pe = metrics.get("pe_rolling") or {}
-        pb = metrics.get("pb") or {}
-        pe_percentile = (
-            float(pe["percentile"])
-            if pe.get("status") == "computed" and pe.get("percentile") is not None
-            else None
-        )
-        pb_percentile = (
-            float(pb["percentile"])
-            if pb.get("status") == "computed" and pb.get("percentile") is not None
-            else None
-        )
-        band = band_for(pe_percentile)
-        if band:
-            headline = band["summary"]
-        elif not metrics:
-            headline = "官方月度估值历史不足，无法给出近 5 年位置"
-        else:
-            headline = "暂无可用的近 5 年位置"
-        latest = (signal.get("latest") or {}) if signal else {}
+        name = line["name"]
+        label = line["pe_label"]
+        if line.get("status") == "missing":
+            return {
+                "markdown": "\n".join(
+                    [
+                        f"**结论：无法判断** — {name}没有可用的官方估值序列，不能给位置。",
+                        "说明：指数只做估值位置说明，不给买点或仓位建议。",
+                        f"来源与日期：{line.get('note') or '官方估值序列缺失'}。",
+                        "不构成投资建议。",
+                    ]
+                ),
+                "data": {
+                    "instrument_id": target.instrument_id,
+                    "conclusion": "undetermined",
+                    "pe": None,
+                    "percentile": None,
+                    "position": None,
+                },
+            }
+        band = line.get("band")
+        pe = f"{float(line['pe']):,.2f}"
         lines = [
-            f"**结论：无法判断** — {headline}。",
-            "说明：指数只做位置说明，规则未批准，不给买点或目标点位。",
-            "",
-            f"标的：{target.name}（{target.instrument_id or target.code}）｜画像日期 {profile.get('as_of') or '—'}",
+            f"**结论：无法判断** — {index_line.describe(line)}",
+            "说明：指数只做估值位置说明，不给买点或仓位建议。",
+            f"- 当前市盈率{('（' + str(line['pe_scope']) + '）') if line.get('pe_scope') else ''}：{pe}（{line['pe_date']}）",
         ]
-        monthly_bits = []
-        for item, label in ((pe, "PE"), (pb, "PB")):
-            comparison = ((item.get("window") or {}).get("comparison") or {})
-            if item.get("status") == "computed" and item.get("percentile") is not None:
-                publisher = (item.get("source") or {}).get("publisher") or "第三方月度参考"
-                monthly_bits.append(
-                    f"{label} {comparison.get('value')}（{publisher}，{comparison.get('date')}；用于近 5 年分位）"
-                )
-        if monthly_bits:
-            lines.append("月度参考：" + "｜".join(monthly_bits))
+        if band:
+            lines += [
+                f"- 近 5 年百分位：{line['percentile']:.0f}%"
+                f"（{line['window_years']} 年窗口内 {line['window_count']} 个有效观测）",
+                f"- 位置：{band['label']}（分位 {band['lower']:g}–{band['upper']:g}；{band['summary']}）",
+            ]
         else:
-            lines.append("月度参考：没有足够的同源历史，未计算分位。")
-
-        if latest:
-            lines.append(
-                f"官方周度：PE {latest.get('pe')}（中证指数官网，{latest.get('date')}；用于研究信号）"
-            )
-            lines.append(
-                "两个 PE 为什么不同：来源不同（第三方月度参考 vs 中证指数官网日频）、时点不同、"
-                "加权与样本口径未公开，不能直接对比。"
-            )
-            signal_text = {
-                "entry": "按研究规则处于偏便宜区间（买入一侧）",
-                "exit": "按研究规则处于偏贵区间（卖出/不买入一侧）",
-                "hold": "按研究规则继续持有（中间区域）",
-                "none": "按研究规则没有触发（中间区域）",
-                "not_evaluable": "数据不足，无法判断",
-            }.get(str(signal.get("signal")), "暂无可评估的研究信号")
-            lines.append(f"研究信号：{signal_text}；研究信号，规则未批准。")
-        else:
-            lines.append("研究信号：暂无可评估的周度观察点。")
-
-        sentences = []
-        if pe_percentile is not None:
-            sentences.append(f"PE {self._percentile_sentence(pe_percentile)}")
-        if pb_percentile is not None:
-            sentences.append(f"PB {self._percentile_sentence(pb_percentile)}")
-        if sentences:
-            lines.append("直白说：" + "；".join(sentences) + "。")
-
-        if not metrics and profile.get("official_short_history"):
-            short = profile["official_short_history"]
-            official = {}
-            for key in ("official_pe_ratio_1", "official_pe_1"):
-                official = ((short.get(key) or {}).get("latest") or {})
-                if official:
-                    break
-            if official:
-                dividend = self._hstech_dividend_yield()
-                dy_text = f"、股息率 {dividend}%" if dividend is not None else ""
-                lines.append(
-                    f"官方月度：PE {official.get('value')}（恒生指数公司，{official.get('date')}；"
-                    f"股息率 {dividend}%；只作月度快照，不用于分位或研究信号）。"
-                    if dividend is not None
-                    else f"官方月度：PE {official.get('value')}（恒生指数公司，{official.get('date')}；"
-                    "只作月度快照，不用于分位或研究信号）。"
-                )
-        lines += [
-            "为什么：分位只描述历史位置，不是买卖判断；研究信号的规则与阈值还没有批准。",
-            "局限：分位依赖供应商历史序列口径；官方最新值不参与第三方历史排名；指数没有盈利预测，无法给内在价值。",
-            f"来源与日期：{self._index_sources(metrics, signal) if metrics else self._index_snapshot_source(target)}",
-            "不构成投资建议。",
-        ]
+            lines += [
+                f"- 近 5 年百分位：—（官方历史不足 {line['window_years']} 年）",
+                "- 位置：—（历史不足，暂不给位置）",
+            ]
+        lines.append(f"来源与日期：{line['source']}")
+        lines.append("不构成投资建议。")
         if detail:
-            lines += ["", "【详情】"]
-            for key, item in metrics.items():
-                lines.append(
-                    f"- {item.get('label') or key}：状态 {item.get('status')}，分位 {item.get('percentile')}，"
-                    f"有效月 {((item.get('window') or {}).get('valid_months'))}/"
-                    f"{((item.get('window') or {}).get('expected_months'))}"
-                )
-            if signal:
-                lines.append(
-                    f"- 原始研究信号：{signal.get('signal')}（候选 A；规则未批准）"
-                    f"，最新观察点 {latest.get('date') if latest else '—'}"
-                )
+            lines = lines[:-1]
+            lines += [
+                "",
+                "【详情】",
+                f"- 序列覆盖：{line.get('covered_from') or '—'} 至 {line.get('covered_to') or '—'}",
+                f"- 分位口径：{line['window_years']} 年窗口内同一官方序列的有效观测（PE 为正）；"
+                "分位 = 100 ×（小于 + 0.5 × 等于）/ 有效观测数",
+                f"- 分档规则：index-position-bands-v1（阈值未改）"
+                + (f"；本次落在 {band['lower']:g} ≤ 分位 < {band['upper']:g}" if band else "；历史不足不给档"),
+                "不构成投资建议。",
+            ]
         return {
             "markdown": "\n".join(lines),
             "data": {
                 "instrument_id": target.instrument_id,
                 "conclusion": "undetermined",
-                "signal": signal.get("signal"),
-                "profile_status": profile.get("status"),
-                "band": band["label"] if band else None,
-                "pe_percentile": pe_percentile,
+                "pe": line.get("pe"),
+                "pe_date": line.get("pe_date"),
+                "percentile": line.get("percentile"),
+                "position": band["label"] if band else None,
             },
         }
 
-    @staticmethod
-    def _hstech_dividend_yield() -> float | None:
-        if not HSTECH_LEDGER.exists():
-            return None
-        rows = [
-            json.loads(line)
-            for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        if not rows:
-            return None
-        latest = max(rows, key=lambda row: str(row.get("date") or ""))
-        value = latest.get("dividend_yield_pct")
-        return float(value) if value is not None else None
-
-    @staticmethod
-    def _index_snapshot_source(target: Target) -> str:
-        return (
-            f"恒生指数公司官方月度指数单张（2026-10-30）；"
-            f"指数快照 {target.instrument_id or target.code}。"
-        )
-
-    @staticmethod
-    def _index_sources(metrics: dict[str, Any], signal: dict[str, Any]) -> str:
-        publishers = []
-        for item in metrics.values():
-            publisher = ((item.get("source") or {}).get("publisher"))
-            if publisher and publisher not in publishers:
-                publishers.append(publisher)
-        return (
-            f"{'、'.join(publishers) or '指数数据供应商'}（月度画像）｜"
-            f"研究信号：中证指数官网官方日频序列（{signal.get('as_of') or '—'}）"
-        )
-
-    # --- 卡片：ETF ----------------------------------------------------------
+    # --- 卡片：ETF（不再分析）----------------------------------------------
     def _etf_card(self, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
         if target is None:
             return {"markdown": self._help_card(Intent("unrecognized")), "data": {}}
-        scope = target.scope or {}
-        if scope.get("status") == "out_of_scope":
-            return {
-                "markdown": self._out_of_scope_card(target.name, Intent("out_of_scope", target=target, reason=scope.get("detail"))),
-                "data": {},
-            }
-        try:
-            result = self.analyzer.analyze(target.code or target.name)
-        except Exception as exc:  # noqa: BLE001
-            return {"markdown": f"**结论：无法判断** — ETF 数据读取失败：{type(exc).__name__}: {exc}", "data": {}}
-        payload = result.to_dict().get("payload") or {}
-        product = payload.get("product_check") or {}
-        if not product:
-            return {"markdown": f"**结论：无法判断** — {target.name} 没有可用的产品资料检查结果。", "data": {}}
-        price = ((product.get("price") or {}).get("price") or {})
-        nav = ((product.get("nav") or {}).get("value") or {})
-        premium = (product.get("premium_discount_same_day") or {}).get("value")
-        fees = product.get("fees") or {}
-        underlying = (product.get("identity") or {}).get("underlying_index") or {}
-        profile = product.get("underlying_index_profile") or {}
-        metrics = profile.get("metrics") or {}
-        lines = [
-            "**结论：无法判断** — ETF 只做产品资料检查与跟踪指数研究信号，不给买卖判断。",
-            "",
-            f"标的：{target.name}（{target.instrument_id or target.code}）｜跟踪 {underlying.get('display_name') or '—'}"
-            f"｜现价 {_money(price.get('value'))} 元（{price.get('period') or '—'}）",
-            f"产品资料：单位净值 {_money(nav.get('value'))}（{nav.get('period') or '—'}）"
-            f"｜同日折溢价 {_pct(premium) if premium is not None else '—'}"
-            f"｜管理费 {_pct_points(((fees.get('management') or {}).get('value')))}"
-            f"｜托管费 {_pct_points(((fees.get('custody') or {}).get('value')))}",
-        ]
-        bits = []
-        for key, label in (("pe_rolling", "PE（滚动）"), ("pb", "PB")):
-            item = metrics.get(key) or {}
-            comparison = ((item.get("window") or {}).get("comparison") or {})
-            if item.get("percentile") is not None:
-                bits.append(f"{label} 分位 {item['percentile']:.0f}%（{comparison.get('date')}）")
-        lines.append("跟踪指数位置：" + ("｜".join(bits) if bits else "指数历史不足，未计算分位"))
-        lines += [
-            "为什么：ETF 的工作是「跟踪指数 + 产品执行」；资料齐备不等于满足买入条件。",
-            "局限：同日折溢价是事后计算，不能证明收盘前可交易；本轮不制定溢价/流动性/费率买卖条件。",
-            "来源与日期：产品资料 天天基金等（2026-11-11）；行情 东方财富（2026-11-10）；"
-            "指数画像见 data/series；规则未批准。",
-            "不构成投资建议。",
-        ]
-        if detail:
-            lines += ["", "【详情】"]
-            for item in product.get("missing") or []:
-                lines.append(f"- 缺失：{item}")
         return {
-            "markdown": "\n".join(lines),
-            "data": {"instrument_id": target.instrument_id, "conclusion": "undetermined"},
+            "markdown": ETF_REPLY,
+            "data": {
+                "instrument_id": target.instrument_id,
+                "conclusion": "undetermined",
+            },
         }
-
 
     def _stock_card(self, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
         if target is None:

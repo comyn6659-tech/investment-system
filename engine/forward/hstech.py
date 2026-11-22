@@ -178,16 +178,6 @@ def build_record(*, now: datetime | None = None) -> dict[str, Any]:
     return record
 
 
-def is_fresh(*, now: datetime | None = None) -> bool:
-    """是否已有上个月及以后的官方月度记录（官方月度单张按月更新）。"""
-    clock = _now(now)
-    first_of_previous_month = (clock.date().replace(day=1) - timedelta(days=1)).replace(day=1)
-    rows = read_ledger()
-    if not rows:
-        return False
-    latest = max(str(row.get("date") or "") for row in rows)
-    return latest >= first_of_previous_month.isoformat()
-
 
 def _latest_completed_month(clock: datetime) -> str:
     first = clock.date().replace(day=1)

@@ -11,7 +11,6 @@ from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from engine.income.metrics import compute_metrics, has_fail_reason, metric_value
-from engine.quality.metrics import has_fail_reason as _quality_has_fail_reason  # noqa: F401
 from engine.quality.models import (
     CONDITION_FAIL,
     CONDITION_PASS,
@@ -268,14 +267,6 @@ def evaluate_company(company: Company, policy: QualityPolicy) -> CompanyResult:
         metrics=_metric_summary(metrics),
     )
 
-
-def financial_fail_count(result: CompanyResult) -> int:
-    """财务条件（非治理组）不通过与待定数量；用于筛选治理补查候选。"""
-    return sum(
-        1
-        for item in result.conditions
-        if item.group_id != "governance" and item.status in (CONDITION_FAIL, CONDITION_PENDING)
-    )
 
 
 def _funnel(results: list[CompanyResult], policy: QualityPolicy) -> list[dict[str, Any]]:

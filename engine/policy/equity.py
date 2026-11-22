@@ -83,10 +83,6 @@ class EquityPolicy:
     def approved(self) -> bool:
         return bool(self.data.get("approved", False))
 
-    @property
-    def version_date(self) -> str:
-        return str(self.data.get("version_date", ""))
-
     # --- 访问 -----------------------------------------------------------
     def node(self, dotted: str) -> dict[str, Any]:
         """按点分路径取参数节点（路径相对 `parameters`，只能是对象节点）。"""

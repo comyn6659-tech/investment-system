@@ -18,19 +18,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine.forward import hstech, launchd, official, quotes  # noqa: E402
+from engine.forward import hstech, launchd, quotes  # noqa: E402
 from engine.forward.update import run, summary_text  # noqa: E402
-from engine.signals.ledger import SignalLedger  # noqa: E402
 from engine.monitoring.ledger import MonitoringStore  # noqa: E402
 from engine import ledger_paths  # noqa: E402
 
 
 def check() -> int:
     problems: list[str] = []
-    signal = SignalLedger(ROOT / "data" / "ledger" / "candidate-a-signals.jsonl")
-    problems.extend(signal.check())
-    official_count, official_problems = official.check()
-    problems.extend(official_problems)
     hstech_count, hstech_problems = hstech.check()
     problems.extend(hstech_problems)
     quote_manifest = quotes.load_manifest()
@@ -40,8 +35,6 @@ def check() -> int:
     print(
         json.dumps(
             {
-                "candidate_a_signals": len(signal.load()),
-                "official_valuation_daily": official_count,
                 "hstech_monthly_valuation": hstech_count,
                 "quote_snapshots": len(quote_manifest.get("snapshots") or []),
                 "monitoring": {

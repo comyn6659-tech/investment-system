@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from engine.contracts import reason_codes as rc
+from engine.policy import reason_codes as rc
 from engine.evidence.applicability import classify_family
-from engine.evidence.cyclical import is_cyclical_industry, list_summary, match_industry
+from engine.evidence.cyclical import match_industry
 from engine.evidence.models import AnnualPoint, BusinessEvidence
-from engine.models.registry import MODELS_BY_ID
 from engine.policy.equity import load_policy
 from engine.policy.trial import evaluate_company
 from engine.policy.valuation import load_macro_series
@@ -50,8 +49,11 @@ def test_list_is_versioned_with_shenwan_basis():
     assert payload["version"]
     assert "申万" in payload["basis"]["classification"]
     assert payload["basis"]["source_url"].startswith("http")
-    summary = list_summary(LIST)
-    names = {item["name"] for item in summary["exact_names"]}
+    names = {
+        name
+        for group in payload["groups"]
+        for name in group.get("listed_names") or []
+    }
     for required in (
         "煤炭开采",
         "油气开采Ⅱ",
@@ -77,15 +79,15 @@ def test_list_is_versioned_with_shenwan_basis():
 
 
 def test_matching_is_exact_for_chemical_subindustries():
-    assert is_cyclical_industry("化学原料")
-    assert is_cyclical_industry("基础化工 / 化学原料")
+    assert match_industry("化学原料") is not None
+    assert match_industry("基础化工 / 化学原料") is not None
     item = match_industry("化学原料")
     assert item and item["group"] == "基础化工" and item["matched_by"] == "exact_name"
     # 「化学制药」不能因为包含「化学」被误判为周期
-    assert not is_cyclical_industry("化学制药")
-    assert not is_cyclical_industry("白酒Ⅱ")
-    assert is_cyclical_industry("装修建材")  # 旧线索保留，避免反向改变已披露结论
-    assert is_cyclical_industry("煤炭 / 动力煤 / 煤炭开采")
+    assert match_industry("化学制药") is None
+    assert match_industry("白酒Ⅱ") is None
+    assert match_industry("装修建材") is not None  # 旧线索保留，避免反向改变已披露结论
+    assert match_industry("煤炭 / 动力煤 / 煤炭开采") is not None
 
 
 def test_classification_still_needs_volatility_confirmation():
@@ -131,15 +133,6 @@ def test_policy_thresholds_unchanged():
     assert policy["grade"]["unsupported_families"]["basis"].find("强周期") >= 0
     # 与第十批相同的政策摘要
     assert load_policy(POLICY).policy_digest == "pol-6d1a5387780fe6a2"
-
-
-def test_validated_model_versions_have_no_research_suffix():
-    for model_id in ("equity_dcf_fcff", "equity_dividend_discount"):
-        model = MODELS_BY_ID[model_id]
-        assert model.status == "validated"
-        assert not model.version.endswith("-research")
-    # research 模型仍保留后缀，标签边界清楚
-    assert MODELS_BY_ID["index_valuation_profile"].version.endswith("-research")
 
 
 def test_reason_code_description_is_current():

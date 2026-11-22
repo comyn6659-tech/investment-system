@@ -50,39 +50,6 @@ def load_list(path: Path | None = None) -> dict[str, Any]:
     return _load(str(Path(path or DEFAULT_LIST_PATH)))
 
 
-def list_summary(path: Path | None = None) -> dict[str, Any]:
-    """报告用的清单摘要：版本、依据、条目数。"""
-    payload = load_list(path)
-    exact = []
-    legacy = []
-    for group in payload["groups"]:
-        for name in group.get("listed_names") or []:
-            exact.append({"name": name, "group": group["group"], "level1": group.get("shenwan_level1")})
-        for clue in group.get("legacy_clues") or []:
-            legacy.append({"clue": clue, "group": group["group"]})
-    return {
-        "list_id": payload["list_id"],
-        "version": payload["version"],
-        "status": payload["status"],
-        "effective_date": payload["effective_date"],
-        "basis": payload["basis"],
-        "matching_rule": payload["matching_rule"],
-        "groups": [
-            {
-                "group": group["group"],
-                "level1": group.get("shenwan_level1"),
-                "listed_names": list(group.get("listed_names") or []),
-                "legacy_clues": list(group.get("legacy_clues") or []),
-                "basis": group.get("basis"),
-            }
-            for group in payload["groups"]
-        ],
-        "exact_names": exact,
-        "legacy_clues": legacy,
-        "notes": list(payload.get("notes") or []),
-    }
-
-
 def match_industry(industry_clue: str | None, *, path: Path | None = None) -> dict[str, Any] | None:
     """判断行业线索是否命中清单；命中返回清单条目，未命中返回 None。
 
@@ -121,17 +88,3 @@ def match_industry(industry_clue: str | None, *, path: Path | None = None) -> di
                     "industry_clue": text,
                 }
     return None
-
-
-def is_cyclical_industry(industry_clue: str | None, *, path: Path | None = None) -> bool:
-    return match_industry(industry_clue, path=path) is not None
-
-
-__all__ = [
-    "DEFAULT_LIST_PATH",
-    "CyclicalListError",
-    "is_cyclical_industry",
-    "list_summary",
-    "load_list",
-    "match_industry",
-]

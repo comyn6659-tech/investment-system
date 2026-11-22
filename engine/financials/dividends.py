@@ -130,15 +130,6 @@ class DividendBook:
                 return entry
         return None
 
-    def latest_complete_year(self) -> int | None:
-        """只有含「年度分红」的财年才算完整；只有中期分配的财年不算。"""
-        complete = [
-            y.fiscal_year
-            for y in self.years
-            if y.has_annual_final and y.ordinary_per_share > 0
-        ]
-        return max(complete) if complete else None
-
     def to_dict(self) -> dict[str, object]:
         return {
             "fiscal_years": [y.to_dict() for y in self.years],

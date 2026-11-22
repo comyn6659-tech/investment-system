@@ -14,16 +14,6 @@ class NumericError(ValueError):
     """数值违反了契约（NaN / Infinity / 类型不符）。"""
 
 
-def is_finite_number(value: Any) -> bool:
-    """True 仅当值是可比较的有限实数（bool 不算数字）。"""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, (int, Decimal)):
-        return True
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return False
-
 
 def require_finite(value: Any, *, field: str) -> float:
     """校验并返回有限浮点数；否则抛出 NumericError。"""
@@ -33,13 +23,6 @@ def require_finite(value: Any, *, field: str) -> float:
         raise NumericError(f"{field} 不能是 NaN/Infinity: {value!r}")
     return float(value)
 
-
-def round_half_up(value: float, digits: int) -> float:
-    """确定性四舍五入（避免 Python banker's rounding 影响重放一致）。"""
-    if not math.isfinite(value):
-        raise NumericError(f"无法对非有限值取整: {value!r}")
-    quant = Decimal(1).scaleb(-digits)
-    return float(Decimal(repr(value)).quantize(quant))
 
 
 def sanitize_for_json(value: Any) -> Any:

@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.financials.annual import AnnualFinancials, FinancialHistory
-from engine.financials.bridge import build_fcff_bridge
 from engine.financials.dividends import DividendBook, par_value, year_shares
 from engine.policy.equity import EquityPolicy
 from engine.valuation.ddm import DividendDrivers, project_dividends
@@ -1149,40 +1148,6 @@ def value_all_scenarios(
 
 
 # --- 报告辅助 ---------------------------------------------------------------
-def risk_free_drift(
-    policy: EquityPolicy, macro: dict[str, Any], *, horizons: tuple[int, ...] | None = None
-) -> list[dict[str, Any]]:
-    """R12：收益率不变时，规范化无风险利率在 6 / 12 / 24 个月后的预期值。
-
-    规则只取 max(最新值, 120 个月均值)。未来没有观测，因此假设月末收益率
-    保持当前值：窗口向后滚动 h 个月，最旧的 h 个观测被最新的 h 个同值观测替换。
-    """
-    node = policy.node("discount_rate.risk_free")
-    months = int(node["lookback_months"])
-    if horizons is None:
-        horizons = tuple(int(x) for x in node["drift_preview_months"]["values"])
-    observations = list(macro.get("month_end_observations") or [])
-    if len(observations) < months:
-        return []
-    window = observations[-months:]
-    latest_pct = float(macro["latest"]["value_pct"])
-    current_mean = statistics.fmean(float(o["value_pct"]) for o in window)
-    rows: list[dict[str, Any]] = []
-    for horizon in horizons:
-        if horizon > months:
-            continue
-        future_mean = (current_mean * (months - horizon) + latest_pct * horizon) / months
-        chosen = max(latest_pct, future_mean)
-        rows.append(
-            {
-                "months": horizon,
-                "month_end_mean_pct": future_mean,
-                "normalized_pct": chosen,
-                "chosen_because": "latest" if latest_pct >= future_mean else "month_end_mean",
-            }
-        )
-    return rows
-
 
 def candidate_multiple_table(
     policy: EquityPolicy, *, cost_of_equity: float
@@ -1224,27 +1189,6 @@ def candidate_multiple_table(
         rows.append(row)
     return rows
 
-
-def candidate_multiple_ranges(
-    policy: EquityPolicy, *, cost_of_equity: float
-) -> dict[str, Any]:
-    """A/B 级对应的市盈率区间：倍数 × (1 − 安全边际)。"""
-    table = candidate_multiple_table(policy, cost_of_equity=cost_of_equity)
-    values = [
-        value
-        for row in table
-        for value in row["multiples"].values()
-        if value is not None
-    ]
-    out: dict[str, Any] = {"min_multiple": min(values), "max_multiple": max(values)}
-    for grade in ("A", "B"):
-        margin = float(policy.node(f"grade.{grade}")["margin_of_safety"])
-        out[grade] = {
-            "margin_of_safety": margin,
-            "pe_low": min(values) * (1.0 - margin),
-            "pe_high": max(values) * (1.0 - margin),
-        }
-    return out
 
 
 __all__ = [

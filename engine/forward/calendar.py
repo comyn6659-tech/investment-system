@@ -58,15 +58,6 @@ def previous_trading_day(day: date, *, path: Path | None = None) -> date:
     raise CalendarError("找不到上一个交易日")
 
 
-def latest_trading_day(now: date, *, path: Path | None = None) -> date:
-    return previous_trading_day(now, path=path)
-
-
-def status_note(day: date, *, path: Path | None = None) -> str:
-    payload = load(path)
-    if int(payload.get("year", 0)) != day.year:
-        return f"交易日历只版本化到 {payload.get('year')} 年；{day.isoformat()} 仅按周末判断"
-    return f"交易日历 {payload.get('year')}（上交所休市安排）"
 
 
 __all__ = [

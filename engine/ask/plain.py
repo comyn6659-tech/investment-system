@@ -147,16 +147,6 @@ _CATEGORY = {
     "leverage_guardrail": "leverage",
 }
 
-def _dedupe(items: list[str]) -> list[str]:
-    seen: set[str] = set()
-    output: list[str] = []
-    for item in items:
-        text = str(item).strip()
-        if text and text not in seen:
-            seen.add(text)
-            output.append(text)
-    return output
-
 
 def record_reasons(record: dict[str, Any], *, headline_only: bool = False) -> list[str]:
     """从评估记录提取不重复的大白话原因；按严重程度排序。"""
@@ -206,14 +196,65 @@ def route_reason(record: dict[str, Any]) -> str:
     return f"{family_text}需要专门的估值方法，本版还没有实现，系统不给结论。"
 
 
+# --- 中文标签（原 reporting/labels.py，随着报告包一起并入）-------------------
+CONDITION_LABELS = {
+    "available_fiscal_years": "可得财年数",
+    "loss_years": "亏损年数",
+    "ocf_to_profit": "经营现金流/净利润",
+    "net_debt_to_ebitda": "净有息负债/EBITDA",
+    "cross_check_divergence": "两条路线分歧",
+    "approximation_impact": "近似项影响",
+    "bank_risk_evidence": "银行资本与资产质量证据",
+    "leverage_guardrail": "杠杆护栏",
+    "terminal_continuity_guardrail": "终值连续性护栏",
+    "pessimistic_value_nonpositive": "悲观情景价值非正",
+    "base_year_anomaly": "基期异常变动",
+    "data_freshness": "数据新鲜度",
+    "route_not_evaluable": "路线不可评估",
+    "price_missing": "缺现价",
+    "shares_missing": "缺总股本",
+}
+
+FAMILY_LABELS_ZH = {
+    "non_financial": "非金融企业",
+    "bank": "银行",
+    "insurance": "保险",
+    "broker": "证券",
+    "holding": "控股平台",
+    "cyclical": "明显周期",
+    "distressed": "亏损/困境",
+}
+
+
+def condition_label(name: str) -> str:
+    return CONDITION_LABELS.get(name, f"{name}（内部名）")
+
+
+def condition_labels(names) -> list[str]:
+    return [condition_label(str(name)) for name in names or []]
+
+
+def family_label(name: str | None) -> str:
+    if not name:
+        return "未判定"
+    return FAMILY_LABELS_ZH.get(name, name)
+
+
+
 __all__ = [
     "BANNED_TERMS",
+    "CONDITION_LABELS",
+    "FAMILY_LABELS_ZH",
     "FAMILY_PLAIN",
     "REASON_PLAIN",
     "UNMET_PLAIN",
+    "condition_label",
+    "condition_labels",
     "cycle_text",
+    "family_label",
     "reason_plain",
     "record_reasons",
     "route_reason",
     "unmet_plain",
 ]
+

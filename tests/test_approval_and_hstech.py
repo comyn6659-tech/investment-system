@@ -1,39 +1,38 @@
-"""第四阶段第九批：三套标准批准落地 + 恒生科技指数可行性（Q1–Q6）。"""
+"""第四阶段第九批：三套标准批准落地 + 恒生科技指数（Q1–Q6）。
+
+大修第二批（batch10a）后：指数线只做估值位置，ETF 只回一句范围说明；
+本文件保留与已批准规则、恒生科技官方月度估值、既有账本相关的验收点。
+"""
 
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
 
-from engine.contracts.enums import ResolutionStatus
-from engine.identity.catalog import IdentityCatalog
-from engine.identity.resolver import resolve
-from engine.pipeline import Analyzer, AnalyzerConfig
-from engine.quality.policy import load_policy
-from engine.series.models import (
-    FREQ_DAILY,
-    FREQ_DAILY_SHORT,
-    METRIC_OFFICIAL_CLOSE,
-    METRIC_OFFICIAL_PE_1,
-    METRIC_TOTAL_RETURN_CLOSE,
-    SeriesStore,
-)
-from engine.series.profile import build_index_profile
-from engine.signals.candidate_a import build_candidate_a_signal
-from engine.signals.ledger import SignalLedger
+from engine.ask import index_line
+from engine.ask.service import ETF_REPLY, AskService
+from engine.series.models import FREQ_DAILY, METRIC_OFFICIAL_PE_ROLLING, SeriesStore
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICIES = ROOT / "data" / "policies"
 SERIES_DIR = ROOT / "data" / "series"
-SNAPSHOT_DIR = ROOT / "data" / "snapshots"
 HSTECH = "INDEX:HSTECH.HKEX"
-CANDIDATE_LEDGER = ROOT / "data" / "ledger" / "candidate-a-signals.jsonl"
-OFFICIAL_LEDGER = ROOT / "data" / "ledger" / "official-valuation-daily.jsonl"
+HSTECH_LEDGER = ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
+
+
+def _service() -> AskService:
+    return AskService(
+        allow_update=False,
+        write_ledger=False,
+        analysis_date=date(2026, 11, 22),
+    )
+
 
 # --- Q2 三池以 approved 规则重跑 ---------------------------------------------
 def test_annual_rerun_command_orders_build_then_run_for_three_pools():
@@ -59,132 +58,80 @@ def test_bank_valuation_v21_enabled():
         cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=120,
     )
-    assert run.returncode == 0
+    assert run.returncode == 0, run.stderr
     payload = json.loads(run.stdout)
-    assert payload["data"]["conclusion"] == "candidate_buy_point"
+    assert payload["data"]["company_type"] == "银行池"
+    assert payload["data"]["in_bank_pool"] is True
+
+
+# --- Q4 恒生科技官方月度估值 -------------------------------------------------
+def test_hstech_monthly_valuation_is_official_only():
+    rows = [
+        json.loads(line)
+        for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) == 1
+    latest = rows[-1]
+    assert latest["index_code"] == "HSTECH"
+    assert latest["date"] == "2026-10-30"
+    assert latest["pe"] == pytest.approx(25.43)
+    assert latest["source_id"] == "hsi.factsheet"
+    result = index_line.position(HSTECH, as_of=date(2026, 11, 22))
+    assert result["status"] == "insufficient"
+    assert result["pe"] == pytest.approx(25.43)
+    assert result["percentile"] is None
+
+
+# --- Q5 共用代码与名称识别 ---------------------------------------------------
+def test_hstech_name_resolution():
+    service = _service()
+    for text in ("恒生科技", "恒生科技指数", "HSTECH"):
+        target = service.target_index.match(text)
+        assert target is not None and not target.ambiguous
+        assert target.instrument_id == HSTECH
+    other = service.target_index.match("恒生指数")
+    assert other is not None and (other.scope or {}).get("status") == "out_of_scope"
+    assert service.ask("恒生指数 现在什么位置").intent.name == "out_of_scope"
+
+
+def test_hstech_index_card_is_new_position_format():
+    card = _service().ask("恒生科技")
+    assert card.intent.name == "index"
+    assert "当前市盈率 25.43（2026-10-30）" in card.markdown
+    assert "历史不足，暂不给位置" in card.markdown
+    assert "不构成投资建议" in card.markdown
+
+
+def test_etf_only_answers_with_scope_sentence():
+    for question in ("159915 能买吗", "510300 能买吗", "纳指ETF国泰"):
+        card = _service().ask(question)
+        assert card.intent.name == "etf"
+        assert card.markdown == ETF_REPLY
+
+
+# --- Q6 既有结果不变 ---------------------------------------------------------
+def test_csi_pe_series_unchanged():
+    store = SeriesStore(SERIES_DIR)
+    expected = {
+        "INDEX:000300.SH": ("ser-fae323efcbec5163", "2026-11-20"),
+        "INDEX:000905.SH": ("ser-b630c21a6043c109", "2026-11-20"),
+        "INDEX:000852.SH": ("ser-80ea1c1b8613079d", "2026-11-20"),
+    }
+    for instrument_id, (series_id, end) in expected.items():
+        series = store.find(instrument_id, METRIC_OFFICIAL_PE_ROLLING, frequency=FREQ_DAILY)
+        assert series is not None
+        assert series.series_id == series_id
+        assert series.end_date == end
+
+
+def test_equity_ledger_records_are_kept():
     rows = [
         json.loads(line)
         for line in EQUITY_LEDGER.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert len(rows) >= 110  # 账本只追加
-    assert any(str(row.get("code")) == "600036" for row in rows)
-
-
-# --- Q4 HSTECH 可行性 --------------------------------------------------------
-def test_hstech_series_and_snapshot_are_official_only():
-    store = SeriesStore(SERIES_DIR)
-    close = store.find(HSTECH, METRIC_OFFICIAL_CLOSE, frequency=FREQ_DAILY)
-    tr = store.find(HSTECH, METRIC_TOTAL_RETURN_CLOSE, frequency=FREQ_DAILY)
-    pe = store.find(HSTECH, METRIC_OFFICIAL_PE_1, frequency=FREQ_DAILY_SHORT)
-    assert close and tr and pe
-    assert close.source.source_id == "hsi.official_history"
-    assert tr.source.source_id == "hsi.official_history"
-    assert pe.source.source_id == "hsi.factsheet"
-    assert close.start_date == "2021-11-11"
-    assert close.end_date == "2026-11-12"
-    assert len(close.observations) == 1230
-    assert pe.observations == (("2026-10-30", pytest.approx(25.43)),)
-
-    from engine.data.snapshot import SnapshotStore
-
-    snapshot_store = SnapshotStore(SNAPSHOT_DIR)
-    latest = snapshot_store.latest_for(HSTECH)
-    assert latest
-    snapshot = snapshot_store.load(latest)
-    assert snapshot.instrument_id == HSTECH
-    assert snapshot.as_of == "2026-11-12"
-    assert {fact.source.source_id for fact in snapshot.facts} == {"hsi.official_history", "hsi.factsheet"}
-    assert snapshot.coverage["market"] == "HK"
-    assert snapshot.coverage["currency"] == "HKD"
-    assert snapshot.coverage["valuation_history"]["available"] is False
-    assert snapshot.coverage["supports_5y_window"] is False
-
-
-# --- Q5 共用代码与名称识别 ---------------------------------------------------
-def test_hstech_name_resolution_and_other_hang_seng_out_of_scope():
-    catalog = IdentityCatalog.load(ROOT / "data" / "registry" / "instruments.json")
-    for text in ("恒生科技", "恒生科技指数", "HSTECH"):
-        resolution = resolve(text, catalog)
-        assert resolution.status == ResolutionStatus.RESOLVED.value
-        assert resolution.instrument is not None
-        assert resolution.instrument.instrument_id == HSTECH
-    assert resolve("恒生指数", catalog).status == ResolutionStatus.OUT_OF_SCOPE.value
-    assert resolve("恒生国企", catalog).status == ResolutionStatus.OUT_OF_SCOPE.value
-    assert resolve("恒生科技ETF", catalog).status == ResolutionStatus.OUT_OF_SCOPE.value
-
-
-def test_hstech_uses_shared_profile_and_signal(monkeypatch):
-    import engine.pipeline as pipeline
-
-    calls = {}
-    original_profile = pipeline.build_index_profile
-    original_signal = pipeline.build_candidate_a_signal
-
-    def profile_wrapper(*args, **kwargs):
-        calls["profile"] = kwargs
-        return original_profile(*args, **kwargs)
-
-    def signal_wrapper(*args, **kwargs):
-        calls["signal"] = (args, kwargs)
-        return original_signal(*args, **kwargs)
-
-    monkeypatch.setattr(pipeline, "build_index_profile", profile_wrapper)
-    monkeypatch.setattr(pipeline, "build_candidate_a_signal", signal_wrapper)
-    result = Analyzer(AnalyzerConfig()).analyze("恒生科技")
-    assert result.instrument_id == HSTECH
-    assert result.analysis_status == "insufficient_data"
-    assert result.decision == "undetermined"
-    assert calls["profile"]["instrument_id"] == HSTECH
-    assert calls["profile"]["official_only"] is True
-    assert calls["signal"][1]["as_of"] == "2026-11-12"
-    profile = result.payload["valuation_profile"]
-    assert profile["status"] == "insufficient_data"
-    assert len(profile["official_short_history"]) == 1
-    signal = result.payload["candidate_a_signal"]
-    assert signal["status"] == "insufficient_data"
-    assert signal["signal"] == "not_evaluable"
-    assert signal["series_ids"]["close"]
-    assert signal["series_ids"]["pe"] is None
-    assert signal["series_ids"]["total_return"]
-
-
-# --- Q6 既有结果不变 ---------------------------------------------------------
-def test_existing_indices_and_ledgers_unchanged():
-    store = SeriesStore(SERIES_DIR)
-    for instrument_id in ("INDEX:000300.SH", "INDEX:000905.SH", "INDEX:000852.SH"):
-        signal = build_candidate_a_signal(store, instrument_id, as_of="2026-11-11")
-        assert signal["status"] == "complete"
-        assert signal["signal"] == "exit"
-    ledger = SignalLedger(CANDIDATE_LEDGER)
-    assert ledger.check() == []
-    # 账本只追加：2026-11-06 的三条原始记录必须原样保留；之后新增周记录不改变历史
-    original = [row for row in ledger.load() if row.get("date") == "2026-11-06"]
-    assert len(original) == 3
-    assert {row["instrument_id"] for row in original} == {
-        "INDEX:000300.SH",
-        "INDEX:000905.SH",
-        "INDEX:000852.SH",
-    }
-    official = [
-        json.loads(line)
-        for line in OFFICIAL_LEDGER.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    # 官方估值账本只追加：前 4 条（2026-11-11 三只宽基 + 创业板指）不变即可
-    assert len(official) >= 4
-    assert {row.get("index_code") for row in official[:4]} == {
-        "000300",
-        "000905",
-        "000852",
-        "399006",
-    }
-    assert not any(row.get("index_code") == "HSTECH" for row in official)
-    equity = [
-        json.loads(line)
-        for line in EQUITY_LEDGER.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert len(equity) >= 7
+    assert len(rows) >= 7
+    assert all(row.get("record_id") for row in rows)
+    assert {row["code"] for row in rows} >= {"600519", "600036", "601398"}

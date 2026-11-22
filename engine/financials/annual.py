@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from engine.contracts.enums import DataStatus
+from engine.data.facts import DataStatus
 from engine.data.facts import Fact
 from engine.data.snapshot import Snapshot
 from engine.financials.periods import ANNUAL, parse_period

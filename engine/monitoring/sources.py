@@ -17,16 +17,10 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine.monitoring.classify import (
-    ROLE_LABELS,
-    classify_event,
-    extract_doc_no,
-    load_review,
-    strip_tags,
-)
+from engine.monitoring.classify import classify_event, load_review, strip_tags
 from engine.monitoring.models import GovernanceFacts, PenaltyEvent
 from engine.monitoring.redline import audit_years
 

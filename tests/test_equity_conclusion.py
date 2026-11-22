@@ -10,9 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from engine.contracts import reason_codes as rc
+from engine.policy import reason_codes as rc
 from engine.data.snapshot import Snapshot
-from engine.models.registry import MODELS, MODELS_BY_ID, VALIDATED_MODEL_IDS
 from engine.policy.conclusion_ledger import (
     ConclusionConflict,
     ConclusionLedger,
@@ -25,7 +24,9 @@ from engine.version import POLICY_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 APPROVED = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-SNAPSHOT_600519 = ROOT / "data" / "snapshots" / "snap-791670f4b3c68cab.json"
+from engine.pool_valuation.adapter import BatchStore, build_snapshot  # noqa: E402
+
+BATCH = BatchStore()
 LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 
 
@@ -52,28 +53,9 @@ def test_p1_policy_version_uses_approved_identifier(approved):
 
 
 # --- P2 ---------------------------------------------------------------------
-def test_p2_only_policy_routes_are_validated():
-    validated = {m.model_id for m in MODELS if m.status == "validated"}
-    assert validated == set(VALIDATED_MODEL_IDS)
-    assert validated == {
-        "equity_dcf_fcff",
-        "equity_dividend_discount",
-        "bank_valuation_v2",
-    }
-    for model_id in (
-        "bank_dividend_discount",
-        "index_valuation_profile",
-        "index_strategy_a_valuation_reversion",
-        "etf_execution_check",
-    ):
-        assert MODELS_BY_ID[model_id].status != "validated"
-    assert MODELS_BY_ID["bank_valuation_v2"].status == "validated"
-    assert MODELS_BY_ID["bank_dividend_discount"].status == "research"
-
-
 # --- P5：新鲜度护栏 ---------------------------------------------------------
 def _snapshot_copy() -> Snapshot:
-    return Snapshot.from_dict(json.loads(SNAPSHOT_600519.read_text(encoding="utf-8")))
+    return build_snapshot(BATCH, "600519")
 
 
 def _with_facts(snapshot: Snapshot, facts: list) -> Snapshot:
@@ -91,14 +73,14 @@ def _with_facts(snapshot: Snapshot, facts: list) -> Snapshot:
 
 
 def test_p5_stale_price_hits(approved):
-    snapshot = _snapshot_copy()
-    facts = [
-        replace(f, period="2026-11-04") if f.fact_id == "price.close" else f
-        for f in snapshot.facts
-    ]
-    hits = check_freshness(
-        approved, _with_facts(snapshot, facts), analysis_date=date(2026, 11, 12)
+    quote = BATCH.price.get("600519") or {}
+    snapshot = build_snapshot(
+        BATCH,
+        "600519",
+        price_override=quote.get("price"),
+        price_date_override="2026-11-04",
     )
+    hits = check_freshness(approved, snapshot, analysis_date=date(2026, 11, 12))
     assert any(hit.code == rc.STALE_PRICE for hit in hits)
 
 
@@ -178,14 +160,3 @@ def test_p6_repository_ledger_has_formal_conclusions():
     rows = ConclusionLedger(LEDGER).load()
     assert len(rows) >= 7
     assert ConclusionLedger(LEDGER).check() == []
-
-
-# --- P7：研究信号账本 -------------------------------------------------------
-def test_p7_index_and_signal_ledger_unchanged():
-    from engine.signals.ledger import SignalLedger
-
-    signal = SignalLedger(ROOT / "data" / "ledger" / "candidate-a-signals.jsonl")
-    # 只追加：2026-11-06 的三条原始信号不变；后续周记录可以新增
-    original = [row for row in signal.load() if row.get("date") == "2026-11-06"]
-    assert len(original) == 3
-    assert signal.check() == []

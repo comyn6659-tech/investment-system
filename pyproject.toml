@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "investment-system"
 version = "0.1.0"
-description = "A股个股 / 境内A股宽基指数 / 普通被动ETF / 三池名单的分析引擎"
+description = "A股个股 / 四个宽基指数的估值位置 / 三池名单的分析引擎"
 requires-python = ">=3.11"
 readme = "README.md"
 

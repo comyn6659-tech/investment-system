@@ -25,9 +25,6 @@ DEFAULT_TZ = ZoneInfo("Asia/Singapore")
 _END_OF_DAY = time(23, 59, 59)
 
 
-class TimeParseError(ValueError):
-    """时间字符串无法解析。"""
-
 
 @dataclass(frozen=True)
 class Instant:
@@ -36,19 +33,6 @@ class Instant:
     value: datetime
     precision: str  # "date" | "second"
     source: str
-
-    @property
-    def is_date_only(self) -> bool:
-        return self.precision == "date"
-
-    def to_iso(self) -> str:
-        return self.value.isoformat(timespec="seconds")
-
-    def __le__(self, other: "Instant") -> bool:
-        return self.value <= other.value
-
-    def __lt__(self, other: "Instant") -> bool:
-        return self.value < other.value
 
 
 def parse_instant(value: str | None, *, tz: ZoneInfo = DEFAULT_TZ) -> Instant | None:
@@ -78,53 +62,7 @@ def parse_instant(value: str | None, *, tz: ZoneInfo = DEFAULT_TZ) -> Instant | 
     return Instant(parsed, "second", text)
 
 
-def end_of_day(value: str, *, tz: ZoneInfo = DEFAULT_TZ) -> Instant | None:
-    """把一个日期（或带时间的字符串）解释成「该时点的当日结束」（保守上界）。"""
-    instant = parse_instant(value, tz=tz)
-    if instant is None:
-        return None
-    if instant.is_date_only:
-        return instant
-    local = instant.value.astimezone(tz)
-    return Instant(
-        datetime.combine(local.date(), _END_OF_DAY, tzinfo=tz), "date", instant.source
-    )
 
-
-def is_available_by(available_at: str | None, cutoff: str | None, *, tz: ZoneInfo = DEFAULT_TZ) -> bool:
-    """available_at 是否在 cutoff 之前（含同一时刻）。
-
-    - 任一无法解析 → False（宁可不用，也不提前使用未来信息）；
-    - 只有日期的可用时间按当日结束时处理。
-    """
-    available = parse_instant(available_at, tz=tz)
-    limit = parse_instant(cutoff, tz=tz)
-    if available is None or limit is None:
-        return False
-    return available.value <= limit.value
-
-
-def infer_frequency(dates: list[date]) -> str:
-    """按相邻观测间隔推断采样频率（用于数据调查，不用于投资判断）。"""
-    ordered = sorted(set(dates))
-    if len(ordered) < 3:
-        return "insufficient_observations"
-    gaps = [(b - a).days for a, b in zip(ordered, ordered[1:]) if (b - a).days > 0]
-    if not gaps:
-        return "insufficient_observations"
-    gaps.sort()
-    median = gaps[len(gaps) // 2]
-    if median <= 3:
-        return "daily"
-    if median <= 10:
-        return "weekly"
-    if median <= 20:
-        return "biweekly"
-    if median <= 45:
-        return "monthly"
-    if median <= 120:
-        return "quarterly"
-    return f"irregular(median_gap={median}d)"
 
 
 __all__ = [
@@ -133,7 +71,6 @@ __all__ = [
     "TimeParseError",
     "end_of_day",
     "infer_frequency",
-    "is_available_by",
     "parse_instant",
 ]
 

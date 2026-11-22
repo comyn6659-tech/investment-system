@@ -58,12 +58,6 @@ class FinancialYear:
             return None
         return self.interest_debt - self.monetary_funds
 
-    @property
-    def free_cash_flow(self) -> float | None:
-        if self.operating_cashflow is None or self.capex is None:
-            return None
-        return self.operating_cashflow - self.capex
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "fiscal_year": self.fiscal_year,

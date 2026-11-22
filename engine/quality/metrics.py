@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from statistics import fmean
-from typing import Any, Iterable
+from typing import Any
 
 from engine.quality.models import Company, FinancialYear, MetricValue
 from engine.quality.policy import QualityPolicy

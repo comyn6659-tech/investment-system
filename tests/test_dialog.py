@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from engine.ask.intent import SUPPORTED_QUESTIONS
-from engine.ask.service import AskService
+from engine.ask.service import ETF_REPLY, AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"
@@ -72,6 +72,10 @@ def test_every_question_matches_expected(service, question_set):
                 problems.append(f"{item['id']} missing {needle!r}")
         if expect.get("label") and expect["label"] not in markdown:
             problems.append(f"{item['id']} missing label {expect['label']!r}")
+        if result.intent.name == "etf":
+            # ETF 支持已删除：只回一句范围说明
+            assert markdown == ETF_REPLY, item["id"]
+            continue
         assert len(markdown.splitlines()) <= 25, f"{item['id']} 超过 25 行"
         first = markdown.splitlines()[0]
         if result.intent.name in ("stock", "bank"):
@@ -103,17 +107,20 @@ def test_card_structure(service):
 def test_formal_and_research_labels(service):
     formal = service.ask("茅台怎么样").markdown
     assert FORMAL_LABEL in formal
-    for question in ("沪深300 现在什么位置", "510300 能买吗"):
+    for question in ("沪深300 现在什么位置", "恒生科技"):
         text = service.ask(question).markdown
         assert "正式结论" not in text, question
-        assert ("研究" in text) or ("未启用" in text), question
+        assert "不给买点" in text, question
+    # ETF 已不分析：固定一句范围说明
+    assert service.ask("510300 能买吗").markdown == ETF_REPLY
 
 
 def test_research_never_has_formal_conclusion(service):
-    for question in ("沪深300 现在什么位置", "恒生科技", "510300 能买吗"):
+    for question in ("沪深300 现在什么位置", "恒生科技"):
         text = service.ask(question).markdown
         assert "正式结论" not in text
         assert "**结论：无法判断**" in text
+    assert service.ask("510300 能买吗").markdown == ETF_REPLY
 
 
 def test_forbidden_words_absent(service, question_set):
@@ -138,19 +145,16 @@ def test_bank_card_has_all_required_metrics(service):
         assert label in text
 
 
-def test_index_card_has_position_and_research_signal(service):
+def test_index_card_has_position_and_three_numbers(service):
     text = service.ask("沪深300 现在什么位置").markdown
-    assert "近 5 年分位" in text
-    assert "研究信号" in text
-    assert "官方周度" in text
-    assert "未批准" in text
+    assert "当前市盈率" in text
+    assert "近 5 年百分位" in text
+    assert "位置：" in text
+    assert "不给买点" in text
 
 
-def test_etf_card_has_product_facts_and_index(service):
-    text = service.ask("510300 能买吗").markdown
-    assert "产品资料" in text
-    assert "跟踪指数位置" in text
-    assert "管理费" in text
+def test_etf_card_is_a_single_scope_sentence(service):
+    assert service.ask("510300 能买吗").markdown == ETF_REPLY
 
 
 def test_insufficient_or_unsupported_explains_in_chinese(service):

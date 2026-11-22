@@ -369,7 +369,7 @@ def test_company_endpoint_returns_card_and_scorecard(web, reference):
     ).markdown
 
 
-def test_indices_payload_has_four_indices_and_percentile_trends(web):
+def test_indices_payload_has_four_rows_and_position_columns(web):
     status, payload = get_json(_api(web["url"], "api/indices"))
     assert status == 200
     assert [item["name"] for item in payload["indices"]] == [
@@ -379,18 +379,19 @@ def test_indices_payload_has_four_indices_and_percentile_trends(web):
         "恒生科技",
     ]
     for item in payload["indices"][:3]:
-        trend = item["trend"]
-        assert trend["status"] == "ok", item["name"]
-        assert len(trend["points"]) >= 2
-        assert trend["series_id"].startswith("ser-")
-        for point in trend["points"]:
-            assert 0 <= point["percentile"] <= 100
-            assert re.fullmatch(r"\d{4}-\d{2}", point["month"])
-        assert "近 5 年" in item["markdown"]
+        assert item["status"] == "ok"
+        assert item["pe"] > 0
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["pe_date"])
+        assert 0 <= item["percentile"] <= 100
+        assert item["position"] in ("偏低", "较低", "居中", "较高", "偏高")
+        assert "中证指数有限公司" in item["source"]
+        assert "trend" not in item
     hstech = payload["indices"][3]
-    assert hstech["trend"]["status"] == "no_series"
-    assert hstech["trend"]["points"] == []
-    assert "恒生指数公司" in hstech["markdown"]
+    assert hstech["status"] == "insufficient"
+    assert hstech["percentile"] is None
+    assert hstech["position"] is None
+    assert "恒生指数有限公司" in hstech["source"]
+    assert "只做估值位置" in payload["note"]
 
 
 def test_ledger_endpoint_lists_and_filters_with_reversals(web):

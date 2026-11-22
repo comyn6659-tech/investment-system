@@ -1,5 +1,8 @@
 #!/usr/bin/env python
-"""对话入口端到端验收：67 条固定问题 + 30 只测试股 + 三只指数 + 恒生科技 + 两家银行 + 三只 ETF。
+"""对话入口端到端验收：68 条固定问题 + 30 只测试股 + 三只指数 + 恒生科技 + 两家银行 + 三只 ETF。
+
+指数按新格式（当前市盈率、近 5 年百分位、位置）检查；ETF 已删除支持，
+只检查固定的一句范围说明。
 
 输出：`data/ask/acceptance.json`
 
@@ -18,11 +21,18 @@ sys.path.insert(0, str(ROOT))
 
 from datetime import date  # noqa: E402
 
-from engine.ask.service import AskService  # noqa: E402
+from engine.ask.service import ETF_REPLY, AskService  # noqa: E402
 
 QUESTION_SET = ROOT / "data" / "ask" / "questions.json"
 QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"
 OUT_JSON = ROOT / "data" / "ask" / "acceptance.json"
+def _check_etf_reply(markdown: str) -> list[str]:
+    """ETF 支持已删除：回答必须是固定一句范围说明。"""
+    if markdown.strip() != ETF_REPLY:
+        return [f"ETF 回复不是固定一句：{markdown!r}"]
+    return []
+
+
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 DATE_RE = re.compile(r"20\d\d-\d\d-\d\d")
 
@@ -75,9 +85,12 @@ def _question_run() -> list[dict]:
     for item in questions:
         result = service.ask(item["question"])
         expect = item["expect"]
-        problems = _check_markdown(
-            result.markdown, typed=result.intent.name in ("stock", "bank")
-        )
+        if result.intent.name == "etf":
+            problems = _check_etf_reply(result.markdown)
+        else:
+            problems = _check_markdown(
+                result.markdown, typed=result.intent.name in ("stock", "bank")
+            )
         if result.intent.name != expect["intent"]:
             problems.append(f"意图 {result.intent.name} ≠ {expect['intent']}")
         code = result.target.code if result.target else None
@@ -108,11 +121,14 @@ def _question_run() -> list[dict]:
 
 def _single(service: AskService, question: str, *, research: bool = False) -> dict:
     result = service.ask(question)
-    problems = _check_markdown(
-        result.markdown,
-        research=research,
-        typed=result.intent.name in ("stock", "bank"),
-    )
+    if result.intent.name == "etf":
+        problems = _check_etf_reply(result.markdown)
+    else:
+        problems = _check_markdown(
+            result.markdown,
+            research=research,
+            typed=result.intent.name in ("stock", "bank"),
+        )
     return {
         "question": question,
         "intent": result.intent.name,

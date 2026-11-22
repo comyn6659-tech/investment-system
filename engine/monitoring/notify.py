@@ -48,22 +48,5 @@ def notify(
     return NotifyResult(status="sent", command=tuple(command))
 
 
-def notify_changes(entries: Sequence[object], *, runner: Callable[..., object] | None = None) -> list[NotifyResult]:
-    """按变动记录发送通知；只发出池与候选买点新增/消失。"""
-    results = []
-    for entry in entries:
-        if isinstance(entry, dict):
-            kind = str(entry.get("type") or "")
-            detail = str(entry.get("detail") or "")
-            code = str(entry.get("code") or "")
-            name = str(entry.get("name") or "")
-        else:  # pragma: no cover - 防御性
-            continue
-        if kind == "出池":
-            results.append(notify("池成员出池", f"{code} {name}：{detail}", runner=runner))
-        elif kind == "结论变化" and ("候选买点" in detail):
-            results.append(notify("结论变化", f"{code} {name}：{detail}", runner=runner))
-    return results
 
-
-__all__ = ["NotifyResult", "build_command", "notify", "notify_changes"]
+__all__ = ["NotifyResult", "build_command", "notify"]

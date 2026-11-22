@@ -36,7 +36,7 @@ SUPPORTED_QUESTIONS = [
     "单只个股：「茅台怎么样」「600519 贵不贵」「美的能买吗」",
     "银行：「招商银行怎么样」（银行池 11 家给候选买点/等待/回避；非银行池只给价值数字与无法判断）",
     "指数：「沪深300 现在什么位置」「恒生科技」",
-    "ETF：「510300 能买吗」（产品资料 + 所跟踪指数的研究信号）",
+    "ETF：「510300 能买吗」（系统不分析 ETF，会提示改问它跟踪的指数）",
     "池名单：「好公司池有哪些」「收息池里的国企」「银行池」",
     "是否在池：「格力在不在好公司池」「为什么比亚迪不是好公司」「比亚迪算不算好公司」",
     "排行：「好公司里谁离买点最近」「银行池里谁离买点最近」「现在有哪些候选买点」「推荐几只股票」「A股有哪些值得投资的公司」",
@@ -73,6 +73,15 @@ _HISTORY_PATTERNS = (
     r"结论.*记录",
     r"记录.*结论",
     r"账本",
+)
+# 没有标的时的「买点总览」问法：与「现在有哪些候选买点」同一张排行卡片
+_GENERAL_BUY_PATTERNS = (
+    r"到了买点",
+    r"到买点",
+    r"哪些.*(能买|可买)",
+    r"什么.*(能买|可买)",
+    r"买什么",
+    r"能买什么",
 )
 _RANKING_PATTERNS = (
     r"离买点",
@@ -196,6 +205,9 @@ def parse(question: str, target: Target | None) -> Intent:
     if target is not None and target.ambiguous:
         return Intent("ambiguous", target=target, reason="同一名称或代码对应多个标的")
     if target is not None:
+        # ETF 支持已删除：任何 ETF 都只回一句范围说明，先于范围判断
+        if target.kind == "etf":
+            return Intent("etf", target=target)
         scope = target.scope or {}
         if scope.get("status") == "out_of_scope":
             return Intent(
@@ -215,14 +227,16 @@ def parse(question: str, target: Target | None) -> Intent:
             return Intent("membership", target=target, pool=_pool(text) or "quality")
         if target.kind == "index":
             return Intent("index", target=target)
-        if target.kind == "etf":
-            return Intent("etf", target=target)
         return Intent("stock", target=target)
 
     # 无标的：检查状态/排行/池名单/范围外/歧义
     if _has(_STATUS_PATTERNS, text):
         return Intent("status")
-    if _has(_RANKING_PATTERNS, text) or _has(_RECOMMEND_PATTERNS, text):
+    if (
+        _has(_RANKING_PATTERNS, text)
+        or _has(_RECOMMEND_PATTERNS, text)
+        or _has(_GENERAL_BUY_PATTERNS, text)
+    ):
         return Intent("ranking", pool=_pool(text) or "all")
     if _pool(text) is not None and _has(_PRICE_PATTERNS, text):
         return Intent("ranking", pool=_pool(text))

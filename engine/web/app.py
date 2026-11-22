@@ -15,6 +15,7 @@ from typing import Any
 from engine import ledger_paths
 from engine.ask.company_type import classify as classify_company_type
 from engine.ask.company_type import ordered_types
+from engine.ask import index_line
 from engine.ask.intent import Intent
 from engine.ask.plain import cycle_text
 from engine.ask.service import (
@@ -33,29 +34,19 @@ from engine.policy.conclusion_ledger import (
 )
 from engine.pool_valuation.adapter import POOL_DIR as POOL_VALUATION_DIR
 from engine.repro.recompute import recompute
-from engine.web.index_trend import pe_trend
 
 POOL_TITLES = {"quality": "好公司池", "income": "稳定收息池", "bank": "银行池"}
 POOL_ORDER = ("quality", "income", "bank")
 REPORT_PATHS = {"quality": QUALITY_REPORT, "income": INCOME_REPORT, "bank": BANK_REPORT}
 
-INDICES = (
+# 指数页只有这 4 行；口径与 `./ask` 的指数卡片同一份 index_line 取数
+INDICES = tuple(
     {
-        "instrument_id": "INDEX:000300.SH",
-        "name": "沪深300",
-        "question": "沪深300 现在什么位置",
-    },
-    {
-        "instrument_id": "INDEX:000905.SH",
-        "name": "中证500",
-        "question": "中证500 现在什么位置",
-    },
-    {
-        "instrument_id": "INDEX:000852.SH",
-        "name": "中证1000",
-        "question": "中证1000 现在什么位置",
-    },
-    {"instrument_id": "INDEX:HSTECH.HKEX", "name": "恒生科技", "question": "恒生科技"},
+        "instrument_id": item["instrument_id"],
+        "name": item["name"],
+        "question": f"{item['name']} 现在什么位置",
+    }
+    for item in index_line.INDEXES
 )
 
 
@@ -380,28 +371,36 @@ class WebApp:
 
     # --- 指数 -----------------------------------------------------------
     def indices(self) -> dict[str, Any]:
+        """指数页：4 行，只有当前市盈率、近 5 年百分位、位置；不画走势、不给买卖判断。"""
         with self._lock:
             self._refresh_if_stale()
             if self._indices_cache is not None:
                 return self._indices_cache
-            items: list[dict[str, Any]] = []
+            rows: list[dict[str, Any]] = []
             for meta in INDICES:
-                card = self.service.ask(meta["question"], detail=False)
-                items.append(
+                line = index_line.position(
+                    meta["instrument_id"], as_of=self.service.analysis_date
+                )
+                band = line.get("band") or {}
+                rows.append(
                     {
                         "name": meta["name"],
                         "instrument_id": meta["instrument_id"],
-                        "question": meta["question"],
-                        "markdown": card.markdown,
-                        "data": _jsonable(card.data),
-                        "trend": pe_trend(meta["instrument_id"]),
+                        "pe_label": line.get("pe_label"),
+                        "pe": line.get("pe"),
+                        "pe_date": line.get("pe_date"),
+                        "percentile": line.get("percentile"),
+                        "position": band.get("label"),
+                        "position_summary": band.get("summary"),
+                        "status": line.get("status"),
+                        "source": line.get("source"),
                     }
                 )
             self._indices_cache = {
-                "indices": items,
+                "indices": rows,
                 "note": (
-                    "指数只做位置说明：结论固定「无法判断」，不给买点或目标点位；"
-                    "分位走势只描述历史位置。"
+                    "指数只做估值位置：当前市盈率、近 5 年百分位、位置（分档沿用 "
+                    "index-position-bands-v1）；不给买点或仓位建议，也不画走势。"
                 ),
             }
             return self._indices_cache

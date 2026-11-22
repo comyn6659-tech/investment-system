@@ -589,62 +589,25 @@ async function loadIndices() {
 
 function renderIndices() {
   const payload = state.indices;
-  $('indices-body').innerHTML =
-    payload.indices
-      .map(
-        (item) =>
-          '<article class="index-card">' +
-          '<h3>' + esc(item.name) + ' <span class="meta">' + esc(item.instrument_id) + '</span></h3>' +
-          '<div class="index-grid">' +
-          '<div><div class="card compact">' + renderCard(item.markdown) + '</div></div>' +
-          '<figure class="chart">' + percentileChart(item.trend) + '</figure>' +
-          '</div></article>'
-      )
-      .join('') +
-    '<p class="hint">' + esc(payload.note) + '</p>';
-}
-
-function percentileChart(trend) {
-  if (!trend || !trend.points || trend.points.length < 2) {
-    const note = (trend && trend.note) || '没有足够的同源历史序列，未绘制分位走势。';
-    return '<div class="chart-empty">' + esc(note) + '</div>';
-  }
-  const points = trend.points;
-  const width = 640;
-  const height = 240;
-  const pad = { l: 42, r: 16, t: 18, b: 30 };
-  const plotWidth = width - pad.l - pad.r;
-  const plotHeight = height - pad.t - pad.b;
-  const xAt = (index) => pad.l + (index * plotWidth) / (points.length - 1);
-  const yAt = (value) => pad.t + ((100 - value) / 100) * plotHeight;
-  const line = points
-    .map((point, index) => (index ? 'L' : 'M') + xAt(index).toFixed(1) + ',' + yAt(point.percentile).toFixed(1))
-    .join(' ');
-  const grid = [0, 25, 50, 75, 100]
-    .map(
-      (value) =>
-        '<line x1="' + pad.l + '" y1="' + yAt(value).toFixed(1) + '" x2="' + (width - pad.r) +
-        '" y2="' + yAt(value).toFixed(1) + '" class="grid"/>' +
-        '<text x="' + (pad.l - 8) + '" y="' + (yAt(value) + 4).toFixed(1) +
-        '" class="axis" text-anchor="end">' + value + '</text>'
-    )
+  const rows = payload.indices
+    .map((item) => {
+      const pe = item.pe == null ? '—' : Number(item.pe).toFixed(2);
+      const pct = item.percentile == null ? '—' : Math.round(item.percentile) + '%';
+      const position = item.position || (item.status === 'insufficient' ? '历史不足，暂不给位置' : '—');
+      return (
+        '<tr><td>' + esc(item.name) + '</td>' +
+        '<td>' + esc(pe) + '</td>' +
+        '<td>' + esc(item.pe_date || '—') + '</td>' +
+        '<td>' + esc(pct) + '</td>' +
+        '<td>' + esc(position) + '</td></tr>'
+      );
+    })
     .join('');
-  const last = points[points.length - 1];
-  const first = points[0];
-  return (
-    '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="PE 近 5 年估值分位走势">' +
-    grid +
-    '<line x1="' + pad.l + '" y1="' + pad.t + '" x2="' + pad.l + '" y2="' + (height - pad.b) + '" class="axis-line"/>' +
-    '<line x1="' + pad.l + '" y1="' + (height - pad.b) + '" x2="' + (width - pad.r) + '" y2="' + (height - pad.b) + '" class="axis-line"/>' +
-    '<path d="' + line + '" class="trend"/>' +
-    '<circle cx="' + xAt(points.length - 1).toFixed(1) + '" cy="' + yAt(last.percentile).toFixed(1) + '" r="4" class="dot"/>' +
-    '<text x="' + pad.l + '" y="' + (height - 8) + '" class="axis">' + esc(first.month) + '</text>' +
-    '<text x="' + (width - pad.r) + '" y="' + (height - 8) + '" class="axis" text-anchor="end">' + esc(last.month) + '</text>' +
-    '<text x="' + (pad.l + 8) + '" y="' + (pad.t + 14) + '" class="chart-title">PE 近 5 年分位（当前 ' +
-    Number(last.percentile).toFixed(1) + '%，' + esc(last.date) + '）</text>' +
-    '</svg>' +
-    '<figcaption>' + esc(trend.note) + '</figcaption>'
-  );
+  $('indices-body').innerHTML =
+    '<table class="grid"><thead><tr>' +
+    '<th>指数</th><th>当前市盈率</th><th>市盈率日期</th><th>近 5 年百分位</th><th>位置</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<p class="hint">' + esc(payload.note) + '</p>';
 }
 
 /* ---------- 账本 ---------- */
@@ -807,8 +770,7 @@ function renderStatus(payload) {
   rows.push(
     ['行情快照行数', String(status.quote_rows)],
     ['财务数据', status.financial],
-    ['指数官方序列（沪深300）', status.index_official_series_date || '—'],
-    ['官方当日估值账本', status.official_valuation_latest || '—'],
+    ['指数官方估值序列（沪深300）', status.index_pe_series_date || '—'],
     [
       '恒生科技官方月度估值',
       hstech.date ? hstech.date + '（PE ' + hstech.pe + '，股息率 ' + hstech.dividend_yield_pct + '%）' : '—',

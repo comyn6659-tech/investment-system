@@ -1,4 +1,4 @@
-"""前向记录更新命令：行情快照、候选 A 周度信号、官方当日估值、恒生科技月度估值。
+"""前向记录更新命令：官方市盈率序列、行情快照、恒生科技月度估值与监测。
 
 设计约束：
 - 每一步都只追加、重复跳过；同一日期/周/月份内容不同时报冲突，不覆盖；
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from engine.forward import hstech, official, quotes, series
+from engine.forward import hstech, quotes, series
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -24,9 +24,7 @@ SCHEMA_VERSION = "forward-update/1"
 
 GAP_KIND_BY_STEP = {
     "official_series": "official_series",
-    "signal_ledger": "signal_weekly",
     "quotes": "quotes",
-    "official_valuations": "official_valuation",
     "hstech_monthly": "hstech_monthly",
 }
 
@@ -78,9 +76,7 @@ def scan_gaps(now: datetime | None = None) -> list[dict[str, Any]]:
     output: list[dict[str, Any]] = []
     scanners = (
         ("official_series", series.gaps),
-        ("signal_weekly", series.signal_gaps),
         ("quotes", quotes.gaps),
-        ("official_valuation", official.gaps),
         ("hstech_monthly", hstech.gaps),
     )
     for _kind, func in scanners:
@@ -174,8 +170,8 @@ def run(
 ) -> dict[str, Any]:
     """执行一次前向更新。
 
-    light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做本地周度信号
-    追加、行情、官方当日估值与恒生科技月度估值；完整刷新由每日定时任务执行。
+    light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
+    恒生科技月度估值；完整刷新由每日定时任务执行。
     """
     clock = _now(now)
     before_gaps = scan_gaps(clock)
@@ -189,15 +185,7 @@ def run(
         )
     steps.extend(
         [
-            _step(
-                "signal_ledger",
-                lambda: series.refresh_signal_ledger(now=clock, skip_network=skip_network),
-            ),
             _step("quotes", lambda: quotes.refresh(now=clock, skip_network=skip_network)),
-            _step(
-                "official_valuations",
-                lambda: official.run(now=clock, skip_network=skip_network, dry_run=dry_run),
-            ),
             _step(
                 "hstech_monthly",
                 lambda: hstech.run(now=clock, skip_network=skip_network, dry_run=dry_run),
@@ -264,10 +252,8 @@ def run(
 
 def summary_text(payload: dict[str, Any]) -> str:
     labels = {
-        "official_series": "官方日频序列",
-        "signal_ledger": "候选 A 周度信号",
+        "official_series": "官方市盈率序列",
         "quotes": "全市场行情",
-        "official_valuations": "官方当日估值",
         "hstech_monthly": "恒生科技月度估值",
         "earnings_update": "财报季批量快照",
         "monitoring_scan": "红线周度扫描",
@@ -279,12 +265,8 @@ def summary_text(payload: dict[str, Any]) -> str:
         detail = item.get("reason") or item.get("error") or ""
         if item["step"] == "quotes" and item.get("price_date"):
             detail = f"价格日期 {item['price_date']}，{item.get('rows')} 行"
-        if item["step"] == "official_valuations":
-            detail = f"新写 {len(item.get('added') or [])} 条，跳过 {len(item.get('skipped') or [])} 条"
         if item["step"] == "hstech_monthly":
             detail = f"{item.get('status')} {item.get('date') or ''}".strip()
-        if item["step"] == "signal_ledger":
-            detail = f"新写 {item.get('added')} 条，跳过 {item.get('skipped')} 条"
         if item.get("gap_summary"):
             detail = item["gap_summary"] + (f"；{detail}" if detail else "")
         if item["step"] == "earnings_update":

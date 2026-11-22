@@ -5,20 +5,12 @@
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
-from engine.quality.metrics import (
-    FAIL_REASONS,
-    MISSING_ANNUAL_REPORT,
-    MISSING_FIELD,
-    compute_metrics,
-    has_fail_reason,
-    metric_value,
-)
+from engine.quality.metrics import MISSING_ANNUAL_REPORT, MISSING_FIELD, compute_metrics, has_fail_reason, metric_value
 from engine.quality.cycle import classify_cycle
 from engine.quality.models import (
     CONDITION_FAIL,

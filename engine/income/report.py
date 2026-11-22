@@ -35,21 +35,6 @@ CONDITION_LABELS = {
 }
 
 
-def _fmt(value: Any, unit: str | None = None) -> str:
-    if value is None:
-        return "—"
-    if unit == "ratio":
-        return f"{float(value):.3%}"
-    if unit == "currency":
-        return f"{float(value):,.0f}"
-    if unit == "multiple":
-        return f"{float(value):.2f}"
-    if unit == "years":
-        return f"{float(value):.0f}"
-    if unit == "count":
-        return f"{int(value)}"
-    return f"{float(value):.4f}"
-
 
 def _metric(metrics: Mapping[str, Any], key: str) -> Any:
     node = metrics.get(key)

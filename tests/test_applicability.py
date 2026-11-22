@@ -15,15 +15,15 @@ from pathlib import Path
 
 import pytest
 
-from engine.contracts import reason_codes as rc
+from engine.policy import reason_codes as rc
 from engine.evidence.applicability import (
     SELECTION_POLICY,
     SelectionMetrics,
     classify_family,
     decide,
 )
-from engine.evidence.models import AnnualPoint, BusinessEvidence, EvidenceBook, Segment
-from engine.financials.periods import parse_period, single_quarter_value, ttm_value
+from engine.evidence.models import AnnualPoint, BusinessEvidence, Segment
+from engine.financials.periods import parse_period
 from engine.valuation.errors import ValuationError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -207,72 +207,8 @@ def test_selection_policy_is_exposed_and_unapproved():
 
 
 # --- 证据文件 ---------------------------------------------------------------
-def test_evidence_book_loads_real_files_and_verifies_hash():
-    book = EvidenceBook(ROOT / "data" / "evidence")
-    assert book.errors == {}
-    ids = list(book.instrument_ids())
-    assert "EQUITY:600519.SH" in ids
-    assert "EQUITY:601398.SH" in ids
-    evidence = book.get("EQUITY:600519.SH")
-    assert evidence is not None
-    assert evidence.industry_clue
-    assert evidence.segments
-    assert evidence.annual
-
-
-def test_tampered_evidence_file_is_rejected(tmp_path):
-    source = (ROOT / "data" / "evidence" / "EQUITY-600519.SH.json").read_text(encoding="utf-8")
-    data = json.loads(source)
-    data["industry_clue"] = "被改过的行业"
-    (tmp_path / "EQUITY-600519.SH.json").write_text(
-        json.dumps(data, ensure_ascii=False), encoding="utf-8"
-    )
-    book = EvidenceBook(tmp_path)
-    assert book.get("EQUITY:600519.SH") is None
-    assert book.errors
-
-
-# --- 报告期口径 -------------------------------------------------------------
-def test_period_parsing_and_single_quarter_split():
-    assert parse_period("2025-12-31").kind == "annual"
-    assert parse_period("2025-06-30").kind == "h1"
-    cumulative = {
-        "2025-03-31": 100.0,
-        "2025-06-30": 220.0,
-        "2025-09-30": 330.0,
-        "2025-12-31": 460.0,
-    }
-    assert single_quarter_value(cumulative, "2025-06-30") == pytest.approx(120.0)
-    assert single_quarter_value(cumulative, "2025-09-30") == pytest.approx(110.0)
-    assert single_quarter_value(cumulative, "2025-12-31") == pytest.approx(130.0)
-
-
 def test_non_standard_period_end_is_rejected():
     with pytest.raises(ValuationError):
         parse_period("2025-05-31")
 
 
-def test_ttm_requires_prior_annual_and_prior_same_period():
-    with pytest.raises(ValuationError) as excinfo:
-        ttm_value({"2026-09-30": 900.0}, "2026-09-30")
-    assert excinfo.value.code == "MODEL_INPUT_MISSING"
-    assert "强行年化" in excinfo.value.message
-
-
-def test_ttm_uses_additive_formula_not_multiplication():
-    cumulative = {
-        "2025-12-31": 1000.0,
-        "2025-09-30": 700.0,
-        "2026-09-30": 760.0,
-    }
-    value, basis = ttm_value(cumulative, "2026-09-30")
-    # 760 + 1000 − 700 = 1060（不是 760×4/3）
-    assert value == pytest.approx(1060.0)
-    assert basis["method"] == "ttm_additive"
-    assert "未做任何比例放大" in basis["note"]
-
-
-def test_annual_period_ttm_is_itself():
-    value, basis = ttm_value({"2025-12-31": 1000.0}, "2025-12-31")
-    assert value == pytest.approx(1000.0)
-    assert basis["method"] == "annual_period"

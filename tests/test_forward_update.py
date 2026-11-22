@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.forward import hstech, official, quotes, update
+from engine.forward import hstech, quotes, series, update
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Singapore")
@@ -70,55 +70,6 @@ def test_latest_quotes_reads_hash_checked_snapshot(tmp_path, monkeypatch):
     assert quotes.is_fresh(now=datetime(2026, 11, 13, 17, 0, tzinfo=TZ))
 
 
-# --- 官方估值 ---------------------------------------------------------------
-def _official_record(date: str = "2026-11-13", pe: float = 13.0) -> dict:
-    record = {
-        "date": date,
-        "pe": pe,
-        "pe_field": "peg",
-        "pe_definition": "test",
-        "pb": None,
-        "pb_note": "test",
-        "source_id": "csindex.indexCsiDsPe",
-        "source_url": "https://www.csindex.com.cn/",
-        "index_code": "000300",
-        "index_name": "沪深300",
-        "recorded_at": "2026-11-13T18:00:00+08:00",
-    }
-    record["record_id"] = official.record_id(record)
-    return record
-
-
-def test_official_append_skips_duplicates_and_conflicts(tmp_path):
-    path = tmp_path / "official.jsonl"
-    first = official.append_records([_official_record()], path=path)
-    assert len(first["added"]) == 1
-    assert first["records_after"] == 1
-
-    second = official.append_records([_official_record()], path=path)
-    assert second["added"] == []
-    assert second["skipped"] == ["2026-11-13/000300"]
-
-    changed = _official_record(pe=99.0)
-    third = official.append_records([changed], path=path)
-    assert third["conflicts"]
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    assert rows[0]["pe"] == 13.0
-
-
-def test_official_ledger_has_three_indices_and_no_new_chinext():
-    count, problems = official.check()
-    assert count >= 3
-    assert problems == []
-    rows = official.read_ledger()
-    assert {row["index_code"] for row in rows if row["date"] >= "2026-11-12"} <= {
-        "000300",
-        "000905",
-        "000852",
-    }
-    assert all(row["index_code"] != "399006" for row in rows if row["date"] >= "2026-11-13")
-
-
 # --- 恒生科技月度估值 -------------------------------------------------------
 def test_hstech_parse_and_append(tmp_path):
     text = "恒生科技指数 1.23 25.43\nAll data as at 30 Oct 2026\n"
@@ -165,15 +116,9 @@ def test_update_light_skips_heavy_series_and_logs(tmp_path, monkeypatch):
         update.series, "refresh_official_series", lambda **kwargs: {"status": "ok", "indices": []}
     )
     monkeypatch.setattr(
-        update.series, "refresh_signal_ledger", lambda **kwargs: {"status": "ok", "added": 0}
-    )
-    monkeypatch.setattr(
         update.quotes,
         "refresh",
         lambda **kwargs: {"status": "appended", "price_date": "2026-11-13", "rows": 10},
-    )
-    monkeypatch.setattr(
-        update.official, "run", lambda **kwargs: {"status": "ok", "added": [], "skipped": []}
     )
     monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
 
@@ -196,15 +141,9 @@ def test_update_failure_does_not_block_other_steps(tmp_path, monkeypatch):
         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("network down")),
     )
     monkeypatch.setattr(
-        update.series, "refresh_signal_ledger", lambda **kwargs: {"status": "ok", "added": 0}
-    )
-    monkeypatch.setattr(
         update.quotes,
         "refresh",
         lambda **kwargs: {"status": "skipped", "reason": "today"},
-    )
-    monkeypatch.setattr(
-        update.official, "run", lambda **kwargs: {"status": "ok", "added": [], "skipped": []}
     )
     monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
     payload = update.run(now=datetime(2026, 11, 13, 18, 30, tzinfo=TZ))

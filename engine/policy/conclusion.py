@@ -8,12 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from engine import clock
-from engine.contracts import reason_codes as rc
-from engine.contracts.enums import Decision, ValuationState
+from engine.policy import reason_codes as rc
 from engine.evidence.applicability import FAMILY_LABELS
 from engine.policy.conclusion_ledger import (
     FORMAL_CONCLUSIONS,
@@ -42,21 +40,23 @@ def _amount(value: float | None, unit: str = "CNY_per_share") -> dict[str, Any] 
     return {"value": float(value), "unit": unit, "currency": "CNY"}
 
 
+# 结论只映射成这四个受限字符串（原 contracts/enums.py 的 Decision；值不变）
+DECISION_UNDETERMINED = "undetermined"
+_VALUATION_STATE = {
+    "candidate": "attractive",
+    "wait": "neutral",
+    "avoid": "expensive",
+}
+
+
 def decision_for(record: dict[str, Any]) -> str:
     conclusion = (record.get("trial_conclusion") or {}).get("conclusion")
     return {
-        "candidate_buy_point": Decision.CANDIDATE.value,
-        "wait": Decision.WAIT.value,
-        "avoid": Decision.AVOID.value,
-    }.get(conclusion, Decision.UNDETERMINED.value)
+        "candidate_buy_point": "candidate",
+        "wait": "wait",
+        "avoid": "avoid",
+    }.get(conclusion, DECISION_UNDETERMINED)
 
-
-def valuation_state_for(decision: str) -> str:
-    return {
-        Decision.CANDIDATE.value: ValuationState.ATTRACTIVE.value,
-        Decision.WAIT.value: ValuationState.NEUTRAL.value,
-        Decision.AVOID.value: ValuationState.EXPENSIVE.value,
-    }.get(decision, ValuationState.UNKNOWN.value)
 
 
 def _binding(record: dict[str, Any]) -> dict[str, Any] | None:
@@ -123,7 +123,7 @@ def build_policy_conclusion(
         "price_date": record.get("price_as_of"),
         "candidate_entry_price": _amount(entry),
         "distance_to_candidate_pct": distance,
-        "binding_condition": _binding(record) if decision != Decision.UNDETERMINED.value else None,
+        "binding_condition": _binding(record) if decision != DECISION_UNDETERMINED else None,
         "conclusion": conclusion_name,
         "status": record.get("status"),
         "status_reason": record.get("status_reason"),
@@ -134,39 +134,6 @@ def build_policy_conclusion(
 
 
 
-
-def record_from_result(result: Any, *, recorded_at: str, trace: dict[str, Any] | None = None):
-    """从 AnalysisResult 构造账本记录；只用于 candidate/wait/avoid。"""
-    from engine.policy.conclusion_ledger import ConclusionRecord
-
-    block = (result.payload or {}).get("policy_conclusion") or {}
-    if not block or block.get("conclusion") == "undetermined":
-        raise ValueError("undetermined 不得写入结论账本")
-    values = block.get("values") or {}
-    return ConclusionRecord(
-        instrument_id=str(result.instrument_id),
-        code=str(((result.instrument or {}).get("code")) or ""),
-        analysis_date=str(block.get("analysis_date")),
-        policy_version=str((block.get("policy") or {}).get("policy_id")),
-        policy_digest=str((block.get("policy") or {}).get("policy_digest")),
-        snapshot_id=str(block.get("snapshot_id")),
-        price=float((block.get("price") or {}).get("value")),
-        price_date=str(block.get("price_date")),
-        values={
-            key: float((values.get(key) or {}).get("value"))
-            for key in ("pessimistic", "base", "optimistic")
-        },
-        grade=str((block.get("grade") or {}).get("grade")),
-        margin_of_safety=(block.get("grade") or {}).get("margin_of_safety"),
-        conclusion=str(block.get("conclusion")),
-        binding_condition=str(
-            ((block.get("binding_condition") or {}).get("label"))
-            or ((block.get("binding_condition") or {}).get("name"))
-            or ""
-        ),
-        recorded_at=recorded_at,
-        trace=trace,
-    )
 
 __all__ = [
     "POLICY_CONCLUSION_VERSION",

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from engine.forward.calendar import is_trading_day, previous_trading_day
@@ -71,25 +70,6 @@ def trading_day_window(
     return trading_days(max(start, first_day), end)
 
 
-def completed_weeks(end: date, *, first: str | date | None = None) -> list[dict[str, str]]:
-    """窗口内已结束的自然周（以该周最后一个交易日收盘为准）。"""
-    days = trading_day_window(end, first=first)
-    grouped: dict[str, date] = {}
-    for day in days:
-        iso = day.isocalendar()
-        key = f"{iso.year}-W{iso.week:02d}"
-        grouped[key] = day
-    output = []
-    for key in sorted(grouped):
-        last = grouped[key]
-        # 自然周以周五结束（周五逢节假日则用该周最后一个交易日）。
-        # 周三、周四运行时不能把当周当成“已结束”。
-        friday = last + timedelta(days=4 - last.weekday())
-        if friday <= end:
-            output.append({"week": key, "date": last.isoformat()})
-    return output
-
-
 def completed_months(end: date, *, first: str | date | None = None) -> list[dict[str, str]]:
     """窗口内已经结束的自然月（当月不算）。"""
     days = trading_day_window(end, first=first)
@@ -108,33 +88,3 @@ def completed_months(end: date, *, first: str | date | None = None) -> list[dict
             output.append({"month": f"{cursor.year:04d}-{cursor.month:02d}", "end": month_end.isoformat()})
         cursor = next_month
     return output
-
-
-def gap(
-    kind: str,
-    key: str,
-    *,
-    label: str,
-    detail: str,
-    reason: str | None = None,
-) -> dict[str, Any]:
-    item: dict[str, Any] = {"kind": kind, "key": key, "label": label, "detail": detail}
-    if reason:
-        item["reason"] = reason
-    return item
-
-
-def key_set(items: Iterable[dict[str, Any]]) -> set[str]:
-    return {str(item.get("key")) for item in items}
-
-
-__all__ = [
-    "LOOKBACK_TRADING_DAYS",
-    "completed_months",
-    "completed_weeks",
-    "gap",
-    "last_n_trading_days",
-    "latest_completed_trading_day",
-    "trading_day_window",
-    "trading_days",
-]

@@ -8,20 +8,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import statistics
 from typing import Any
 
-from engine.data.snapshot import Snapshot, SnapshotStore
-from engine.evidence.applicability import decide
-from engine.evidence.models import BusinessEvidence, EvidenceBook
-from engine.financials.annual import load_annual_history, load_dividend_records
+from engine.data.snapshot import Snapshot
+from engine.evidence.applicability import SelectionMetrics, decide
+from engine.evidence.models import BusinessEvidence
+from engine.financials.annual import FinancialHistory, load_annual_history, load_dividend_records
 from engine.financials.bridge import build_fcff_bridge
-from engine.financials.dividends import build_dividend_book
-from engine.contracts import reason_codes as rc
+from engine.financials.dividends import DividendBook, build_dividend_book
+from engine.policy import reason_codes as rc
 from engine.policy import grading, valuation
 from engine.policy.equity import EquityPolicy
 from engine.policy.valuation import CompanyInputs, PolicyModelError
-from engine.valuation.runner import compute_selection_metrics, price_fact
+from engine.valuation.errors import ValuationError
 
 # 政策试运行的主模型 → 交叉检查模型
 _ALT_MODEL = {
@@ -901,197 +901,97 @@ def evaluate_company(
     return record
 
 
-def _conclusion_counts(records: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {
-        "candidate_buy_point": 0,
-        "wait": 0,
-        "avoid": 0,
-        "undetermined": 0,
-    }
-    for record in records:
-        conclusion = (record.get("trial_conclusion") or {}).get("conclusion")
-        if conclusion in counts:
-            counts[conclusion] += 1
-    return counts
+# --- 筛选指标与价格（原 valuation/runner.py 中个股政策实际用到的两项）----------
+def _payout_stats(
+    book: DividendBook, history: FinancialHistory, shares: float | None
+) -> tuple[float | None, float | None, int, float | None]:
+    """最近若干财年的派息率、稳定性与样本年数（R10 总额口径）。"""
+    from engine.financials.dividends import par_value, year_shares
+
+    base_year = history.latest.fiscal_year if history.latest is not None else None
+    par = par_value(history, base_year) if base_year is not None else None
+    pays: list[float] = []
+    for entry in book.years:
+        if not entry.has_annual_final or entry.ordinary_per_share <= 0:
+            continue
+        annual = history.year(entry.fiscal_year)
+        if annual is None:
+            continue
+        profit = annual.number("net_profit_parent")
+        if profit is None or profit <= 0:
+            continue
+        count = year_shares(annual, par)
+        if count is None or count <= 0:
+            continue
+        pays.append(entry.ordinary_per_share * count / profit)
+    if not pays:
+        return None, None, 0, None
+    latest = pays[0]
+    mean3 = statistics.fmean(pays[:3]) if len(pays) >= 3 else statistics.fmean(pays)
+    cv = None
+    if len(pays) >= 2 and statistics.fmean(pays) > 0:
+        cv = statistics.pstdev(pays[:3]) / statistics.fmean(pays[:3])
+    return latest, mean3, len(pays), cv
 
 
-def _grade_counts(records: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {"A": 0, "B": 0, "C": 0}
-    for record in records:
-        grade = (record.get("grade") or {}).get("grade")
-        if grade in counts:
-            counts[grade] += 1
-    return counts
+def compute_selection_metrics(
+    snapshot: Snapshot | None,
+    history: FinancialHistory | None,
+    book: DividendBook | None,
+) -> SelectionMetrics | None:
+    if snapshot is None or history is None:
+        return None
+    shares_fact = snapshot.fact("profile.total_shares")
+    shares = float(shares_fact.value) if shares_fact and shares_fact.is_usable_number else None
+    latest = history.latest
+    if latest is None:
+        return None
+    capex = latest.number("capex")
+    revenue = latest.number("revenue")
+    profit = latest.number("net_profit_parent")
+    capex_intensity = capex / revenue if capex is not None and revenue else None
+    conversion = None
+    try:
+        bridge = build_fcff_bridge(history, latest.fiscal_year)
+        if profit and profit > 0:
+            conversion = bridge.fcff / profit
+    except ValuationError:
+        conversion = None
 
-
-def _status_counts(records: list[dict[str, Any]]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for record in records:
-        status = record.get("status") or "unknown"
-        counts[status] = counts.get(status, 0) + 1
-    return dict(sorted(counts.items()))
-
-
-def _family_counts(records: list[dict[str, Any]]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for record in records:
-        family = (record.get("route") or {}).get("family") or "unknown"
-        counts[family] = counts.get(family, 0) + 1
-    return dict(sorted(counts.items()))
-
-
-def _margin_grid_counts(
-    policy: EquityPolicy, records: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    grid = policy.node("grade.margin_sensitivity")
-    margins: list[float] = []
-    for key in ("A", "B"):
-        for item in grid[key]:
-            value = float(item)
-            if value not in margins:
-                margins.append(value)
-    rows: list[dict[str, Any]] = []
-    for margin in sorted(margins):
-        counts = {
-            "candidate_buy_point": 0,
-            "wait": 0,
-            "avoid": 0,
-            "undetermined": 0,
-        }
-        candidate_codes: list[str] = []
-        for record in records:
-            grade = (record.get("grade") or {}).get("grade")
-            status = record.get("status")
-            values = record.get("values")
-            price = record.get("price")
-            if grade not in ("A", "B") or status != "complete" or not values or price is None:
-                counts["undetermined"] += 1
-                continue
-            result = grading.conclude(
-                policy,
-                grade=grade,
-                status=status,
-                price=price,
-                values=values,
-                margin=margin,
-            )
-            counts[result["conclusion"]] += 1
-            if result["conclusion"] == "candidate_buy_point":
-                candidate_codes.append(record["code"])
-        rows.append(
-            {
-                "margin_of_safety": margin,
-                **counts,
-                "candidate_codes": candidate_codes,
-            }
-        )
-    return rows
-
-
-def run_trial(
-    policy: EquityPolicy,
-    *,
-    snapshot_dir: str | Path,
-    evidence_dir: str | Path,
-    macro_path: str | Path,
-    codes: tuple[str, ...],
-    generated_at: str,
-) -> dict[str, Any]:
-    store = SnapshotStore(Path(snapshot_dir))
-    evidence_book = EvidenceBook(Path(evidence_dir))
-    macro = valuation.load_macro_series(macro_path)
-
-    records: list[dict[str, Any]] = []
-    for code in codes:
-        venue = "SH" if code.startswith(("6", "9")) else "SZ"
-        instrument_id = f"EQUITY:{code}.{venue}"
-        latest = store.latest_for(instrument_id)
-        snapshot = store.load(latest) if latest else None
-        evidence = evidence_book.get(instrument_id)
-        record = evaluate_company(
-            policy,
-            snapshot=snapshot,
-            evidence=evidence,
-            macro=macro,
-            code=code,
-        )
-        records.append(record)
-
-    rf = valuation.normalized_risk_free(policy, macro)
-    cost_of_equity = (
-        rf["normalized"]
-        + policy.value("discount_rate.equity_risk_premium")
-        + policy.value("discount_rate.company_specific_premium")
+    payout_latest = payout_mean = cv = None
+    years_observed = 0
+    if book is not None:
+        payout_latest, payout_mean, years_observed, cv = _payout_stats(book, history, shares)
+    return SelectionMetrics(
+        capex_intensity=capex_intensity,
+        cash_conversion=conversion,
+        payout_latest=payout_latest,
+        payout_mean_3y=payout_mean,
+        dividend_years_observed=years_observed,
+        dividend_stability_cv=cv,
     )
-    summary = {
-        "generated_at": generated_at,
-        "policy": {
-            "policy_id": policy.policy_id,
-            "policy_digest": policy.policy_digest,
-            "status": policy.status,
-            "approved": policy.approved,
-            "version_date": policy.version_date,
-            "path": policy.path,
-            "supersedes": policy.data.get("supersedes"),
-            "revision_note": policy.data.get("revision_note"),
-        },
-        "risk_free": rf,
-        "cost_of_equity": cost_of_equity,
-        "risk_free_drift": valuation.risk_free_drift(policy, macro),
-        "candidate_multiple_table": valuation.candidate_multiple_table(
-            policy, cost_of_equity=cost_of_equity
-        ),
-        "candidate_multiple_ranges": valuation.candidate_multiple_ranges(
-            policy, cost_of_equity=cost_of_equity
-        ),
-        "risk_free_series": {
-            "series_id": macro.get("series_id"),
-            "source": macro.get("source"),
-            "month_end_start": macro.get("month_end_start"),
-            "month_end_end": macro.get("month_end_end"),
-            "latest": macro.get("latest"),
-            "months": len(macro.get("month_end_observations") or []),
-        },
-        "test_set_size": len(codes),
-        "reporting": {
-            "terminal_share_max": float(
-                policy.node("terminal.continuity_guardrail")["terminal_share_max"]
-            ),
-            "grade_distance_alert": float(
-                policy.node("grade.threshold_distance")["alert_below"]
-            ),
-            "candidate_payout_grid": list(
-                policy.node("reporting.candidate_buy_point_conditions")["payout_grid"]
-            ),
-            "candidate_growth_grid": list(
-                policy.node("reporting.candidate_buy_point_conditions")["growth_grid"]
-            ),
-        },
-        "reporting_thresholds": {
-            "base_year_revenue_yoy_abs": policy.value(
-                "reporting.base_year_anomaly.revenue_yoy_abs"
-            ),
-            "base_year_profit_yoy_abs": policy.value(
-                "reporting.base_year_anomaly.profit_yoy_abs"
-            ),
-        },
-        "designer_decisions": list(policy.data.get("designer_decisions_2026_11_12") or []),
-        "distribution": {
-            "conclusions": _conclusion_counts(records),
-            "grades": _grade_counts(records),
-            "status": _status_counts(records),
-            "families": _family_counts(records),
-        },
-        "margin_sensitivity": _margin_grid_counts(policy, records),
-        "records": records,
-        "guardrails": [
-            "本报告是个股政策 v1 草案的试运行结果，不是投资建议，也不构成正式结论。",
-            "所有结论只写在「预演结论」字段；CLI 输出仍为 research / undetermined。",
-            "政策未批准：批准权在股东（决策②），批准前系统不输出正式结论。",
-            "测试集是工程样本，不是推荐列表；候选买点数量不作为验收条件。",
-        ],
+
+
+def price_fact(snapshot: Snapshot | None) -> dict[str, Any] | None:
+    """只有「已收盘 + 数值可用」的价格才允许用于现价比较。"""
+    if snapshot is None:
+        return None
+    fact = snapshot.fact("price.close")
+    if fact is None or not fact.is_usable_number:
+        return None
+    bar = snapshot.fact("price.bar_status")
+    if bar is not None and str(bar.value) != "closed":
+        return None
+    return {
+        "value": float(fact.value),
+        "unit": "CNY_per_share",
+        "currency": fact.currency or "CNY",
+        "as_of": fact.period,
+        "price_type": "close_unadjusted",
+        "available_at": fact.available_at,
+        "source": fact.source.to_dict() if fact.source else None,
+        "bar_status": str(bar.value) if bar is not None else None,
     }
-    return summary
 
 
-__all__ = ["evaluate_company", "run_trial"]
+__all__ = ["compute_selection_metrics", "evaluate_company", "price_fact"]

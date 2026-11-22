@@ -6,8 +6,7 @@ import math
 
 import pytest
 
-from engine.contracts.enums import DataStatus
-from engine.data.facts import Fact, FactError
+from engine.data.facts import DataStatus, Fact, FactError
 from engine.data.numeric import NumericError, require_finite, sanitize_for_json
 from engine.data.snapshot import Snapshot
 

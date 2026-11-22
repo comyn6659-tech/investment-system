@@ -41,9 +41,6 @@ def manifest_hash(manifest: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
 
 
-def snapshot_id_for(manifest: Mapping[str, Any]) -> str:
-    return SNAPSHOT_ID_PREFIX + manifest_hash(manifest)[:16]
-
 
 def build_snapshot_dir(
     table_paths: Iterable[Path],

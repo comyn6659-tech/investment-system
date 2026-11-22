@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from engine.forward import quotes
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
@@ -104,17 +103,6 @@ def snapshot_file_for(snapshot_id: str) -> Path | None:
             return path
     return None
 
-
-def snapshot_reference(snapshot_id: str, *, price_date: str | None = None) -> dict[str, Any]:
-    path = snapshot_file_for(snapshot_id)
-    if path is None:
-        raise TraceError(f"找不到已提交的单标的快照文件：{snapshot_id}")
-    return {
-        "kind": "policy_snapshot",
-        "snapshot_id": str(snapshot_id),
-        "price_date": str(price_date or ""),
-        **_file_ref(path),
-    }
 
 
 def bank_financial_reference() -> dict[str, Any]:

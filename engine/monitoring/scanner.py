@@ -6,16 +6,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine.monitoring import ledger as monitoring_ledger
 from engine.monitoring.changes import changes_data
 from engine.monitoring.ledger import MonitoringStore, iso_week
-from engine.monitoring.models import Member, MemberScan, STATUS_HIT, STATUS_INCOMPLETE
+from engine.monitoring.models import Member
 from engine.monitoring.notify import NotifyResult, notify
 from engine.monitoring.policy import MonitoringPolicy, load_policy
 from engine.monitoring.redline import GovernanceSource, ScanReport, scan_members

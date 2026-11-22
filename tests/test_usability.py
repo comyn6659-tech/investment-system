@@ -241,25 +241,24 @@ def test_x3_x4_x5_bank_card_for_banks_outside_pool(service):
             assert internal not in text, (question, internal)
 
 
-def test_x6_index_card_sources_uses_and_plain_signal(service):
+def test_x6_index_card_sources_uses_and_three_numbers(service):
     for question in ("沪深300 现在什么位置", "中证500 贵不贵", "中证1000 什么位置"):
         text = service.ask(question).markdown
-        assert "月度参考" in text and "用于近 5 年分位" in text, question
-        assert "官方周度" in text and "用于研究信号" in text, question
-        assert "两个 PE 为什么不同" in text, question
-        assert "比过去 5 年里" in text and ("都贵" in text or "都便宜" in text), question
-        assert "按研究规则处于" in text, question
-        assert "研究信号，规则未批准" in text, question
-        for term in ("entry", "exit", "研究画像", "候选 A"):
+        assert "中证指数有限公司官方历史行情" in text, question
+        assert "当前市盈率" in text, question
+        assert "近 5 年百分位" in text and "有效观测" in text, question
+        assert "位置：" in text, question
+        assert "不给买点" in text, question
+        for term in ("entry", "exit", "研究画像", "候选 A", "研究信号"):
             assert term not in text, (question, term)
 
 
 def test_x6_hstech_card_plain(service):
     text = service.ask("恒生科技").markdown
-    assert "官方月度" in text
-    assert "只作月度快照" in text
-    assert "无法给出近 5 年位置" in text
-    for term in ("entry", "exit", "研究画像", "候选 A"):
+    assert "恒生指数有限公司官方指数单张（月度市盈率" in text
+    assert "历史不足，暂不给位置" in text
+    assert "当前市盈率 25.43（2026-10-30）" in text
+    for term in ("entry", "exit", "研究画像", "候选 A", "研究信号"):
         assert term not in text, term
 
 
@@ -288,8 +287,10 @@ def test_x7_index_position_bands():
 def test_x7_index_conclusion_has_position_summary(service):
     for question in ("沪深300 现在什么位置", "中证500 贵不贵", "中证1000 什么位置"):
         first = service.ask(question).markdown.splitlines()[0]
-        assert first.startswith("**结论：无法判断** — 目前估值处于近 5 年")
-        assert "位置。" in first
+        assert first.startswith("**结论：无法判断** — ")
+        assert "当前滚动市盈率" in first
+        assert "近 5 年百分位" in first
+        assert "位置：" in first
 
 
 def test_x7_bands_config_is_versioned():
@@ -488,23 +489,6 @@ def test_b1_approved_policy_has_approval_record():
     assert approval["next_review"] == "2027-05-31"
     assert "决策④" in approval["decision"]
     assert approved["known_gaps"] and approved["remediation"]
-
-
-def test_b2_only_bank_v21_model_is_newly_validated():
-    from engine.models.registry import MODELS_BY_ID, VALIDATED_MODEL_IDS
-
-    assert MODELS_BY_ID["bank_valuation_v2"].status == "validated"
-    assert MODELS_BY_ID["bank_valuation_v2"].version == "2.1.0"
-    assert MODELS_BY_ID["bank_dividend_discount"].status == "research"
-    assert MODELS_BY_ID["bank_dividend_discount"].version.endswith("-research")
-    assert MODELS_BY_ID["index_valuation_profile"].status == "research"
-    assert MODELS_BY_ID["index_strategy_a_valuation_reversion"].status == "research"
-    assert MODELS_BY_ID["etf_execution_check"].status == "planned"
-    assert VALIDATED_MODEL_IDS == {
-        "equity_dcf_fcff",
-        "equity_dividend_discount",
-        "bank_valuation_v2",
-    }
 
 
 def test_b3_cli_bank_conclusions_match_v21_and_ledger_has_11(service):

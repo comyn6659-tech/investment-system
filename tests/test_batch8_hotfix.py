@@ -13,13 +13,8 @@ import pytest
 
 from engine.ask.service import AskService
 from engine.data.snapshot import stable_digest
-from engine.forward import official, quotes, retry, series, update
-from engine.series.models import (
-    FREQ_DAILY,
-    METRIC_OFFICIAL_CLOSE,
-    METRIC_OFFICIAL_PE_ROLLING,
-    METRIC_TOTAL_RETURN_CLOSE,
-)
+from engine.forward import quotes, retry, series, update
+from engine.series.models import FREQ_DAILY
 
 TZ = ZoneInfo("Asia/Singapore")
 SATURDAY = datetime(2026, 11, 21, 10, 0, tzinfo=TZ)
@@ -174,44 +169,6 @@ def test_b2_mismatch_aborts_without_writing(tmp_path, monkeypatch):
     assert not (tmp_path / "quotes-2026-11-20.json").exists()
 
 
-def _official_record(date_text: str, code: str, name: str, pe: float = 13.0) -> dict:
-    record = {
-        "date": date_text,
-        "pe": pe,
-        "pe_field": "peg",
-        "pe_definition": "test",
-        "pb": None,
-        "pb_note": "test",
-        "source_id": "csindex.indexCsiDsPe",
-        "source_url": "https://www.csindex.com.cn/",
-        "index_code": code,
-        "index_name": name,
-        "recorded_at": "2026-11-20T18:00:00+08:00",
-    }
-    record["record_id"] = official.record_id(record)
-    return record
-
-
-def test_b2_official_valuation_only_current_day_is_reported_not_substituted(tmp_path, monkeypatch):
-    path = tmp_path / "official.jsonl"
-    monkeypatch.setattr(official, "LEDGER", path)
-    existing = []
-    for code, name in official.INDICES:
-        existing.append(_official_record("2026-11-16", code, name))
-        existing.append(_official_record("2026-11-20", code, name))
-    official.append_records(existing, path=path)
-    latest = [_official_record("2026-11-20", code, name) for code, name in official.INDICES]
-    monkeypatch.setattr(official, "build_records", lambda now=None: latest)
-
-    result = official.run(now=datetime(2026, 11, 22, 19, 0, tzinfo=TZ))
-    assert result["gaps_found"] == 9
-    assert result["gaps_filled"] == 0
-    assert len(result["unfilled"]) == 9
-    assert all("来源只提供当日" in item["reason"] for item in result["unfilled"])
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    assert {row["date"] for row in rows} == {"2026-11-16", "2026-11-20"}
-
-
 def test_b1_official_series_gaps_count_three_indices():
     class Store:
         def find(self, instrument_id, metric, *, frequency):
@@ -258,9 +215,7 @@ def test_b6_update_log_has_gap_counts_and_remaining_list(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "scan_gaps", lambda now=None: [gap])
     monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
     monkeypatch.setattr(update.series, "refresh_official_series", lambda **kwargs: {"status": "ok"})
-    monkeypatch.setattr(update.series, "refresh_signal_ledger", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {"status": "ok"})
-    monkeypatch.setattr(update.official, "run", lambda **kwargs: {"status": "ok", "added": [], "skipped": []})
     monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
 
     payload = update.run(now=SATURDAY)

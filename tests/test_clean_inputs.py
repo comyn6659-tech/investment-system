@@ -68,8 +68,6 @@ def test_required_runtime_data_files_are_committed():
         ROOT / "data" / "policies" / "cyclical-industries-v1.json",
         ROOT / "data" / "income-pool" / "snapshot-qps-d8fb7e3718675b93" / "ownership.csv.gz",
         ROOT / "data" / "ledger" / "equity-conclusions.jsonl",
-        ROOT / "data" / "ledger" / "candidate-a-signals.jsonl",
-        ROOT / "data" / "ledger" / "official-valuation-daily.jsonl",
         ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl",
         ROOT / "data" / "ledger" / "update-log.jsonl",
         ROOT / "data" / "pool-valuation" / "live" / "manifest.json",

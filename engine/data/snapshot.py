@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from engine.data.facts import Fact
@@ -159,12 +158,6 @@ class Snapshot:
                 return f
         return None
 
-    def require_fact(self, fact_id: str) -> Fact:
-        fact = self.fact(fact_id)
-        if fact is None:
-            raise SnapshotError(f"快照 {self.snapshot_id} 缺少必需事实 {fact_id}")
-        return fact
-
     def validate(self) -> list[str]:
         problems: list[str] = []
         if str(self.asset_class) not in _ALLOWED_ASSET_CLASSES:
@@ -184,154 +177,3 @@ class Snapshot:
             problems.extend(f.validate())
         return problems
 
-    def facts_by_category(self) -> dict[str, list[Fact]]:
-        out: dict[str, list[Fact]] = {}
-        for f in self.facts:
-            prefix = f.fact_id.split(".", 1)[0] if "." in f.fact_id else "other"
-            out.setdefault(prefix, []).append(f)
-        return out
-
-
-class SnapshotStore:
-    """快照目录 + manifest 的只读仓库。"""
-
-    def __init__(self, root: Path) -> None:
-        self.root = Path(root)
-        self.manifest_path = self.root / "manifest.json"
-
-    def load_manifest(self) -> list[dict[str, Any]]:
-        if not self.manifest_path.exists():
-            return []
-        return json.loads(self.manifest_path.read_text(encoding="utf-8"))["snapshots"]
-
-    @staticmethod
-    def _version_key(entry: dict[str, Any]) -> tuple:
-        """版本排序：as_of → fetched_at → snapshot_id。
-
-        哈希只用于身份与校验，不能替代修订时间；同一 as_of 的多个版本
-        必须按抓取/修订时间排序，否则「数据补齐后仍选旧值」。
-        """
-        as_of = parse_instant(str(entry.get("as_of") or ""))
-        fetched = parse_instant(entry.get("fetched_at"))
-        return (
-            as_of.value if as_of else 0,
-            fetched.value if fetched else 0,
-            str(entry.get("snapshot_id", "")),
-        )
-
-    def latest_for(self, instrument_id: str) -> str | None:
-        """取该标的「最新一版」：先比 as_of，再比抓取时间。"""
-        entries = [e for e in self.load_manifest() if e["instrument_id"] == instrument_id]
-        if not entries:
-            return None
-        entries.sort(key=self._version_key)
-        return entries[-1]["snapshot_id"]
-
-    def load(self, snapshot_id: str) -> Snapshot:
-        if not isinstance(snapshot_id, str) or not snapshot_id.startswith("snap-"):
-            raise SnapshotError(f"非法 snapshot_id: {snapshot_id!r}", code="SNAPSHOT_INVALID_STRUCTURE")
-        path = self.root / f"{snapshot_id}.json"
-        if not path.exists():
-            raise SnapshotError(f"找不到快照文件: {path.name}", code="SNAPSHOT_NOT_FOUND")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        snapshot = Snapshot.from_dict(data, expected_id=snapshot_id)
-        self._check_manifest_entry(snapshot)
-        return snapshot
-
-    def _check_manifest_entry(self, snapshot: Snapshot) -> None:
-        """manifest 与实际快照必须一致（as_of / fetched_at / instrument_id）。"""
-        entries = [e for e in self.load_manifest() if e["snapshot_id"] == snapshot.snapshot_id]
-        if not entries:
-            return
-        entry = entries[0]
-        for field in ("instrument_id", "as_of", "fetched_at"):
-            declared = entry.get(field)
-            actual = getattr(snapshot, field)
-            if declared is not None and str(declared) != str(actual):
-                raise SnapshotError(
-                    f"manifest 中的 {field}={declared!r} 与快照实际值 {actual!r} 不一致",
-                    code="SNAPSHOT_MANIFEST_MISMATCH",
-                )
-
-    def check_consistency(self) -> list[str]:
-        """整目录一致性自检：manifest 条目、文件内容、ID、抓取时间是否互相对得上。"""
-        problems: list[str] = []
-        entries = self.load_manifest()
-        seen: set[str] = set()
-        for entry in entries:
-            sid = entry["snapshot_id"]
-            if sid in seen:
-                problems.append(f"manifest 中 snapshot_id 重复: {sid}")
-            seen.add(sid)
-            path = self.root / entry["file"]
-            if not path.exists():
-                problems.append(f"manifest 指向的文件不存在: {entry['file']}")
-                continue
-            try:
-                snap = Snapshot.from_dict(
-                    json.loads(path.read_text(encoding="utf-8")), expected_id=sid
-                )
-            except SnapshotError as exc:
-                problems.append(f"{sid}: {exc}")
-                continue
-            for field in ("instrument_id", "as_of", "fetched_at"):
-                declared = entry.get(field)
-                actual = getattr(snap, field)
-                if declared is not None and str(declared) != str(actual):
-                    problems.append(f"{sid}: manifest {field} 与快照不一致")
-        files = {p.name for p in self.root.glob("snap-*.json")}
-        for name in sorted(files - {e["file"] for e in entries}):
-            problems.append(f"快照文件未登记在 manifest: {name}")
-        return problems
-
-    def save(self, snapshot: Snapshot) -> Path:
-        problems = snapshot.validate()
-        if problems:
-            raise SnapshotError(
-                "拒绝写入不合法快照: " + "; ".join(problems), code="SNAPSHOT_INVALID_STRUCTURE"
-            )
-        self.root.mkdir(parents=True, exist_ok=True)
-        path = self.root / f"{snapshot.snapshot_id}.json"
-        path.write_text(
-            json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        return path
-
-    def rebuild_manifest(self) -> list[dict[str, Any]]:
-        entries: list[dict[str, Any]] = []
-        for path in sorted(self.root.glob("snap-*.json")):
-            data = json.loads(path.read_text(encoding="utf-8"))
-            entries.append(
-                {
-                    "snapshot_id": data["snapshot_id"],
-                    "instrument_id": data["instrument_id"],
-                    "asset_class": data["asset_class"],
-                    "as_of": data["as_of"],
-                    "available_at": data["available_at"],
-                    "fetched_at": data.get("fetched_at", ""),
-                    "file": path.name,
-                }
-            )
-        entries.sort(key=lambda e: (e["instrument_id"], e["as_of"]))
-        self.manifest_path.write_text(
-            json.dumps({"snapshots": entries}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        return entries
-
-
-def facts_available_by(snapshot: Snapshot, cutoff: str) -> list[Fact]:
-    """按可获得时间过滤事实：cutoff 之后才公开的数据不得出现在历史分析里。
-
-    - 先解析成带时区的时间再比较（不再逐字符比字符串）；
-    - 只有日期的公告按「当日结束」处理，因此不会被当成当天 00:00 已知；
-    - 无法确定可获得时间（available_at 为空或无法解析）的事实一律不放行。
-    """
-    from engine.data.timeutil import is_available_by
-
-    out: list[Fact] = []
-    for fact in snapshot.facts:
-        if is_available_by(fact.available_at, cutoff):
-            out.append(fact)
-    return out
