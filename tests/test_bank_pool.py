@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from engine.bank.evaluator import evaluate_company
-from engine.bank.metrics import compute_metrics
-from engine.quality.metrics import MetricValue
-from engine.quality.models import (
+from engine.pools.screener import evaluate_company
+from engine.pools.metrics import compute_metrics
+from engine.pools.models import (
+    MetricValue,
     CONDITION_FAIL,
     CONDITION_PASS,
     CONDITION_PENDING,
@@ -26,8 +26,8 @@ from engine.quality.models import (
     FinancialYear,
     GovernancePenalty,
 )
-from engine.quality.policy import load_policy
-from engine.quality.snapshot import load_snapshot_dir
+from engine.pools.policy import load_policy
+from engine.pools.snapshot import load_snapshot_dir
 
 ROOT = Path(__file__).resolve().parent.parent
 BANK_POLICY = ROOT / "data" / "policies" / "bank-pool-v1.json"
@@ -335,7 +335,7 @@ def test_bank_snapshot_and_report():
     assert by_code["600036"].ownership in ("央企", "地方国企", "民企", "外资", "其他")
 
     replay, _companies, _stats = load_snapshot_dir(BANK_DIR / manifest["current"])
-    from engine.bank.evaluator import evaluate_pool
+    from engine.pools.screener import evaluate_pool
 
     policy = load_policy(BANK_POLICY)
     first = evaluate_pool(companies, policy, as_of=snapshot["as_of"], snapshot_id=snapshot["snapshot_id"])

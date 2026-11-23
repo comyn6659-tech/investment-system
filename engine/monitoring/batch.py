@@ -1,7 +1,7 @@
 """批量财务快照：按报告期增量追加新财报，生成新快照并切换 `current` 指针。
 
 旧快照目录保留（历史账本仍引用它们）；快照清单与表哈希由
-`engine.quality.snapshot.build_snapshot_dir` 统一生成，口径与池快照相同。
+`engine.pools.snapshot.build_snapshot_dir` 统一生成，口径与池快照相同。
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
-from engine.quality.snapshot import build_snapshot_dir
-from engine.quality.tables import read_table, write_table
+from engine.pools.snapshot import build_snapshot_dir
+from engine.pools.tables import read_table, write_table
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent

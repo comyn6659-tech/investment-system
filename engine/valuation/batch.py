@@ -8,8 +8,8 @@ from pathlib import Path
 
 from engine.data.facts import Fact, SourceRef
 from engine.data.snapshot import Snapshot
-from engine.quality.snapshot import manifest_hash, verify_table
-from engine.quality.tables import read_table
+from engine.pools.snapshot import manifest_hash
+from engine.pools.tables import read_table, verify_table
 from engine.valuation.evidence import AnnualPoint, BusinessEvidence
 from engine.valuation.numbers import to_float
 

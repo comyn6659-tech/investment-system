@@ -1,6 +1,6 @@
-"""周期属性标记：沿用个股政策的 `classify_family`，只标记，不改好公司池规则。
+"""周期属性标记：沿用个股政策的 `classify_family`，只标记，不改三池规则。
 
-输入是好公司池快照里的 10 年营业收入与归母净利润；判定阈值全部来自
+输入是快照里的 10 年营业收入与归母净利润；判定阈值全部来自
 `engine.valuation.evidence.SELECTION_POLICY`，与个股政策共用同一套逻辑。
 """
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from engine.valuation.evidence import FAMILY_LABELS, classify_family
 from engine.valuation.evidence import AnnualPoint, BusinessEvidence
-from engine.quality.models import Company
+from engine.pools.models import Company
 
 
 def classify_cycle(company: Company) -> dict[str, Any]:

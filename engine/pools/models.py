@@ -1,4 +1,4 @@
-"""好公司池的数据模型：公司、财年、条件结果与整体运行结果。
+"""三池共用的数据模型：公司、财年、治理记录、条件结果与整次运行结果。
 
 所有字段都来自固定快照；本模块不做政策判断，也不补默认值。
 """
@@ -24,6 +24,7 @@ OUT_OF_SCOPE_ST = "ST"
 OUT_OF_SCOPE_FINANCIAL = "FINANCIAL_INDUSTRY"
 OUT_OF_SCOPE_SHORT_HISTORY = "SHORT_HISTORY"
 OUT_OF_SCOPE_MARKET = "OUT_OF_SCOPE_MARKET"
+OUT_OF_SCOPE_NON_BANK = "NON_BANK"
 
 
 @dataclass(frozen=True)
@@ -58,39 +59,6 @@ class FinancialYear:
             return None
         return self.interest_debt - self.monetary_funds
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "fiscal_year": self.fiscal_year,
-            "parent_netprofit": self.parent_netprofit,
-            "revenue": self.revenue,
-            "parent_equity": self.parent_equity,
-            "operating_cashflow": self.operating_cashflow,
-            "capex": self.capex,
-            "total_profit": self.total_profit,
-            "interest_expense": self.interest_expense,
-            "depreciation": self.depreciation,
-            "amortization": self.amortization,
-            "interest_debt": self.interest_debt,
-            "monetary_funds": self.monetary_funds,
-        }
-
-    @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "FinancialYear":
-        return cls(
-            fiscal_year=int(payload["fiscal_year"]),
-            parent_netprofit=payload.get("parent_netprofit"),
-            revenue=payload.get("revenue"),
-            parent_equity=payload.get("parent_equity"),
-            operating_cashflow=payload.get("operating_cashflow"),
-            capex=payload.get("capex"),
-            total_profit=payload.get("total_profit"),
-            interest_expense=payload.get("interest_expense"),
-            depreciation=payload.get("depreciation"),
-            amortization=payload.get("amortization"),
-            interest_debt=payload.get("interest_debt"),
-            monetary_funds=payload.get("monetary_funds"),
-        )
-
 
 @dataclass(frozen=True)
 class GovernancePenalty:
@@ -105,21 +73,6 @@ class GovernancePenalty:
     subject: str | None = None
     subject_role: str | None = None
     subject_basis: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "date": self.date,
-            "event_type": self.event_type,
-            "title": self.title,
-            "reason": self.reason,
-            "doc_no": self.doc_no,
-            "url": self.url,
-            "info_disclosure": self.info_disclosure,
-            "counted": self.counted,
-            "subject": self.subject,
-            "subject_role": self.subject_role,
-            "subject_basis": self.subject_basis,
-        }
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "GovernancePenalty":
@@ -177,100 +130,6 @@ class Company:
     @property
     def window_years(self) -> tuple[int, ...]:
         return self.expected_years
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "name": self.name,
-            "exchange": self.exchange,
-            "board": self.board,
-            "industry": self.industry,
-            "listing_date": self.listing_date,
-            "is_st": self.is_st,
-            "financial_excluded": self.financial_excluded,
-            "financial_exclusion_reason": self.financial_exclusion_reason,
-            "expected_years": list(self.expected_years),
-            "years": {
-                str(year): self.years[year].to_dict()
-                for year in sorted(self.years)
-            },
-            "dividends": {str(year): value for year, value in sorted(self.dividends.items())},
-            "pledge_company_ratio": self.pledge_company_ratio,
-            "audit_opinions": {str(year): value for year, value in sorted(self.audit_opinions.items())},
-            "audit_available": self.audit_available,
-            "penalties": [item.to_dict() for item in self.penalties],
-            "penalty_available": self.penalty_available,
-            "controlling_shareholder": self.controlling_shareholder,
-            "controlling_pledge_ratio": self.controlling_pledge_ratio,
-            "pledge_report_date": self.pledge_report_date,
-            "pledge_available": self.pledge_available,
-            "pledge_note": self.pledge_note,
-            "pledge_subject_role": self.pledge_subject_role,
-            "pledge_detail": self.pledge_detail,
-            "pledge_source_url": self.pledge_source_url,
-            "penalty_subject_unknown": self.penalty_subject_unknown,
-            "governance_in_scope": self.governance_in_scope,
-            "dividend_available_years": list(self.dividend_available_years),
-            "ownership": self.ownership,
-            "ownership_holder": self.ownership_holder,
-            "ownership_basis": self.ownership_basis,
-            "ownership_source": self.ownership_source,
-            "bank_reports": [dict(item) for item in self.bank_reports],
-        }
-
-    @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "Company":
-        years = {
-            int(year): FinancialYear.from_dict(value)
-            for year, value in (payload.get("years") or {}).items()
-        }
-        return cls(
-            code=str(payload["code"]),
-            name=str(payload["name"]),
-            exchange=str(payload["exchange"]),
-            board=str(payload["board"]),
-            industry=payload.get("industry"),
-            listing_date=payload.get("listing_date"),
-            is_st=bool(payload.get("is_st")),
-            financial_excluded=bool(payload.get("financial_excluded")),
-            financial_exclusion_reason=payload.get("financial_exclusion_reason"),
-            expected_years=tuple(int(year) for year in payload.get("expected_years") or []),
-            years=years,
-            dividends={
-                int(year): value
-                for year, value in (payload.get("dividends") or {}).items()
-            },
-            pledge_company_ratio=payload.get("pledge_company_ratio"),
-            audit_opinions={
-                int(year): value
-                for year, value in (payload.get("audit_opinions") or {}).items()
-            },
-            audit_available=bool(payload.get("audit_available")),
-            penalties=tuple(
-                GovernancePenalty.from_dict(item)
-                for item in payload.get("penalties") or []
-            ),
-            penalty_available=bool(payload.get("penalty_available")),
-            controlling_shareholder=payload.get("controlling_shareholder"),
-            controlling_pledge_ratio=payload.get("controlling_pledge_ratio"),
-            pledge_report_date=payload.get("pledge_report_date"),
-            pledge_available=bool(payload.get("pledge_available")),
-            pledge_note=payload.get("pledge_note"),
-            pledge_subject_role=payload.get("pledge_subject_role"),
-            pledge_detail=payload.get("pledge_detail"),
-            pledge_source_url=payload.get("pledge_source_url"),
-            penalty_subject_unknown=bool(payload.get("penalty_subject_unknown")),
-            governance_in_scope=bool(payload.get("governance_in_scope")),
-            dividend_available_years=tuple(
-                int(year) for year in payload.get("dividend_available_years") or []
-            ),
-            ownership=payload.get("ownership"),
-            ownership_holder=payload.get("ownership_holder"),
-            ownership_basis=payload.get("ownership_basis"),
-            ownership_source=payload.get("ownership_source"),
-            bank_reports=tuple(payload.get("bank_reports") or ()),
-        )
-
 
 @dataclass
 class MetricValue:
@@ -384,20 +243,3 @@ class PoolRun:
     @property
     def pending(self) -> list[CompanyResult]:
         return [item for item in self.results if item.status == STATUS_PENDING]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "as_of": self.as_of,
-            "policy_id": self.policy_id,
-            "policy_digest": self.policy_digest,
-            "snapshot_id": self.snapshot_id,
-            "generated_at": self.generated_at,
-            "counts": self.counts,
-            "untested_conditions": self.untested_conditions,
-            "funnel": self.funnel,
-            "near_misses": self.near_misses,
-            "sensitivity": self.sensitivity,
-            "industry_distribution": self.industry_distribution,
-            "test_set": self.test_set,
-            "results": [item.to_dict() for item in self.results],
-        }

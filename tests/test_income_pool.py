@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from engine.income.evaluator import evaluate_company, evaluate_pool
-from engine.income.metrics import compute_metrics
-from engine.quality.metrics import MetricValue
-from engine.quality.models import (
+from engine.pools.screener import evaluate_company, evaluate_pool
+from engine.pools.metrics import compute_metrics
+from engine.pools.models import (
+    MetricValue,
     CONDITION_FAIL,
     CONDITION_PASS,
     CONDITION_PENDING,
@@ -28,8 +28,8 @@ from engine.quality.models import (
     FinancialYear,
     GovernancePenalty,
 )
-from engine.quality.policy import load_policy
-from engine.quality.snapshot import load_snapshot_dir
+from engine.pools.policy import load_policy
+from engine.pools.snapshot import load_snapshot_dir
 
 ROOT = Path(__file__).resolve().parent.parent
 INCOME_POLICY = ROOT / "data" / "policies" / "income-pool-v1.json"
@@ -307,7 +307,7 @@ def test_income_governance_conditions_reuse_v12(policy, policy_v12):
 
     company = _company()
     income_result = evaluate_company(company, policy)
-    from engine.quality.evaluator import evaluate_company as quality_evaluate
+    from engine.pools.screener import evaluate_company as quality_evaluate
 
     quality_result = quality_evaluate(company, policy_v12)
     for cid in ("audit_opinion", "no_penalty", "pledge_ratio"):

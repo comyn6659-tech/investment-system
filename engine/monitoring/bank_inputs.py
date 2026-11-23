@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from engine.valuation.bank import current_inputs
 from engine.valuation.batch import BatchStore
-from engine.quality.tables import read_table, write_table
+from engine.pools.tables import read_table, write_table
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent

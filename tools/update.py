@@ -1,10 +1,11 @@
 #!/usr/bin/env python
-"""`update` 命令入口：刷新前向记录（只追加、重复跳过）。
+"""`update` 命令入口：日常更新、年度重跑三池、账本自检。
 
 用法：
-    .venv/bin/python tools/update.py                 # 执行一次
+    .venv/bin/python tools/update.py                 # 刷新前向记录
+    .venv/bin/python tools/update.py --annual        # 年度重跑三池并追加账本
+    .venv/bin/python tools/update.py --annual --dry-run  # 只列出年度重跑步骤
     .venv/bin/python tools/update.py --skip-network  # 只做本地可完成的部分
-    .venv/bin/python tools/update.py --dry-run       # 不写账本/日志（行情仍可能联网）
     .venv/bin/python tools/update.py --check         # 校验各账本完整性
 """
 
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from engine.forward import hstech, launchd, quotes  # noqa: E402
+from engine.pools import runner as pool_runner  # noqa: E402
 from engine.forward.update import run, summary_text  # noqa: E402
 from engine.monitoring.ledger import MonitoringStore  # noqa: E402
 from engine.ledger import paths as ledger_paths  # noqa: E402
@@ -32,6 +34,7 @@ def check() -> int:
     monitoring = MonitoringStore(ledger_paths.ledger_dir())
     task = launchd.check_launchd(ROOT)
     problems.extend(task["problems"])
+    problems.extend(pool_runner.check_all())
     print(
         json.dumps(
             {
@@ -57,10 +60,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-network", action="store_true", help="不联网，只做本地信号与账本校验")
     parser.add_argument("--dry-run", action="store_true", help="不写账本与日志")
     parser.add_argument("--check", action="store_true", help="只校验账本完整性")
+    parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
         return check()
+    if args.annual:
+        return pool_runner.run_annual(dry_run=args.dry_run)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0

@@ -15,7 +15,7 @@ from engine.ask.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
 from engine.ask.service import AskService
 from engine.forward import update
 from engine.forward.calendar import is_trading_day
-from engine.quality.tables import read_table
+from engine.pools.tables import read_table
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"
@@ -323,7 +323,7 @@ def _bank_v2_fixture():
     from engine.valuation.bank import BankValuationInputs, load_policy, value_bank
     from engine.valuation.policy import load_policy as load_equity_policy
     from engine.valuation.macro import load_macro_series
-    from engine.quality.tables import read_table
+    from engine.pools.tables import read_table
     from pathlib import Path
 
     policy = load_policy()

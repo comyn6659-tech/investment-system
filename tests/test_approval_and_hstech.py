@@ -35,18 +35,15 @@ def _service() -> AskService:
 
 
 # --- Q2 三池以 approved 规则重跑 ---------------------------------------------
-def test_annual_rerun_command_orders_build_then_run_for_three_pools():
-    from tools.run_annual_pools import STEPS
+def test_annual_rerun_steps_cover_three_pools():
+    from engine.pools import runner
 
-    assert len(STEPS) == 6
-    assert [label for label, _ in STEPS] == [
-        "重建好公司池快照",
-        "好公司池按已批准规则重跑并追加账本",
-        "重建稳定收息池快照",
-        "稳定收息池按已批准规则重跑并追加账本",
-        "重建银行池快照",
-        "银行池按已批准规则重跑并追加账本",
-    ]
+    steps = runner.annual_steps()
+    assert len(steps) == 3
+    for line, title in zip(steps, ("好公司池", "稳定收息池", "银行池")):
+        assert title in line
+        assert "追加账本" in line
+        assert "快照 qps-" in line
 
 
 # --- Q3 银行估值不启用 -------------------------------------------------------

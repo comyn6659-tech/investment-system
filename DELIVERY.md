@@ -45,7 +45,7 @@
 
 ## 下一步
 
-第②步（三池合并 + 年度重跑）等验收通过后开始。
+第②步（三池合并 + 年度重跑）已完成，见下文；第③步（data + monitor + app + 测试重写）等本步验收通过后开始。
 
 ## ①-补（2026-11-23 验收意见：结果通过，6 处代码质量先改）
 
@@ -78,3 +78,54 @@
 ### 复现
 
 `.venv/bin/python /tmp/batch10b/capture.py "$PWD" /tmp/batch10b/after_fix2`，再 `compare.py /tmp/batch10b/before /tmp/batch10b/after_fix2`（输出 `ALL FROZEN OUTPUTS IDENTICAL`）；逐条差分用 `/tmp/batch10b/dump_full.py` + `cmp_dump.py`（只归一化异常回溯的路径行）。
+
+## ②（2026-11-23：三池合并 + 年度重跑）
+
+按施工单 §1/§5② 把三池与年度重跑合并进 `engine/pools`，同批删除旧包与 `tools/` 的建池/重跑脚本；只改组织，不改规则与输出。
+
+### 做法
+
+- **三池共用一个筛选器**：`screener.evaluate_company / evaluate_pool` 只实现一次（范围、条件判定、状态、漏斗、只差一条、敏感性、测试集）；银行池不再有独立评估器，只由规则文件的范围口径与指标集区分。
+- **指标只算一份**：`common.py`（ROE、亏损、分红、负债、审计、处罚、质押）＋`metrics.py`（好公司/收息）＋`bank_metrics.py`（银行专项）；阈值与观察年数全部来自政策 JSON。
+- **读快照、写账本各一份**：`snapshot.py` 统一读/建快照（valuation、monitoring 也改用同一实现）；`ledger.py` 统一追加与复查三本池账本。
+- **年度重跑并入 `./update --annual`**：按好公司池 → 稳定收息池 → 银行池顺序重跑并追加账本；`--dry-run` 只打印 3 个步骤。
+- **同批删除**：`engine/quality`、`engine/income`、`engine/bank` 共 20 个文件 4,017 行；`tools/build_*`、`tools/run_*_pool`、`tools/run_annual_pools.py` 共 8 个脚本 4,338 行。删前核对：这些抓取脚本在干净检出（`data/cache` 为空）上缺 universe 表、硬编码旧快照路径，已无法完成全量重建；池快照以已提交文件为准，年度重跑不再重建快照。如需恢复全量抓取，另开施工单。
+- 更新调用方 5 个文件（ask 服务、监测批量/银行输入、估值批量/银行）与 6 个测试文件的 import；删掉只测已删脚本的 2 个用例。`docs/` 的年度重跑与自检命令已同步改为 `./update --annual` / `./update --check`；`data/*/README` 里的旧模块路径留到第③步文档统一更新（本步不改 `data/` 任何文件，保证哈希不变）。
+
+### 行数（wc -l 物理行）
+
+| 范围 | 开工前 | 本步后 | 变化 |
+|---|---:|---:|---:|
+| `engine` 全量 | 21,486 | **20,650** | **−836** |
+| `engine/pools` | 4,017（20 文件，三个包） | **3,185（14 文件）** | **−832** |
+| 其中筛选/指标/判定/报告/账本/运行 | — | 2,448 | 在 2,500 参考上限内 |
+| 其中快照表格读写与公司对象构造 | — | 737 | 施工单把建池快照放在 pools |
+| `tools` | 4,794 | 468 | −4,326 |
+| `tests` | 7,969 | 7,921 | −48 |
+
+**12,000 行差距（按 §1 报告，不凑数）**：engine 还剩 20,650，距 12,000 差 8,650。第③步 data/monitor/app 当前合计 11,711 行，即使压到参考上限 2,500+1,800+2,000=6,300，全量也只能到约 15,239；且第①步 valuation 4,849、ledger 905 已比各自参考上限多 1,957。§1 参考上限之和本身是 12,400，与 12,000 矛盾。再往下只能删披露/报告素材或改输出；请决定接受 15,000 量级，还是调整目标/放宽范围。
+
+### 验收
+
+- **三池离线重跑**：5,225 只 × 3 池的 `status`/`reason`/逐条 condition（value、threshold、distance、missing、reason）/metrics、counts、funnel、near_misses、sensitivity、industry_distribution、test_set，以及 report.json（只归一日志时间 `generated_at`），与开工前逐项相同；临时基线比对 **0 差异**。
+- **18 项既有基线**：14 项逐字节一致（页面 overview/pools/status、14 个常用问题、232 家卡片、账本/政策哈希、`./update --check`、ask CLI 等）。其余 4 项都是被删命令自身的输出，按施工单替换后不再存在：`09-annual-dry-run.txt`（旧 6 步“重建→重跑”→ 新 3 步“重跑”）、三个 `20-pool-*.json`（旧 `tools/run_*_pool.py` 的 stdout/报告）。新的等价物是 `engine.pools.runner`，其报告已由上面的逐项比对覆盖。
+- **账本/规则**：三本池账本与其余 5 本账本、8 份已批准政策哈希不变。`./update --annual` 实跑：入池 138/142/11，三本账本均为“跳过（已存在）”、未新增记录；跑完已恢复 `data/*/report.json`（未提交数据变化）。
+- **命令**：`./update --check` 无问题（输出与基线逐字节一致，07 项已复核）；`./update --annual --dry-run` 正常列出 3 个步骤；`./ask`、`./web` 输出与基线一致。
+- **测试**：**422 passed**（227.7 秒；第③步按新结构重写并压到 ≤60 秒）。
+
+### 自检（§6）
+
+| 项 | 数字 |
+|---|---|
+| 最大文件（pools / engine） | 555（`screener.py`，≤600） / 2,148（`ask/service.py`，第③步处理） |
+| 最大函数（pools / engine） | 74（`build_companies`，≤80） / 179（`financials/bridge.py`，第③步处理） |
+| 嵌套层数（pools） | ≤4 层 |
+| 重复代码（pools） | 重复函数体 0 组；≥10 行重复语句块 0 处 |
+| 重复代码（engine 全量） | 重复函数体 11 组（开工前 17 组，减少 6 组）；池相关只剩 2 行的 `canonical_json`，其余都在第③步模块 |
+| 兼容层/旧名/死代码 | 无；同时删掉未用的模型序列化、policy 辅助方法与 `runner.check_pool` |
+
+### 复现
+
+- 池逐项：用仓库外 `/tmp/batch10b/step2_capture_after.py` 重新抓取，与 `step2_before/step2_pools.json` 逐字段比对（`0 差异`；开工前基线由旧源码抓取，已固定）。
+- 18 项：`capture.py` → `compare.py`（4 项已删命令输出除外）。
+- 命令：`./update --check`、`./update --annual --dry-run`、`.venv/bin/python -m pytest -q`。

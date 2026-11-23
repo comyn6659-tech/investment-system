@@ -1,25 +1,19 @@
-"""好公司池规则（`quality-pool-v1-draft`）的加载、校验与参数访问。
+"""三池规则文件的加载、校验与参数访问：所有阈值与观察年数只从政策 JSON 读取。
 
-本包与个股政策、指数/ETF 研究相互独立：它只服务好公司池的试运行报告，
-不进入 CLI 的个股结论路径，也不改变任何既有账本。
-
-设计约束（施工单 G2）：
-- 所有阈值、观察年数、口径说明集中在版本化政策 JSON；
-- 代码里不另设业务数字；判断只通过 `policy.parameter(...)` 取数；
-- 草案状态只能是 `draft_unapproved`，本模块没有把政策升级为 approved 的路径。
+三池规则结构相同，池别由 `policy_id` 前缀区分（quality / income / bank）。
+本模块不判断业务，也不提供把草案升级为 approved 的路径。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 POLICY_SCHEMA_VERSION = "quality-pool-policy/1.0"
 SUPPORTED_SCHEMA_VERSIONS = ("quality-pool-policy/1.0",)
-POLICY_ID = "quality-pool-v1-draft"
 SUPPORTED_POLICY_IDS = (
     "quality-pool-v1-draft",
     "quality-pool-v1.1-draft",
@@ -63,12 +57,20 @@ class PolicyError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class QualityPolicy:
+class PoolPolicy:
     path: Path
     raw: Mapping[str, Any]
     digest: str
 
     # --- 身份 ---------------------------------------------------------------
+    @property
+    def pool(self) -> str:
+        """规则对应的池：quality / income / bank，由 policy_id 前缀决定。"""
+        key = self.policy_id.split("-", 1)[0]
+        if key not in ("quality", "income", "bank"):
+            raise PolicyError(f"无法从 policy_id 判断池别：{self.policy_id}")
+        return key
+
     @property
     def policy_id(self) -> str:
         return str(self.raw["policy_id"])
@@ -137,7 +139,7 @@ class QualityPolicy:
     def condition_label(self, condition: Mapping[str, Any]) -> str:
         return str(condition.get("label") or _VALUE_LABELS.get(str(condition.get("metric")), condition.get("id")))
 
-    def with_overrides(self, overrides: Mapping[str, float | int]) -> "QualityPolicy":
+    def with_overrides(self, overrides: Mapping[str, float | int]) -> "PoolPolicy":
         """返回一个只替换参数 value 的副本；basis/source 原样保留，用于敏感性报告。"""
         unknown = set(overrides) - set(self.raw.get("parameters") or {})
         if unknown:
@@ -147,7 +149,7 @@ class QualityPolicy:
             raw["parameters"][name]["value"] = value
             raw["parameters"][name]["sensitivity_override"] = True
         digest = _digest(raw)
-        return QualityPolicy(path=self.path, raw=raw, digest=digest)
+        return PoolPolicy(path=self.path, raw=raw, digest=digest)
 
 
 def _digest(raw: Mapping[str, Any]) -> str:
@@ -218,7 +220,7 @@ def validate_policy(raw: Mapping[str, Any]) -> None:
     # v1.1 起治理条件已补数据，不再强制保留未检验条件。
 
 
-def load_policy(path: Path) -> QualityPolicy:
+def load_policy(path: Path) -> PoolPolicy:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     validate_policy(raw)
-    return QualityPolicy(path=Path(path), raw=raw, digest=_digest(raw))
+    return PoolPolicy(path=Path(path), raw=raw, digest=_digest(raw))

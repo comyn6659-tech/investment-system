@@ -20,7 +20,7 @@ from engine.monitoring.models import GovernanceFacts, Member, PenaltyEvent
 from engine.monitoring.policy import load_policy
 from engine.monitoring.redline import audit_years, evaluate_member, scan_members
 from engine.monitoring.sources import EastmoneySource
-from engine.quality.tables import read_table, write_table
+from engine.pools.tables import read_table, write_table
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Singapore")
@@ -265,7 +265,7 @@ from engine.monitoring.batch import (  # noqa: E402
     build_earnings_snapshot,
 )
 from engine.valuation.batch import BatchStore, build_snapshot  # noqa: E402
-from engine.quality.snapshot import build_snapshot_dir  # noqa: E402
+from engine.pools.snapshot import build_snapshot_dir  # noqa: E402
 from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord  # noqa: E402
 from engine.monitoring.conclusions import refresh_conclusions  # noqa: E402
 from engine.monitoring.bank_inputs import refresh_inputs  # noqa: E402

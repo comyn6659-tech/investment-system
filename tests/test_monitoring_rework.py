@@ -117,34 +117,6 @@ def test_r1_committed_snapshot_decision_is_reused():
     assert result["role"] == "director_officer"
 
 
-def test_r1_build_and_monitoring_share_the_same_classifier():
-    from tools import build_governance_data
-
-    event = {
-        "date": "2024-01-10",
-        "type": "立案",
-        "title": GUOYAO_TITLE,
-        "art_code": "AN202401091616875360",
-        "url": GUOYAO_URL,
-        "content": _guoyao_text(),
-        "reason": _guoyao_text(),
-    }
-    built = build_governance_data.classify_penalty_events("600511", "国药股份", [event])[0]
-    direct = classify_event(
-        code="600511",
-        company_name="国药股份",
-        event_type="立案",
-        title=GUOYAO_TITLE,
-        date="2024-01-10",
-        url=GUOYAO_URL,
-        content=_guoyao_text(),
-        art_code="AN202401091616875360",
-    )
-    assert built["counted"] is False
-    assert built["subject_role"] == direct["role"] == "director_officer"
-    assert built["subject_basis"] == direct["basis"] == "内幕交易（他公司股票），非信息披露类"
-
-
 # ---------------------------------------------------------------------------
 # R2 不确定就待定
 # ---------------------------------------------------------------------------

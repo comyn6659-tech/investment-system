@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ledger.conclusions import ConclusionLedger
-from engine.quality.tables import read_table
+from engine.pools.tables import read_table
 from engine.valuation.conclusion import append_evaluation
 from engine.valuation.macro import load_macro_series, normalized_risk_free, resolve_policy_series_file
 from engine.valuation.numbers import to_float

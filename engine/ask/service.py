@@ -35,8 +35,6 @@ from engine.forward import quotes, update
 from engine.valuation import bank as bank_history
 from engine.valuation.bank import append_bank_formal, valuation_for as bank_valuation_for
 from engine.forward.calendar import is_trading_day
-from engine.income.evaluator import evaluate_company as evaluate_income
-from engine.bank.evaluator import evaluate_company as evaluate_bank
 from engine.valuation.conclusion import build_policy_conclusion
 from engine.ledger.conclusions import ConclusionConflict, ConclusionLedger
 from engine.ledger import trace as policy_trace
@@ -45,10 +43,9 @@ from engine.valuation.freshness import check_freshness
 from engine.valuation.pipeline import evaluate_company
 from engine.valuation.macro import load_macro_series
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence, period_label
-from engine.quality.evaluator import evaluate_company as evaluate_quality
-from engine.quality.policy import load_policy as load_pool_policy
-from engine.quality.snapshot import load_snapshot_dir
-from engine.quality.tables import read_table
+from engine.pools import evaluate_company as evaluate_pool_company
+from engine.pools import load_policy as load_pool_policy
+from engine.pools import load_snapshot_dir, read_table
 from engine.ledger import paths as ledger_paths
 
 TZ = ZoneInfo("Asia/Singapore")
@@ -1287,8 +1284,7 @@ class AskService:
         if company is None:
             return None
         policy = self._pool_policy(pool)
-        evaluator = {"quality": evaluate_quality, "income": evaluate_income, "bank": evaluate_bank}[pool]
-        return evaluator(company, policy)
+        return evaluate_pool_company(company, policy)
 
     SCORECARD_FIELDS = (
         ("roe_average", "平均净资产收益率"),

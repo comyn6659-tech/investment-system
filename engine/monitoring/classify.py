@@ -194,7 +194,7 @@ def classify_event(
     review: Mapping[str, Any] | None = None,
     committed: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """返回与 `build_governance_data.py` 相同字段的判定结果。
+    """返回与建池时相同的字段（主体、身份、依据、是否计入）。
 
     `review` 是人工核对表（按 art_code）；`committed` 是已提交建池快照里的同一公告行。
     两者优先于自动判定，保证监测与建池逐条一致。

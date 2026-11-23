@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from engine.quality.build import aggregate_dividends, is_st_name
-from engine.quality.evaluator import evaluate_company, evaluate_pool
-from engine.quality.models import (
+from engine.pools.build import aggregate_dividends, is_st_name
+from engine.pools.screener import evaluate_company, evaluate_pool
+from engine.pools.models import (
     CONDITION_FAIL,
     CONDITION_PASS,
     CONDITION_PENDING,
@@ -29,9 +29,9 @@ from engine.quality.models import (
     Company,
     FinancialYear,
 )
-from engine.quality.policy import PolicyError, load_policy
-from engine.quality.snapshot import SnapshotError, build_snapshot_dir, load_snapshot_dir
-from engine.quality.tables import write_table
+from engine.pools.policy import PolicyError, load_policy
+from engine.pools.snapshot import SnapshotError, build_snapshot_dir, load_snapshot_dir
+from engine.pools.tables import write_table
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_PATH = ROOT / "data" / "policies" / "quality-pool-v1.2.json"
@@ -364,23 +364,21 @@ def test_is_st_name():
     assert not is_st_name("贵州茅台")
 
 
-def test_pool_ledger_append_skip_conflict_and_tamper(tmp_path, monkeypatch, policy):
-    import tools.run_quality_pool as runner
+def test_pool_ledger_append_skip_conflict_and_tamper(tmp_path, policy):
+    from engine.pools import ledger as pool_ledger
 
-    ledger = tmp_path / "quality-pool.jsonl"
-    monkeypatch.setattr(runner, "LEDGER", ledger)
-    good = _company()
-    run = evaluate_pool([good], policy, as_of="2026-11-12", snapshot_id="qps-test")
-    assert runner._append_ledger(run, dry_run=False) == 0
-    assert runner._append_ledger(run, dry_run=False) == 0
-    assert runner.check_ledger() == 0
+    path = tmp_path / "quality-pool.jsonl"
+    run = evaluate_pool([_company()], policy, as_of="2026-11-12", snapshot_id="qps-test")
+    assert pool_ledger.append(path, run, pool="quality", dry_run=False) == 0
+    assert pool_ledger.append(path, run, pool="quality", dry_run=False) == 0
+    assert pool_ledger.check(path, pool="quality") == 0
 
-    lines = ledger.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
     row["pool_codes"] = []
     lines[0] = json.dumps(row, ensure_ascii=False)
-    ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    assert runner.check_ledger() == 1
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert pool_ledger.check(path, pool="quality") == 1
 
 
 def test_same_snapshot_replays_identically(policy):
@@ -406,7 +404,7 @@ def _raw_row(code: str, year: int) -> dict:
 
 
 def test_build_companies_scope_and_coverage():
-    from engine.quality.build import build_companies
+    from engine.pools.build import build_companies
 
     universe = [
         {"code": "600000", "name": "正常公司", "exchange": "SH", "board": "主板", "listing_date": "2010-01-01"},
@@ -524,7 +522,7 @@ def test_audit_condition_pass_fail_pending(policy_v11):
 
 
 def test_penalty_condition_pass_fail_pending(policy_v11):
-    from engine.quality.models import GovernancePenalty
+    from engine.pools.models import GovernancePenalty
 
     passed = evaluate_company(_governance_company(), policy_v11)
     assert _condition(passed, "no_penalty").status == CONDITION_PASS
@@ -563,7 +561,7 @@ def test_pledge_condition_pass_fail_pending(policy_v11):
 def test_cycle_marker_matches_policy_family_classification(policy_v11):
     from engine.valuation.evidence import classify_family
     from engine.valuation.evidence import AnnualPoint, BusinessEvidence
-    from engine.quality.cycle import classify_cycle
+    from engine.pools.cycle import classify_cycle
 
     companies = [
         _governance_company(industry="煤炭", years={
@@ -634,7 +632,7 @@ def test_v12_policy_keeps_v11_thresholds(policy_v11, policy_v12):
 
 
 def test_v12_penalty_subject_unknown_is_pending(policy_v12):
-    from engine.quality.models import GovernancePenalty
+    from engine.pools.models import GovernancePenalty
 
     event = GovernancePenalty(
         date="2024-05-01",
@@ -655,7 +653,7 @@ def test_v12_penalty_subject_unknown_is_pending(policy_v12):
 
 
 def test_v12_penalty_other_shareholder_is_recorded_not_counted(policy_v12):
-    from engine.quality.models import GovernancePenalty
+    from engine.pools.models import GovernancePenalty
 
     event = GovernancePenalty(
         date="2022-05-28",
@@ -701,18 +699,3 @@ def test_pool_ledger_has_three_drafts_plus_approved_and_only_appends():
     assert rows[3]["snapshot_id"] == "qps-3ebbd24be612bf7e"
     assert rows[3]["counts"]["in_pool"] == 138
     assert rows[3]["pool_hash"] == "qph-fc548bf288b854fe"
-
-
-def test_pledge_row_parser_handles_q3_formats():
-    from tools.build_governance_data import _parse_pledge_row
-
-    region = (
-        "股东名称 股东性质 持股比例 持股数量 持有有限售条件 质押、标记或冻结情况 股份状态 数量 "
-        "甲股份有限公司 国有法人 28.43% 2,169,178,713 - - - "
-        "乙有限公司 国有法人 15.35% 859,566,532 0 质押 859,566,532 "
-        "丙有限公司 境内非国有法人 116,062,505 26.35 111,540,705 无 "
-    )
-    assert _parse_pledge_row(region, 2169178713)["pledged_shares"] == 0
-    assert _parse_pledge_row(region, 859566532)["pledged_shares"] == 859566532
-    assert _parse_pledge_row(region, 116062505)["pledged_shares"] == 0
-    assert _parse_pledge_row(region, 999)["status"] == "missing"
