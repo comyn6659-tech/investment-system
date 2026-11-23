@@ -129,3 +129,25 @@
 - 池逐项：用仓库外 `/tmp/batch10b/step2_capture_after.py` 重新抓取，与 `step2_before/step2_pools.json` 逐字段比对（`0 差异`；开工前基线由旧源码抓取，已固定）。
 - 18 项：`capture.py` → `compare.py`（4 项已删命令输出除外）。
 - 命令：`./update --check`、`./update --annual --dry-run`、`.venv/bin/python -m pytest -q`。
+
+## T1 第②步收尾
+提交：420d4d0
+改了：
+- engine/pools/collect.py +489/−0（新增）
+- engine/pools/rebuild.py +325/−0（新增）
+- engine/pools/progress.py +22/−0（新增）
+- engine/pools/runner.py +43/−24
+- engine/pools/ledger.py +5/−4
+- engine/pools/common.py +121/−31
+- engine/pools/metrics.py +54/−104
+- engine/pools/bank_metrics.py +41/−68
+- engine/monitoring/sources.py +6/−6
+- engine/monitoring/earnings_source.py +49/−3
+- tools/update.py +3/−1
+- tests/test_pools_rebuild.py +211/−0（新增）
+- tests/test_approval_and_hstech.py +7/−6
+- docs/维护说明.md +18/−11
+- docs/规则说明.md +5/−4
+净增减：engine 20,650 → 21,565（+915）
+自检：最大文件 555 行（engine/pools/screener.py）；最大函数 74 行（engine/pools/build.py:build_companies）；quality.py 重复窗口 0（engine/pools 范围）；本任务测试 86 个通过（1 个数据相关失败见「没做/存疑」）
+没做/存疑：按任务卡未跑 `--rehearse`（交验收方）。`tests/test_approval_and_hstech.py::test_csi_pe_series_unchanged` 失败：工作区每日自动更新（18:30 启动，未提交）已把 `data/series/` 追加到 2026-11-23，断言仍指向 11-20 冻结序列；以 HEAD 数据 + 本次代码单跑该用例通过，与本次改动无关。工作区 `data/` 改动按任务卡未回滚、未提交。
