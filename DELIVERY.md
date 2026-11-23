@@ -186,3 +186,23 @@
 - `engine/data/facts.py:validate` 被 quality.py 记 6 层嵌套：它是 if/elif 链，被计数器逐级相加，不是真实嵌套（既有代码，未动）。
 - `docs/维护说明.md` 第 360 行仍写 `engine.forward.quotes.expected_price_date`；按任务卡只改 engine/、tests/、tools/update.py 的 import，文档留到 T7。
 - 命令：`./update --check` 无问题；`./update --annual --dry-run` 首行为“计划：抓取数据 → 新快照 → 筛选 → 报告 → 追加账本（预演不追加）”，随后 [1/5]–[4/5]，不打印 [5/5]。按任务卡未跑真实联网演练（交验收方）。
+
+## T2b 取数里的超长函数拆开
+提交：8429c47
+改了：
+- engine/data/quotes.py +167/−450（857 → 574 行；`refresh` 157 → 26 行，拆出 `_refresh_base`/`_backfill_base`/`_skipped_result`/`_backfill_failed`/`_unfilled_result`/`_covered_result`/`_existing_entry`/`_snapshot_result`/`_write_live_snapshot`/`_live_snapshot_result`；补缺移到新模块）
+- engine/data/quote_backfill.py +390/−0（新增：补缺实现；`_backfill` 123 行、嵌套 6 层拆成 `fill_missing`/`_context`/`_validate_day`/`_archived_reference`/`_rows_from_live`/`_rows_from_history`/`_write_days`/`_write_backfill`，均 ≤52 行、嵌套 ≤3）
+- engine/data/quote_payload.py +75/−0（新增：实时快照与补缺快照的载荷构造与内容哈希）
+- engine/data/quote_common.py +24/−0（新增：来源地址、快照版本、核对样本与错误类型，供三个行情模块共用）
+- engine/data/financials_bridge.py +142/−52（`build_fcff_bridge` 179 → 54 行，拆出 `_ebit_parts`/`_nwc_bridge`/`_ebit_bridge_lines`/`_cashflow_bridge_lines`）
+- engine/data/financials_dividends.py +74/−15（`build_dividend_book` 97 → 27 行，拆出 `_partition_dividends`/`_year_distributions`/`_ltm_paid`/`_dividend_notes`）
+- engine/data/daily_update.py +38/−19（`run` 87 → 37 行，拆出 `_run_steps`/`_overall_status`/`_remaining_gaps`）
+净增减：engine 21,627 → 22,001（+374）
+自检：最大文件 574 行（engine/data/quotes.py）；最大函数 75 行（engine/data/index_series.py:refresh_official_series）；quality.py 重复窗口 0（engine/data 范围）；本任务测试 133 个中 131 个通过
+没做/存疑：
+- 两个数据相关失败：`tests/test_index_line.py::test_three_csi_indices_have_official_pe_series_only` 与 `tests/test_approval_and_hstech.py::test_csi_pe_series_unchanged`——工作区每日自动更新的未提交数据已把 `data/series/` 追加到 2026-11-23，断言仍指向 11-20；在 HEAD 数据的临时副本上用本任务代码跑**全套 424 passed**（168.3 秒），两例均通过，与本次改动无关。工作区 `data/` 按任务卡未回滚、未提交。
+- 5 个目标函数已都在 80 行内：`refresh` 26、`_backfill` 入口 `fill_missing` 7（其下最大 52）、`build_fcff_bridge` 54、`build_dividend_book` 27、`run` 37；`_backfill` 原 6 层嵌套现最大 3 层。行数比 T2a 多 374 行是拆函数本身（def、文档、空行），没有新增功能；`engine/data` 4,290 行仍高于 §1 参考上限 2,500（原因见 T2a 回报）。
+- 测试文件 0 改动：补缺依赖改用 `BackfillEnv` 在调用时注入，测试照旧替换 `quotes` 上的 `fetch_quotes`/`fetch_history`/`_codes`/`_names`/`LIVE_DIR` 即可生效。
+- 拆分时按 §6 删了 3 处死代码：`_backfill` 第一次样本历史取数的 `history_errors` 从未被使用（现在只在“取不到任何收盘价”的失败原因里附上失败明细，正常路径输出不变）；`refresh` 里第二个 `if skip_network:` 分支不可达（前面已提前返回）；补缺后重算的 `expected` 未被使用。算法与正常路径输出未变，全套 424 passed 佐证。
+- `engine/data/facts.py:validate` 被 quality.py 记 6 层嵌套，是 if/elif 链被计数器逐级相加（既有代码，未动）。
+- 命令：`./update --check` 无问题；`./update --annual --dry-run` 首行计划、随后 [1/5]–[4/5]。按任务卡未跑真实联网演练（交验收方）。
