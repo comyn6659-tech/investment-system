@@ -183,21 +183,32 @@ def _nwc(annual: AnnualFinancials) -> tuple[float, list[str]]:
     return assets - liabilities, absent
 
 
-def build_fcff_bridge(
-    history: FinancialHistory,
-    fiscal_year: int,
-    *,
-    tolerance: float = 0.15,
-    model: str = "equity_dcf_fcff",
-) -> FcffBridge:
-    """为某个财年构造历史 FCFF 桥接表（需要上一年的资产负债表算营运资本变动）。"""
-    annual = history.year(fiscal_year)
-    prior = history.year(fiscal_year - 1)
-    if annual is None:
-        raise ValuationError(
-            e.MODEL_INPUT_MISSING, f"缺少 {fiscal_year} 年年报数据，无法构造 FCFF 桥接"
-        )
+@dataclass(frozen=True)
+class _EbitParts:
+    """从利润表还原 EBIT 所需的中间量。"""
 
+    net_profit: float
+    income_tax: float
+    pretax: float
+    interest: float
+    interest_note: str
+    ebit: float
+    tax_rate: float
+    nopat: float
+
+
+@dataclass(frozen=True)
+class _NwcBridge:
+    """营运资本变动的两种口径与说明。"""
+
+    change: float
+    source: str
+    cross_check: float | None
+    cross_docs: str
+
+
+def _ebit_parts(annual: AnnualFinancials, *, model: str) -> _EbitParts:
+    """净利润 → 利润总额 → EBIT → 实际税率 → NOPAT；口径不成立就拒绝。"""
     net_profit = annual.require("net_profit", model=model)
     income_tax = annual.require("income_tax", model=model)
     pretax = annual.number("pretax_profit")
@@ -213,28 +224,36 @@ def build_fcff_bridge(
         raise ValuationError(
             e.MODEL_INPUT_MISSING, f"{annual.period_end} 缺少利息费用科目，无法从利润总额还原 EBIT"
         )
-
     ebit = pretax + interest
     if pretax == 0:
         raise ValuationError(e.MODEL_INPUT_MISSING, "利润总额为 0，实际税率无定义")
     tax_rate = income_tax / pretax
-    issues: list[str] = []
     if tax_rate < _TAX_RATE_LOW or tax_rate > _TAX_RATE_HIGH:
         raise ValuationError(
             e.MODEL_INPUT_MISSING,
             f"实际税率 {tax_rate:.2%} 超出可解释区间 [{_TAX_RATE_LOW:.0%}, {_TAX_RATE_HIGH:.0%}]，"
             "需先解释税收调整（递延税、一次性项目）",
         )
-    nopat = ebit * (1.0 - tax_rate)
+    return _EbitParts(
+        net_profit=net_profit,
+        income_tax=income_tax,
+        pretax=pretax,
+        interest=interest,
+        interest_note=interest_note,
+        ebit=ebit,
+        tax_rate=tax_rate,
+        nopat=ebit * (1.0 - tax_rate),
+    )
 
-    depreciation, dep_absent = _sum_optional(annual, _DEPRECIATION_COMPONENTS)
-    if dep_absent:
-        issues.append("折旧摊销缺少科目：" + "、".join(dep_absent))
-    capex = annual.require("capex", model=model)
-    if capex < 0:
-        raise ValuationError(e.MODEL_INPUT_MISSING, f"资本开支为负（{capex!r}）：请核对科目口径")
 
-    # 营运资本变动：优先用现金流量表补充资料的披露数，再用资产负债表口径交叉核对
+def _nwc_bridge(
+    annual: AnnualFinancials,
+    prior: AnnualFinancials | None,
+    *,
+    fiscal_year: int,
+    issues: list[str],
+) -> _NwcBridge:
+    """营运资本变动：优先用现金流量表补充资料的披露数，再用资产负债表口径交叉核对。"""
     change_nwc, nwc_absent = _disclosed_change_in_nwc(annual)
     nwc_source = "现金流量表补充资料（存货减少 + 经营性应收减少 + 经营性应付增加）"
     nwc_cross: float | None = None
@@ -264,22 +283,18 @@ def build_fcff_bridge(
             f"为 {nwc_cross:,.0f} 元；与披露口径差额 {change_nwc - nwc_cross:,.0f} 元，"
             "来自预付款项/其他应收等未纳入简化口径的项目"
         )
-    fcff = nopat + depreciation - capex - change_nwc
+    return _NwcBridge(
+        change=change_nwc, source=nwc_source, cross_check=nwc_cross, cross_docs=nwc_cross_docs
+    )
 
-    # 与经营现金流勾稽
-    ocf = annual.number("ocf")
-    implied = None if ocf is None else ocf + interest * (1.0 - tax_rate) - capex
-    gap = None if implied is None else fcff - implied
-    relative = None
-    if gap is not None and ocf not in (None, 0):
-        relative = gap / abs(ocf)
-    reconciled = None if relative is None else abs(relative) <= tolerance
 
-    lines = (
+def _ebit_bridge_lines(annual: AnnualFinancials, parts: _EbitParts) -> tuple[BridgeLine, ...]:
+    """利润表到 NOPAT 的四行。"""
+    return (
         BridgeLine(
             "net_profit",
             "净利润（含少数股东损益）",
-            net_profit,
+            parts.net_profit,
             1,
             annual.status("net_profit"),
             "合并利润表『NETPROFIT』",
@@ -287,7 +302,7 @@ def build_fcff_bridge(
         BridgeLine(
             "income_tax",
             "加：所得税费用",
-            income_tax,
+            parts.income_tax,
             1,
             annual.status("income_tax"),
             "合并利润表『INCOME_TAX』",
@@ -295,7 +310,7 @@ def build_fcff_bridge(
         BridgeLine(
             "pretax_profit",
             "＝利润总额（勾稽核对）",
-            pretax,
+            parts.pretax,
             1,
             annual.status("pretax_profit"),
             "净利润 + 所得税费用 = 利润总额；不一致说明存在未解释项",
@@ -303,23 +318,40 @@ def build_fcff_bridge(
         BridgeLine(
             "interest_expense",
             "加：净利息费用（还原 EBIT）",
-            interest,
+            parts.interest,
             1,
             annual.status("finance_expense")
             if annual.number("finance_expense") is not None
             else annual.status("interest_expense"),
-            interest_note,
+            parts.interest_note,
         ),
-        BridgeLine("ebit", "＝EBIT（息税前利润）", ebit, 1, "derived", "利润总额 + 净利息费用"),
+        BridgeLine(
+            "ebit", "＝EBIT（息税前利润）", parts.ebit, 1, "derived", "利润总额 + 净利息费用"
+        ),
         BridgeLine(
             "tax_on_ebit",
             "减：按 EBIT 口径的所得税",
-            ebit * tax_rate,
+            parts.ebit * parts.tax_rate,
             -1,
             "derived",
-            f"实际税率 {tax_rate:.2%} = 所得税费用 / 利润总额",
+            f"实际税率 {parts.tax_rate:.2%} = 所得税费用 / 利润总额",
         ),
-        BridgeLine("nopat", "＝NOPAT（税后经营利润）", nopat, 1, "derived", "EBIT × (1 − 实际税率)"),
+        BridgeLine(
+            "nopat", "＝NOPAT（税后经营利润）", parts.nopat, 1, "derived", "EBIT × (1 − 实际税率)"
+        ),
+    )
+
+
+def _cashflow_bridge_lines(
+    annual: AnnualFinancials,
+    *,
+    depreciation: float,
+    capex: float,
+    nwc: _NwcBridge,
+    fcff: float,
+) -> tuple[BridgeLine, ...]:
+    """折旧摊销到 FCFF 的四行。"""
+    return (
         BridgeLine(
             "depreciation_amortization",
             "加：折旧与摊销",
@@ -335,31 +367,89 @@ def build_fcff_bridge(
         BridgeLine(
             "change_in_nwc",
             "减：营运资本增加",
-            change_nwc,
+            nwc.change,
             -1,
             "derived",
-            nwc_source + "；" + nwc_cross_docs,
+            nwc.source + "；" + nwc.cross_docs,
         ),
-        BridgeLine("fcff", "＝FCFF（企业自由现金流）", fcff, 1, "derived", "NOPAT + 折旧摊销 − 资本开支 − 营运资本增加"),
+        BridgeLine(
+            "fcff",
+            "＝FCFF（企业自由现金流）",
+            fcff,
+            1,
+            "derived",
+            "NOPAT + 折旧摊销 − 资本开支 − 营运资本增加",
+        ),
     )
+
+
+def _bridge_lines(
+    annual: AnnualFinancials,
+    parts: _EbitParts,
+    *,
+    depreciation: float,
+    capex: float,
+    nwc: _NwcBridge,
+) -> tuple[BridgeLine, ...]:
+    """桥接表逐行：每行都有来源、科目名与状态。"""
+    fcff = parts.nopat + depreciation - capex - nwc.change
+    return _ebit_bridge_lines(annual, parts) + _cashflow_bridge_lines(
+        annual, depreciation=depreciation, capex=capex, nwc=nwc, fcff=fcff
+    )
+
+
+def build_fcff_bridge(
+    history: FinancialHistory,
+    fiscal_year: int,
+    *,
+    tolerance: float = 0.15,
+    model: str = "equity_dcf_fcff",
+) -> FcffBridge:
+    """为某个财年构造历史 FCFF 桥接表（需要上一年的资产负债表算营运资本变动）。"""
+    annual = history.year(fiscal_year)
+    prior = history.year(fiscal_year - 1)
+    if annual is None:
+        raise ValuationError(
+            e.MODEL_INPUT_MISSING, f"缺少 {fiscal_year} 年年报数据，无法构造 FCFF 桥接"
+        )
+    parts = _ebit_parts(annual, model=model)
+    issues: list[str] = []
+    depreciation, dep_absent = _sum_optional(annual, _DEPRECIATION_COMPONENTS)
+    if dep_absent:
+        issues.append("折旧摊销缺少科目：" + "、".join(dep_absent))
+    capex = annual.require("capex", model=model)
+    if capex < 0:
+        raise ValuationError(e.MODEL_INPUT_MISSING, f"资本开支为负（{capex!r}）：请核对科目口径")
+    nwc = _nwc_bridge(annual, prior, fiscal_year=fiscal_year, issues=issues)
+    fcff = parts.nopat + depreciation - capex - nwc.change
+
+    # 与经营现金流勾稽
+    ocf = annual.number("ocf")
+    implied = None if ocf is None else ocf + parts.interest * (1.0 - parts.tax_rate) - capex
+    gap = None if implied is None else fcff - implied
+    relative = None
+    if gap is not None and ocf not in (None, 0):
+        relative = gap / abs(ocf)
+    reconciled = None if relative is None else abs(relative) <= tolerance
+    lines = _bridge_lines(annual, parts, depreciation=depreciation, capex=capex, nwc=nwc)
 
     return FcffBridge(
         fiscal_year=fiscal_year,
         period_end=annual.period_end,
         lines=lines,
         fcff=fcff,
-        ebit=ebit,
-        tax_rate=tax_rate,
-        nopat=nopat,
+        ebit=parts.ebit,
+        tax_rate=parts.tax_rate,
+        nopat=parts.nopat,
         depreciation_amortization=depreciation,
         capex=capex,
-        change_in_nwc=change_nwc,
+        change_in_nwc=nwc.change,
         ocf_implied_fcff=implied,
         reconciliation_gap=gap,
         reconciliation_relative=relative,
         reconciled=reconciled,
-        nwc_source=nwc_source,
-        change_in_nwc_cross_check=nwc_cross,
+        nwc_source=nwc.source,
+        change_in_nwc_cross_check=nwc.cross_check,
         issues=tuple(issues),
     )
 

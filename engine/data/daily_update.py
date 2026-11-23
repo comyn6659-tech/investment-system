@@ -161,20 +161,10 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     ]
 
 
-def run(
-    *,
-    now: datetime | None = None,
-    skip_network: bool = False,
-    dry_run: bool = False,
-    light: bool = False,
-) -> dict[str, Any]:
-    """执行一次前向更新。
-
-    light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
-    恒生科技月度估值；完整刷新由每日定时任务执行。
-    """
-    clock = _now(now)
-    before_gaps = scan_gaps(clock)
+def _run_steps(
+    clock: datetime, *, skip_network: bool, dry_run: bool, light: bool
+) -> list[dict[str, Any]]:
+    """本次要跑的步骤：完整刷新含官方序列与监测，轻量只做行情与恒生科技。"""
     steps = []
     if not light:
         steps.append(
@@ -194,11 +184,20 @@ def run(
     )
     if not light and not skip_network:
         steps.extend(run_monitoring(clock, dry_run=dry_run))
-    after_gaps = scan_gaps(clock)
-    steps = _attach_gap_counts(steps, before_gaps, after_gaps)
+    return steps
+
+
+def _overall_status(steps: list[dict[str, Any]]) -> str:
+    """整次更新的状态：任一步失败即 failed，否则任一步冲突即 conflict。"""
     failed = [item for item in steps if item["status"] == "failed"]
     conflicts = [item for item in steps if item["status"] == "conflict"]
-    status = "ok" if not failed and not conflicts else ("failed" if failed else "conflict")
+    return "ok" if not failed and not conflicts else ("failed" if failed else "conflict")
+
+
+def _remaining_gaps(
+    steps: list[dict[str, Any]], after_gaps: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """仍未补上的缺口：先收各步骤自报的，再补本次未跑类别的缺口。"""
     remaining: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for item in steps:
@@ -228,10 +227,30 @@ def run(
                 "reason": "尚未补上（见下一轮更新）",
             }
         )
+    return remaining
+
+
+def run(
+    *,
+    now: datetime | None = None,
+    skip_network: bool = False,
+    dry_run: bool = False,
+    light: bool = False,
+) -> dict[str, Any]:
+    """执行一次前向更新。
+
+    light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
+    恒生科技月度估值；完整刷新由每日定时任务执行。
+    """
+    clock = _now(now)
+    before_gaps = scan_gaps(clock)
+    steps = _run_steps(clock, skip_network=skip_network, dry_run=dry_run, light=light)
+    after_gaps = scan_gaps(clock)
+    steps = _attach_gap_counts(steps, before_gaps, after_gaps)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "run_at": clock.isoformat(timespec="seconds"),
-        "status": status,
+        "status": _overall_status(steps),
         "dry_run": dry_run,
         "skip_network": skip_network,
         "light": light,
@@ -240,7 +259,7 @@ def run(
             "found": len(before_gaps),
             "remaining": len(after_gaps),
         },
-        "remaining_gaps": remaining,
+        "remaining_gaps": _remaining_gaps(steps, after_gaps),
     }
     if not dry_run:
         LOG.parent.mkdir(parents=True, exist_ok=True)

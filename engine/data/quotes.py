@@ -8,8 +8,9 @@
 - 同一价格日期再次运行：内容一致跳过，内容不同报冲突，不覆盖。
 
 batch8 补丁起，每次刷新先回看最近 30 个交易日：缺的交易日用腾讯历史日线
-（不复权）补齐；补齐前用 2–3 只股票与实时/已存档收盘价核对，误差 ≥ 0.01 元
-就整批不写并报错。补出的快照在清单里标 `source: backfill`。
+（不复权）补齐（补缺实现在 `engine.data.quote_backfill`）；补齐前用 2–3 只股票与
+实时/已存档收盘价核对，误差 ≥ 0.01 元就整批不写并报错。补出的快照在清单里
+标 `source: backfill`。
 """
 
 from __future__ import annotations
@@ -19,44 +20,29 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.data import quote_backfill
+from engine.data.http import retry_call
+from engine.data.quote_common import HISTORY_URL, QUOTE_URL, QuoteBackfillError, QuoteError
+from engine.data.quote_payload import live_payload
 from engine.data.snapshot import stable_digest
 from engine.data.trading_calendar import is_trading_day, previous_trading_day
 from engine.data.trading_days import trading_day_window
-from engine.data.http import retry_call
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
 EQUITY_LIST = ROOT / "data" / "registry" / "cn_a_equities.json"
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
-QUOTE_URL = "https://qt.gtimg.cn/"
-HISTORY_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 CHUNK = 200
-SCHEMA_VERSION = "live-quotes/1"
-VALIDATION_CODES = ("600519", "000001", "601398")
-VALIDATION_TOLERANCE = 0.01
-
-
-class QuoteError(RuntimeError):
-    pass
-
-
-class QuoteBackfillError(QuoteError):
-    pass
 
 
 def _now(now: datetime | None = None) -> datetime:
     return now or datetime.now(TZ)
-
-
-def _stamp(now: datetime) -> str:
-    return now.isoformat(timespec="seconds")
 
 
 def _registry_rows() -> list[dict[str, Any]]:
@@ -219,64 +205,6 @@ def fetch_history(
     return [row for row in rows if start.isoformat() <= row["date"] <= end.isoformat()]
 
 
-def _payload(rows: list[dict], *, now: datetime) -> dict[str, Any]:
-    dates = sorted({row["price_date"] for row in rows})
-    if not dates:
-        raise QuoteError("行情快照没有价格日期")
-    price_date = dates[-1]
-    body = {
-        "schema_version": SCHEMA_VERSION,
-        "price_date": price_date,
-        "mixed_price_dates": len(dates) > 1,
-        "all_price_dates": dates,
-        "fetched_at": _stamp(now),
-        "source": {
-            "source_id": "tencent.quote_snapshot",
-            "publisher": "腾讯财经",
-            "interface": "qt.gtimg.cn 全市场行情快照（分批）",
-            "url": QUOTE_URL,
-            "definition_note": (
-                "全市场一次性行情快照；按行情时间戳逐行判断：行情日早于今天取该日收盘，"
-                "当天 15:00 前取昨收、15:00 后取当日收盘；价格日期逐行记录。"
-            ),
-        },
-        "rows": rows,
-    }
-    body["content_hash"] = stable_digest(
-        {key: body[key] for key in ("schema_version", "price_date", "rows")}
-    )
-    return body
-
-
-def _backfill_payload(
-    rows: list[dict], *, price_date: str, now: datetime, validation: dict[str, Any]
-) -> dict[str, Any]:
-    body = {
-        "schema_version": SCHEMA_VERSION,
-        "price_date": price_date,
-        "mixed_price_dates": False,
-        "all_price_dates": [price_date],
-        "fetched_at": _stamp(now),
-        "source": "backfill",
-        "source_url": HISTORY_URL,
-        "source_detail": {
-            "publisher": "腾讯财经",
-            "interface": "web.ifzq.gtimg.cn 历史日线（不复权收盘）",
-            "url": HISTORY_URL,
-            "definition_note": (
-                "补缺快照：按日期取腾讯历史日线的不复权收盘价，与实时行情同一价格口径；"
-                "补写前用样本股票与当日实时/已存档收盘价核对（误差 < 0.01 元）。"
-            ),
-        },
-        "validation": validation,
-        "rows": rows,
-    }
-    body["content_hash"] = stable_digest(
-        {key: body[key] for key in ("schema_version", "price_date", "rows")}
-    )
-    return body
-
-
 def _load_manifest() -> dict[str, Any]:
     path = LIVE_DIR / "manifest.json"
     if not path.exists():
@@ -417,275 +345,23 @@ def is_fresh(now: datetime | None = None) -> bool:
     return payload["price_date"] >= expected_price_date(now)
 
 
-def _sample_codes(codes: list[str]) -> list[str]:
-    selected = [code for code in VALIDATION_CODES if code in set(codes)]
-    if len(selected) >= 2:
-        return selected[:3]
-    return codes[:3]
-
-
-def _snapshot_rows_by_date(
-    manifest: dict[str, Any], dates: set[str]
-) -> dict[str, dict[str, float]]:
-    output: dict[str, dict[str, float]] = {}
-    for entry in manifest.get("snapshots") or []:
-        price_date = str(entry.get("price_date"))
-        if price_date not in dates:
-            continue
-        path = LIVE_DIR / str(entry.get("file"))
-        if not path.exists():
-            continue
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        output[price_date] = {
-            str(row["code"]): float(row["price"]) for row in payload.get("rows") or []
-        }
-    return output
-
-
-def _fetch_history_many(
-    codes: list[str], start: date, end: date, *, workers: int = 8
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
-    output: dict[str, list[dict[str, Any]]] = {}
-    errors: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = {pool.submit(fetch_history, code, start, end): code for code in codes}
-        for future in as_completed(futures):
-            code = futures[future]
-            try:
-                output[code] = future.result()
-            except Exception as exc:  # noqa: BLE001 - 单只失败不阻断其余
-                errors[code] = f"{type(exc).__name__}: {exc}"
-    return output, errors
-
-
-def _compare_samples(
-    *,
-    actual: dict[str, float],
-    reference: dict[str, float],
-    codes: list[str],
-    price_date: str,
-) -> None:
-    checked = 0
-    for code in codes:
-        if code not in actual or code not in reference:
-            continue
-        checked += 1
-        if abs(float(actual[code]) - float(reference[code])) >= VALIDATION_TOLERANCE:
-            raise QuoteBackfillError(
-                f"{price_date} 补价核对失败：{code} 补来 {actual[code]:.2f}，"
-                f"实时/存档 {reference[code]:.2f}，误差 ≥ 0.01 元；整批不写入"
-            )
-    if checked < 2:
-        raise QuoteBackfillError(
-            f"{price_date} 补价核对样本不足（{checked} 只），不写入；"
-            "至少需要 2 只股票与实时/已存档收盘价一致"
-        )
-
-
-def _live_rows_for_dates(
-    clock: datetime, codes: list[str], dates: set[str]
-) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, Any]]]:
-    """抓一次实时批量行情，按价格日期分组；失败时返回空（改走历史接口）。"""
-    try:
-        rows = fetch_quotes(codes, now=clock)
-    except Exception:  # noqa: BLE001 - 实时只用于最新日加速和核对，失败可走历史
-        return {}, {}
-    grouped: dict[str, dict[str, float]] = {}
-    by_code: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        price_date = str(row.get("price_date"))
-        if price_date in dates:
-            grouped.setdefault(price_date, {})[str(row["code"])] = float(row["price"])
-            by_code.setdefault(str(row["code"]), row)
-    return grouped, by_code
-
-
-def _write_backfill(
-    *,
-    day: date,
-    rows_by_code: dict[str, dict[str, Any]],
-    names: dict[str, str],
-    manifest: dict[str, Any],
-    now: datetime,
-    validation: dict[str, Any],
-) -> dict[str, Any]:
-    price_date = day.isoformat()
-    rows = []
-    for code in sorted(rows_by_code):
-        item = rows_by_code[code]
-        rows.append(
-            {
-                "code": code,
-                "name": names.get(code) or item.get("name") or code,
-                "price": float(item["price"]),
-                "price_date": price_date,
-                "previous_close": item.get("previous_close"),
-            }
-        )
-    if not rows:
-        raise QuoteBackfillError(f"{price_date} 没有取得任何收盘价，不写入空快照")
-    body = _backfill_payload(rows, price_date=price_date, now=now, validation=validation)
-    file_name = f"quotes-{price_date}.json"
-    path = LIVE_DIR / file_name
-    if any(str(entry["price_date"]) == price_date for entry in manifest.get("snapshots") or []):
-        raise QuoteBackfillError(f"{price_date} 已有清单记录，拒绝覆盖")
-    if path.exists():
-        raise QuoteBackfillError(f"{file_name} 已存在但不在清单中，拒绝覆盖")
-    LIVE_DIR.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
+def _backfill_env() -> quote_backfill.BackfillEnv:
+    """补缺要用的当前实现：调用时现取，测试替换本模块同名对象即可生效。"""
+    return quote_backfill.BackfillEnv(
+        live_dir=LIVE_DIR,
+        codes=_codes,
+        names=_names,
+        fetch_quotes=fetch_quotes,
+        fetch_history=fetch_history,
+        latest_snapshot=latest_snapshot,
+        write_manifest=_write_manifest,
     )
-    manifest.setdefault("snapshots", []).append(
-        {
-            "file": file_name,
-            "price_date": price_date,
-            "rows": len(rows),
-            "content_hash": body["content_hash"],
-            "fetched_at": body["fetched_at"],
-            "source": "backfill",
-            "source_url": HISTORY_URL,
-            "validation": validation,
-        }
-    )
-    manifest["snapshots"].sort(key=lambda item: item["price_date"])
-    _write_manifest(manifest)
-    return {"price_date": price_date, "file": file_name, "rows": len(rows)}
 
 
-def _backfill(clock: datetime, missing: list[date], manifest: dict[str, Any]) -> tuple[list[str], list[dict[str, str]]]:
-    """补齐缺失交易日；返回（补上的日期, 无法补的清单）。"""
-    codes = _codes()
-    missing_text = {day.isoformat() for day in missing}
-    names = _names()
-    latest = latest_snapshot()
-    if latest:
-        names.update({str(row["code"]): str(row.get("name") or "") for row in latest["rows"]})
-
-    live_by_date, live_by_code = _live_rows_for_dates(clock, codes, missing_text)
-    archive_dates = set(missing_text)
-    if latest_date := (latest or {}).get("price_date"):
-        archive_dates.add(str(latest_date))
-    archived = _snapshot_rows_by_date(manifest, archive_dates)
-    sample = _sample_codes(codes)
-    # 实时行情只能覆盖“最近一个交易日”；历史接口负责其余日期和核对样本。
-    history_start = min(missing) - timedelta(days=10)
-    history_end = max(missing)
-    history, history_errors = _fetch_history_many(sample, history_start, history_end)
-    validation_by_date: dict[str, dict[str, Any]] = {}
-
-    # 先核对：实时补来的日期与历史样本核对；历史补来的日期与实时/存档核对。
-    for day in missing:
-        price_date = day.isoformat()
-        actual: dict[str, float] = {}
-        reference: dict[str, float] = {}
-        reference_date = price_date
-        source = "history"
-        bars_by_code = {
-            code: {row["date"]: row["close"] for row in history.get(code, [])}
-            for code in sample
-        }
-        if price_date in live_by_date:
-            actual = live_by_date[price_date]
-            source = "live"
-            for code in sample:
-                if code in actual and price_date in bars_by_code.get(code, {}):
-                    reference[code] = bars_by_code[code][price_date]
-        else:
-            for code in sample:
-                value = bars_by_code.get(code, {}).get(price_date)
-                if value is not None:
-                    actual[code] = value
-            if price_date in archived:
-                reference = archived[price_date]
-            elif archived:
-                # 当天没有实时/存档时，用最近一个有存档的日期核对“历史源本身”。
-                reference_date = sorted(archived)[-1]
-                nearest = archived[reference_date]
-                for code in sample:
-                    value = bars_by_code.get(code, {}).get(reference_date)
-                    if value is not None and code in nearest:
-                        actual[code] = value
-                        reference[code] = nearest[code]
-        if source == "live" and not reference:
-            raise QuoteBackfillError(f"{price_date} 无法用历史样本核对实时补价，整批不写入")
-        if source == "history" and not reference:
-            raise QuoteBackfillError(
-                f"{day.isoformat()} 无法用实时或已存档收盘价核对，整批不写入"
-            )
-        _compare_samples(
-            actual=actual,
-            reference=reference,
-            codes=sample,
-            price_date=reference_date,
-        )
-        validation_by_date[day.isoformat()] = {
-            "sample_codes": sample,
-            "source": source,
-            "reference_date": reference_date,
-            "tolerance": VALIDATION_TOLERANCE,
-        }
-
-    # 全部日期核对通过后才开始写文件。
-    filled: list[str] = []
-    unfilled: list[dict[str, str]] = []
-    history_for_all: dict[str, list[dict[str, Any]]] | None = None
-    history_errors: dict[str, str] = {}
-    for day in missing:
-        price_date = day.isoformat()
-        rows_by_code: dict[str, dict[str, Any]] = {}
-        if price_date in live_by_date:
-            for code, price in live_by_date[price_date].items():
-                rows_by_code[code] = {
-                    "price": price,
-                    "previous_close": (live_by_code.get(code) or {}).get("previous_close"),
-                }
-        else:
-            if history_for_all is None:
-                history_for_all, history_errors = _fetch_history_many(
-                    codes, min(missing) - timedelta(days=10), max(missing)
-                )
-            for code in codes:
-                bars = {row["date"]: row for row in history_for_all.get(code, [])}
-                bar = bars.get(price_date)
-                if bar is None:
-                    continue
-                rows_by_code[code] = {
-                    "price": bar["close"],
-                    "previous_close": bar.get("previous_close"),
-                }
-        if not rows_by_code:
-            unfilled.append(
-                {
-                    "key": price_date,
-                    "reason": "历史接口没有返回该交易日收盘价",
-                }
-            )
-            continue
-        try:
-            _write_backfill(
-                day=day,
-                rows_by_code=rows_by_code,
-                names=names,
-                manifest=manifest,
-                now=clock,
-                validation=validation_by_date.get(price_date, {}),
-            )
-        except Exception as exc:  # noqa: BLE001 - 单日失败不阻断其余日期
-            unfilled.append({"key": price_date, "reason": f"{type(exc).__name__}: {exc}"})
-            continue
-        filled.append(price_date)
-    return filled, unfilled
-
-
-def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[str, Any]:
-    """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。"""
-    clock = _now(now)
-    manifest = _load_manifest()
-    missing = gap_dates(now=clock, manifest=manifest)
-    latest = latest_snapshot()
+def _refresh_base(missing: list[date], latest: dict[str, Any] | None) -> dict[str, Any]:
+    """刷新结果的基础字段（补缺前后共用）。"""
     latest_date = latest["price_date"] if latest else None
-    expected = expected_price_date(clock)
-    base = {
+    return {
         "gaps_found": len(missing),
         "gaps_filled": 0,
         "unfilled": [],
@@ -693,120 +369,107 @@ def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[
         "rows": len(latest["rows"]) if latest else 0,
         "file": f"quotes-{latest_date}.json" if latest_date else None,
     }
-    if skip_network:
-        return {
-            **base,
-            "status": "skipped",
-            "reason": "skip-network",
-            "unfilled": [
-                {"key": day.isoformat(), "reason": "skip-network"} for day in missing
-            ],
-        }
 
-    filled: list[str] = []
-    unfilled: list[dict[str, str]] = []
-    if missing:
-        try:
-            filled, unfilled = _backfill(clock, missing, manifest)
-        except Exception as exc:  # noqa: BLE001 - 核对失败等要如实记，不写任何文件
-            return {
-                **base,
-                "status": "failed",
-                "reason": "补缺失败",
-                "error": f"{type(exc).__name__}: {exc}",
-                "unfilled": [
-                    {"key": day.isoformat(), "reason": f"{type(exc).__name__}: {exc}"}
-                    for day in missing
-                ],
-            }
-        latest = latest_snapshot()
-        latest_date = latest["price_date"] if latest else None
-        expected = expected_price_date(clock)
-        base.update(
-            {
-                "gaps_filled": len(filled),
-                "unfilled": unfilled,
-                "backfilled": filled,
-                "price_date": latest_date,
-                "rows": len(latest["rows"]) if latest else 0,
-                "file": f"quotes-{latest_date}.json" if latest_date else None,
-            }
-        )
-        if unfilled:
-            reasons = "；".join(f"{item['key']} {item['reason']}" for item in unfilled)
-            return {
-                **base,
-                "status": "failed",
-                "reason": "有缺口未补上",
-                "error": reasons,
-            }
 
-    # 补完缺口后再取最新；非交易日不再提前返回，只看最新日期是否落后。
+def _skipped_result(base: dict[str, Any], keys: list[str]) -> dict[str, Any]:
+    """不联网时的结果：缺口逐条标 skip-network。"""
+    return {
+        **base,
+        "status": "skipped",
+        "reason": "skip-network",
+        "unfilled": [{"key": key, "reason": "skip-network"} for key in keys],
+    }
+
+
+def _backfill_failed(base: dict[str, Any], missing: list[date], exc: Exception) -> dict[str, Any]:
+    """补缺整体失败：每个缺口都记同一条原因，不写任何文件。"""
+    message = f"{type(exc).__name__}: {exc}"
+    return {
+        **base,
+        "status": "failed",
+        "reason": "补缺失败",
+        "error": message,
+        "unfilled": [{"key": day.isoformat(), "reason": message} for day in missing],
+    }
+
+
+def _backfill_base(
+    base: dict[str, Any], *, filled: list[str], unfilled: list[dict[str, str]]
+) -> dict[str, Any]:
+    """补缺成功后的基础字段：以最新快照为准更新。"""
     latest = latest_snapshot()
     latest_date = latest["price_date"] if latest else None
-    expected = expected_price_date(clock)
-    if latest_date is not None and latest_date >= expected:
-        return {
-            **base,
-            "status": "appended" if filled else "skipped",
-            "reason": "补缺后已覆盖预期价格日期" if filled else "已有不早于预期价格日期的快照",
-            "price_date": latest_date,
-            "rows": len(latest["rows"]),
-            "file": f"quotes-{latest_date}.json",
-            "gaps_found": len(missing),
+    base.update(
+        {
             "gaps_filled": len(filled),
             "unfilled": unfilled,
+            "backfilled": filled,
+            "price_date": latest_date,
+            "rows": len(latest["rows"]) if latest else 0,
+            "file": f"quotes-{latest_date}.json" if latest_date else None,
         }
-    if skip_network:
-        return {
-            **base,
-            "status": "skipped",
-            "reason": "skip-network",
-            "unfilled": [
-                {"key": expected, "reason": "skip-network"}
-            ],
-        }
+    )
+    return base
 
-    rows = fetch_quotes(_codes(), now=clock)
-    body = _payload(rows, now=clock)
-    file_name = f"quotes-{body['price_date']}.json"
-    path = LIVE_DIR / file_name
-    existing = next(
+
+def _unfilled_result(base: dict[str, Any], unfilled: list[dict[str, str]]) -> dict[str, Any]:
+    """有缺口没补上：判失败并汇总原因。"""
+    reasons = "；".join(f"{item['key']} {item['reason']}" for item in unfilled)
+    return {**base, "status": "failed", "reason": "有缺口未补上", "error": reasons}
+
+
+def _covered_result(
+    base: dict[str, Any],
+    latest: dict[str, Any],
+    *,
+    filled: list[str],
+    unfilled: list[dict[str, str]],
+) -> dict[str, Any]:
+    """补缺后最新快照已覆盖预期日期：不再抓实时行情。"""
+    latest_date = latest["price_date"]
+    return {
+        **base,
+        "status": "appended" if filled else "skipped",
+        "reason": "补缺后已覆盖预期价格日期" if filled else "已有不早于预期价格日期的快照",
+        "price_date": latest_date,
+        "rows": len(latest["rows"]),
+        "file": f"quotes-{latest_date}.json",
+        "gaps_found": base["gaps_found"],
+        "gaps_filled": len(filled),
+        "unfilled": unfilled,
+    }
+
+
+def _existing_entry(manifest: dict[str, Any], price_date: str) -> dict[str, Any] | None:
+    """清单里同一价格日期的记录。"""
+    return next(
         (
             item
             for item in manifest.get("snapshots") or []
-            if item["price_date"] == body["price_date"]
+            if item["price_date"] == price_date
         ),
         None,
     )
-    if existing is not None:
-        if existing.get("content_hash") != body["content_hash"]:
-            return {
-                **base,
-                "status": "conflict",
-                "reason": f"{body['price_date']} 已有不同内容的行情快照，拒绝覆盖",
-                "price_date": body["price_date"],
-                "rows": len(body["rows"]),
-                "file": file_name,
-            }
-        return {
-            **base,
-            "status": "skipped",
-            "reason": "同一价格日期内容一致",
-            "price_date": body["price_date"],
-            "rows": len(body["rows"]),
-            "file": file_name,
-        }
-    if path.exists():
-        return {
-            **base,
-            "status": "conflict",
-            "reason": f"{file_name} 已存在但不在清单中，拒绝覆盖",
-            "price_date": body["price_date"],
-            "rows": len(body["rows"]),
-            "file": file_name,
-        }
+
+
+def _snapshot_result(
+    base: dict[str, Any], body: dict[str, Any], *, status: str, reason: str
+) -> dict[str, Any]:
+    """实时快照的冲突/跳过结果（不含补缺统计）。"""
+    return {
+        **base,
+        "status": status,
+        "reason": reason,
+        "price_date": body["price_date"],
+        "rows": len(body["rows"]),
+        "file": f"quotes-{body['price_date']}.json",
+    }
+
+
+def _write_live_snapshot(manifest: dict[str, Any], body: dict[str, Any], file_name: str) -> None:
+    """写一个实时行情快照并登记到清单。"""
     LIVE_DIR.mkdir(parents=True, exist_ok=True)
+    path = LIVE_DIR / file_name
     path.write_text(
         json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
     )
@@ -823,21 +486,75 @@ def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[
     )
     manifest["snapshots"].sort(key=lambda item: item["price_date"])
     _write_manifest(manifest)
+
+
+def _live_snapshot_result(
+    clock: datetime,
+    manifest: dict[str, Any],
+    base: dict[str, Any],
+    *,
+    filled: list[str],
+    unfilled: list[dict[str, str]],
+) -> dict[str, Any]:
+    """抓实时行情写新快照；同一天内容一致跳过、内容不同报冲突。"""
+    rows = fetch_quotes(_codes(), now=clock)
+    body = live_payload(rows, now=clock)
+    file_name = f"quotes-{body['price_date']}.json"
+    existing = _existing_entry(manifest, body["price_date"])
+    if existing is not None:
+        if existing.get("content_hash") != body["content_hash"]:
+            return _snapshot_result(
+                base,
+                body,
+                status="conflict",
+                reason=f"{body['price_date']} 已有不同内容的行情快照，拒绝覆盖",
+            )
+        return _snapshot_result(base, body, status="skipped", reason="同一价格日期内容一致")
+    if (LIVE_DIR / file_name).exists():
+        return _snapshot_result(
+            base,
+            body,
+            status="conflict",
+            reason=f"{file_name} 已存在但不在清单中，拒绝覆盖",
+        )
+    _write_live_snapshot(manifest, body, file_name)
     return {
-        **base,
-        "status": "appended",
-        "reason": "新行情快照",
-        "price_date": body["price_date"],
-        "rows": len(body["rows"]),
-        "file": file_name,
-        "gaps_found": len(missing),
+        **_snapshot_result(base, body, status="appended", reason="新行情快照"),
+        "gaps_found": base["gaps_found"],
         "gaps_filled": len(filled),
         "unfilled": unfilled,
     }
 
 
+def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[str, Any]:
+    """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。"""
+    clock = _now(now)
+    manifest = _load_manifest()
+    missing = gap_dates(now=clock, manifest=manifest)
+    base = _refresh_base(missing, latest_snapshot())
+    if skip_network:
+        return _skipped_result(base, [day.isoformat() for day in missing])
+
+    filled: list[str] = []
+    unfilled: list[dict[str, str]] = []
+    if missing:
+        try:
+            filled, unfilled = quote_backfill.fill_missing(
+                _backfill_env(), clock, missing, manifest
+            )
+        except Exception as exc:  # noqa: BLE001 - 核对失败等要如实记，不写任何文件
+            return _backfill_failed(base, missing, exc)
+        base = _backfill_base(base, filled=filled, unfilled=unfilled)
+        if unfilled:
+            return _unfilled_result(base, unfilled)
+
+    latest = latest_snapshot()
+    if latest is not None and latest["price_date"] >= expected_price_date(clock):
+        return _covered_result(base, latest, filled=filled, unfilled=unfilled)
+    return _live_snapshot_result(clock, manifest, base, filled=filled, unfilled=unfilled)
+
+
 __all__ = [
-    "HISTORY_URL",
     "LIVE_DIR",
     "QuoteBackfillError",
     "QuoteError",

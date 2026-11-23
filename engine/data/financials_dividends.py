@@ -188,21 +188,29 @@ def _fiscal_year_from_label(label: str | None) -> int | None:
     return None
 
 
-def build_dividend_book(
-    records: Iterable[DividendRecord],
-    *,
-    as_of: str,
-    require_implemented: bool = True,
-) -> DividendBook:
-    """按财年归集普通分配，并把特别分配与无法归集的部分单独列出。"""
-    records = list(records)
+@dataclass(frozen=True)
+class _DividendPartition:
+    """按类型与财年归集后的分红记录。"""
+
+    all_records: list[DividendRecord]
+    ordinary_by_year: dict[int, list[DividendRecord]]
+    special_by_year: dict[int, list[DividendRecord]]
+    unlabeled_special: list[DividendRecord]
+    unlabeled_ordinary: list[DividendRecord]
+    not_implemented: list[DividendRecord]
+    other_kinds: list[DividendRecord]
+
+
+def _partition_dividends(
+    records: list[DividendRecord], *, as_of: str, require_implemented: bool
+) -> _DividendPartition:
+    """先判类型（普通/特别/其他），再判财年；未实施与缺财年的单独列出。"""
     ordinary_by_year: dict[int, list[DividendRecord]] = {}
     special_by_year: dict[int, list[DividendRecord]] = {}
     unlabeled_special: list[DividendRecord] = []
     unlabeled_ordinary: list[DividendRecord] = []
     not_implemented: list[DividendRecord] = []
     other_kinds: list[DividendRecord] = []
-
     for record in records:
         if record.per_10 < 0:
             raise ValuationError(
@@ -225,7 +233,22 @@ def build_dividend_book(
             continue
         bucket = special_by_year if record.is_special else ordinary_by_year
         bucket.setdefault(fiscal_year, []).append(record)
+    return _DividendPartition(
+        all_records=records,
+        ordinary_by_year=ordinary_by_year,
+        special_by_year=special_by_year,
+        unlabeled_special=unlabeled_special,
+        unlabeled_ordinary=unlabeled_ordinary,
+        not_implemented=not_implemented,
+        other_kinds=other_kinds,
+    )
 
+
+def _year_distributions(
+    ordinary_by_year: dict[int, list[DividendRecord]],
+    special_by_year: dict[int, list[DividendRecord]],
+) -> list[FiscalYearDistribution]:
+    """按财年倒序生成每股合计；特别分红单列，不并入普通 DPS。"""
     years: list[FiscalYearDistribution] = []
     for fiscal_year in sorted(set(ordinary_by_year) | set(special_by_year), reverse=True):
         ordinary = ordinary_by_year.get(fiscal_year, [])
@@ -245,7 +268,13 @@ def build_dividend_book(
                 ),
             )
         )
+    return years
 
+
+def _ltm_paid(
+    records: list[DividendRecord], as_of: str
+) -> tuple[float | None, tuple[str, str] | None]:
+    """过去十二个月实际支付（按除权日滚动）与统计窗口。"""
     window_start = _shift_year(as_of, -1)
     paid = [
         r
@@ -253,7 +282,17 @@ def build_dividend_book(
         if r.implemented_basis(as_of) is not None and r.ex_date and window_start < r.ex_date <= as_of
     ]
     ltm = sum(r.per_share for r in paid) if paid else None
+    return ltm, ((window_start, as_of) if paid else None)
 
+
+def _dividend_notes(
+    *,
+    unlabeled_special: list[DividendRecord],
+    unlabeled_ordinary: list[DividendRecord],
+    other_kinds: list[DividendRecord],
+    not_implemented: list[DividendRecord],
+) -> tuple[str, ...]:
+    """口径说明与各类排除项的数量，随账本一起给出。"""
     notes = [
         "财年合计 = 该财年内「年度分红 + 中期/季度分配」的每股派息之和；两者不重复计入。",
         "特别分红单列，不进入可持续 DPS 序列，也不外推为未来普通股息。",
@@ -275,15 +314,35 @@ def build_dividend_book(
         notes.append(
             f"{len(not_implemented)} 条记录尚未实施，不计入已支付与财年合计（单列可查）。"
         )
+    return tuple(notes)
+
+
+def build_dividend_book(
+    records: Iterable[DividendRecord],
+    *,
+    as_of: str,
+    require_implemented: bool = True,
+) -> DividendBook:
+    """按财年归集普通分配，并把特别分配与无法归集的部分单独列出。"""
+    partition = _partition_dividends(
+        list(records), as_of=as_of, require_implemented=require_implemented
+    )
+    years = _year_distributions(partition.ordinary_by_year, partition.special_by_year)
+    ltm, window = _ltm_paid(partition.all_records, as_of)
     return DividendBook(
         years=tuple(years),
-        unlabeled_special=tuple(unlabeled_special),
-        unlabeled_ordinary=tuple(unlabeled_ordinary),
-        excluded_not_implemented=tuple(not_implemented),
-        excluded_other_kinds=tuple(other_kinds),
+        unlabeled_special=tuple(partition.unlabeled_special),
+        unlabeled_ordinary=tuple(partition.unlabeled_ordinary),
+        excluded_not_implemented=tuple(partition.not_implemented),
+        excluded_other_kinds=tuple(partition.other_kinds),
         ltm_paid_per_share=ltm,
-        ltm_window=(window_start, as_of) if paid else None,
-        notes=tuple(notes),
+        ltm_window=window,
+        notes=_dividend_notes(
+            unlabeled_special=partition.unlabeled_special,
+            unlabeled_ordinary=partition.unlabeled_ordinary,
+            other_kinds=partition.other_kinds,
+            not_implemented=partition.not_implemented,
+        ),
     )
 
 
