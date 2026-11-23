@@ -206,3 +206,34 @@
 - 拆分时按 §6 删了 3 处死代码：`_backfill` 第一次样本历史取数的 `history_errors` 从未被使用（现在只在“取不到任何收盘价”的失败原因里附上失败明细，正常路径输出不变）；`refresh` 里第二个 `if skip_network:` 分支不可达（前面已提前返回）；补缺后重算的 `expected` 未被使用。算法与正常路径输出未变，全套 424 passed 佐证。
 - `engine/data/facts.py:validate` 被 quality.py 记 6 层嵌套，是 if/elif 链被计数器逐级相加（既有代码，未动）。
 - 命令：`./update --check` 无问题；`./update --annual --dry-run` 首行计划、随后 [1/5]–[4/5]。按任务卡未跑真实联网演练（交验收方）。
+
+## T3 监测包改名 engine/monitor 并去屎山
+提交：9075a9b
+改了：
+- engine/monitoring/ → engine/monitor/（16 个文件整包改名，删旧包、不留转发壳；engine/、tests/、tools/ 的 import 全部改新路径）
+- engine/monitor/sources.py +201/−314（703 → 590 行；`_pledge` 120 行拆成 `_pledge`/`_pledge_from_committed`/`_pledge_from_announcements`/`_latest_pledge`；2 处 ≥10 行重复的 `classify_event` 调用合并为 `_classified`；`_sina_events` 拆出 `_sina_list_rows`（嵌套 5 → 3/2 层）；删 2 个未使用 URL 常量；已提交快照读取移入新模块）
+- engine/monitor/snapshots.py +135/−0（新增：三池当前快照、治理表（质押/审计/处罚）、股本与取数日期的只读实现，原属 sources.py）
+- engine/monitor/pledge.py +147/−0（新增：质押基准日、明细日期解析、股东名归一、基准日后新旧比较，原属 sources.py）
+- engine/monitor/classify.py +163/−70（311 → 404 行；`classify_event` 108 → 71 行，拆出 `_decide`/`_pending_basis`/`_tally`/`_identity`；删未使用的 `clean` 局部变量）
+- engine/monitor/redline.py +110/−85（266 → 291 行；`evaluate_member` 94 → 29 行、嵌套 5 → 0，拆出 `_penalty_findings`/`_audit_findings`/`_pledge_findings`）
+- engine/monitor/bank_inputs.py +236/−207（207 → 236 行；`refresh_inputs` 112 → 47 行，拆出 `_refresh_row`/`_write_roe_fields`/`_write_inputs`；`_write_json`/`_num` 移到共用位置）
+- engine/monitor/batch.py +113/−82（346 → 377 行；`build_earnings_snapshot` 123 → 75 行，拆出 `_write_new_statements`/`_switch_pointer`/`_updated_build_stats`）
+- engine/monitor/scanner.py +68/−58（229 → 239 行；`run_scan` 91 → 54 行，拆出 `_exclusion_entries`/`_scan_record`/`_notify_hits`）
+- engine/monitor/earnings.py +74/−50（257 → 281 行；`run_due_earnings` 85 → 61 行，拆出 `_apply_season`/`_next_seasons`）
+- engine/monitor/changes.py +3/−8、conclusions.py +5/−10、ledger.py +6/−10、earnings_source.py +3/−4、notify.py +1/−1、__init__.py +1/−1、pools.py +1/−1、models.py 0、policy.py 0（删 `_now`、改时钟来源；notify 删未使用的 `Sequence`）
+- engine/data/jsonio.py +23/−0（新增：`write_json`，清单 JSON 的唯一写入实现）
+- engine/data/numeric.py +14/−0（新增 `optional_float`，并入原 bank_inputs 的 `_num` 语义）
+- engine/data/daily_update.py +6/−11、hstech.py +4/−10、index_series.py +5/−10、quotes.py +7/−12、trading_days.py +2/−7（删 `_now`/`TZ`/`ZoneInfo`，改走 engine/clock.now）
+- engine/ask/service.py +4/−12（删 `_now`/`TZ`/`ZoneInfo`，统一 engine/clock.now）
+- engine/pools/collect.py +5/−5、tools/update.py +1/−1、tools/run_monitoring.py +5/−5、tests/test_monitoring.py +13/−13、tests/test_monitoring_rework.py +8/−8、tests/test_pools_rebuild.py +2/−2（只改 import）
+净增减：engine 22,001 → 22,370（+369）
+自检：最大文件 590 行（engine/monitor/sources.py；engine 全域最大仍是 engine/ask/service.py 2,140 行，归 T4）；最大函数 79 行（engine/monitor/conclusions.py:refresh_conclusions；engine 全域最大仍是 engine/ask/service.py:_bank_card 132 行，归 T4）；quality.py 重复窗口 0（engine/monitor 范围；engine 全域 3 个全在 engine/ask/service.py，归 T4）；本任务测试 74 个通过
+没做/存疑：
+- 两个数据相关失败（既有，与本次改动无关）：`tests/test_index_line.py::test_three_csi_indices_have_official_pe_series_only` 与 `tests/test_approval_and_hstech.py::test_csi_pe_series_unchanged`。工作区每日自动更新（未提交）已把 `data/series/` 追加到 2026-11-23，断言仍指向 11-20 冻结序列；在 HEAD 数据的临时副本（git worktree，不含未提交数据）上换上本次 engine 跑这两个文件 **18 passed**，而把本次 engine 换成 HEAD engine 在同一副本上也是 18 passed，说明失败只来自未提交数据。全套 424 个中 422 通过。工作区 `data/` 按任务卡未回滚、未提交。
+- 时钟口径的一处「行为变化」（任务卡第 3 条要求的统一）：14 份 `_now()` 原来直接 `datetime.now(TZ)`、不认 `INVESTMENT_SYSTEM_TODAY`；现在全部走 `engine/clock.now`，测试/复现时日期覆盖会生效。`engine/monitor/earnings.py` 里 2 处 `date.today()`（`applied_seasons` 与 `change_entry` 的默认值）也是同一口径问题，一并改成同一时钟；正常调用都显式传日期，路径不变。
+- 新增 `engine/data/jsonio.py` 不在任务卡「只动」清单的文件之内，但任务卡第 3 条明确要求「`_write_json` 只留一份放 engine/data」；若验收方要求放到别处或并入既有文件，请指出，改动很小。`engine/monitor/snapshots.py`、`engine/monitor/pledge.py` 在改名后的包内。
+- 按 §6 删的死代码：`evaluate_member` 里未使用的 `red_lines` 与 `penalty_rule`（后者原本会触发 `red_line("penalty")` 校验）、`classify_event` 里未使用的 `clean`、sources.py 未使用的 `SINA_DETAIL`/`CONTROLLER_URL`、notify.py 未使用的 `Sequence`。判定逻辑与输出未变。
+- `tools/run_monitoring.py` 仍有第 15 份 `_now`（不在 engine 内，任务卡写「engine 里全部 `_now()` 删掉」，且 T5 会删掉 tools/）；若要一并改，请点头。
+- `docs/维护说明.md:113` 仍写 `engine/monitoring/classify.py`；任务卡只允许动 engine/，文档按计划归 T7。
+- 命令：`./update --check` 无问题（problems: []）。`./update --scan --dry-run` 这个命令不存在（任务卡写「若有」），未跑；也未跑任何联网演练（`tools/run_monitoring.py scan --dry-run` 会真实联网，按任务卡第 4 条交验收方）。
+- 行数 +369 全部来自拆函数与新增模块的 def/文档/空行，没有新增功能；engine/monitor 由 16 文件 3,438 行变为 18 文件 3,804 行，仍高于 §1 参考上限 1,800（不删功能压不下去，原因同 T2a/T2b）。
