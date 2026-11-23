@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from engine.forward import hstech, quotes, series
+from engine.data import hstech, index_series, quotes
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -75,7 +75,7 @@ def scan_gaps(now: datetime | None = None) -> list[dict[str, Any]]:
     clock = _now(now)
     output: list[dict[str, Any]] = []
     scanners = (
-        ("official_series", series.gaps),
+        ("official_series", index_series.gaps),
         ("quotes", quotes.gaps),
         ("hstech_monthly", hstech.gaps),
     )
@@ -180,7 +180,7 @@ def run(
         steps.append(
             _step(
                 "official_series",
-                lambda: series.refresh_official_series(now=clock, skip_network=skip_network),
+                lambda: index_series.refresh_official_series(now=clock, skip_network=skip_network),
             )
         )
     steps.extend(

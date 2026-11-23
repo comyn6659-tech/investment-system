@@ -26,7 +26,7 @@ from engine.ask.service import (
     QUALITY_REPORT,
     AskService,
 )
-from engine.forward import quotes
+from engine.data import quotes
 from engine.ledger.conclusions import (
     FORMAL_CONCLUSIONS,
     ConclusionLedger,

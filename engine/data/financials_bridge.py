@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from engine.financials.annual import AnnualFinancials, FinancialHistory
+from engine.data.financials_annual import AnnualFinancials, FinancialHistory
 from engine.valuation import errors as e
 from engine.valuation.errors import ValuationError
 

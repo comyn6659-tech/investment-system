@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from engine.data.snapshot import Snapshot
-from engine.financials.annual import load_annual_history
+from engine.data.financials_annual import load_annual_history
 from engine.valuation import reason_codes as rc
 from engine.valuation.policy import EquityPolicy
 

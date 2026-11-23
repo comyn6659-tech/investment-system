@@ -6,9 +6,9 @@ import statistics
 from typing import Any
 
 from engine.data.snapshot import Snapshot
-from engine.financials.annual import FinancialHistory, load_annual_history, load_dividend_records
-from engine.financials.bridge import build_fcff_bridge
-from engine.financials.dividends import DividendBook, build_dividend_book
+from engine.data.financials_annual import FinancialHistory, load_annual_history, load_dividend_records
+from engine.data.financials_bridge import build_fcff_bridge
+from engine.data.financials_dividends import DividendBook, build_dividend_book
 from engine.valuation import grading
 from engine.valuation.approximations import approximations
 from engine.valuation import reason_codes as rc
@@ -514,7 +514,7 @@ def evaluate_company(
 def _payout_stats(
     book: DividendBook, history: FinancialHistory, shares: float | None,
 ) -> tuple[float | None, float | None, int, float | None]:
-    from engine.financials.dividends import par_value, year_shares
+    from engine.data.financials_dividends import par_value, year_shares
     base_year = history.latest.fiscal_year if history.latest is not None else None
     par = par_value(history, base_year) if base_year is not None else None
     pays: list[float] = []

@@ -16,8 +16,8 @@ import math
 
 import pytest
 
-from engine.financials.annual import AnnualFinancials
-from engine.financials.dividends import DividendRecord, build_dividend_book
+from engine.data.financials_annual import AnnualFinancials
+from engine.data.financials_dividends import DividendRecord, build_dividend_book
 from engine.valuation.model import DividendDrivers, value_dividend
 from engine.valuation.model import (
     TerminalValue,

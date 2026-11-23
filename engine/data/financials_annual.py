@@ -1,7 +1,7 @@
 """从快照事实整理出「按财年」的财务画像，供桥接与模型使用。
 
 只取年报（12-31）作为年度基准：季度累计数不在此处年化，需要 TTM 的地方走
-`financials/periods.py`。每个字段都保留状态与来源，缺失就是缺失。
+`financials_periods.py`。每个字段都保留状态与来源，缺失就是缺失。
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Any
 from engine.data.facts import DataStatus
 from engine.data.facts import Fact
 from engine.data.snapshot import Snapshot
-from engine.financials.periods import ANNUAL, parse_period
+from engine.data.financials_periods import ANNUAL, parse_period
 
 # 年度画像需要的字段 → 事实后缀
 _ANNUAL_FIELDS = (
@@ -190,7 +190,7 @@ def load_annual_history(snapshot: Snapshot) -> FinancialHistory:
 # --- 分红记录适配 -----------------------------------------------------------
 def load_dividend_records(snapshot: Snapshot) -> list[Any]:
     """把快照里 `div.*.per_10` 事实转换成 DividendRecord。"""
-    from engine.financials.dividends import DividendRecord
+    from engine.data.financials_dividends import DividendRecord
 
     records: list[DividendRecord] = []
     for fact in snapshot.facts:

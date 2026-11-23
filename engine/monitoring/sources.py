@@ -1,7 +1,8 @@
 """红线监测的真实取数源（东方财富公开接口），每次直接取数，不读也不写缓存。
 
-只用 Python 标准库（urllib）；接口失败不抛到全表：对应项记入 `GovernanceFacts.failures`，
-由扫描记「本周未完成」。所有判定与建池共用 `engine.monitoring.classify`。
+联网请求与重试统一走 `engine.data.http`；接口失败不抛到全表：对应项记入
+`GovernanceFacts.failures`，由扫描记「本周未完成」。所有判定与建池共用
+`engine.monitoring.classify`。
 """
 
 from __future__ import annotations
@@ -10,16 +11,12 @@ import gzip
 import csv
 import json
 import re
-import threading
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.data.http import get_json, get_text as _get_text, retry_call
 from engine.monitoring.classify import classify_event, load_review, strip_tags
 from engine.monitoring.models import GovernanceFacts, PenaltyEvent
 from engine.monitoring.redline import audit_years
@@ -37,7 +34,6 @@ POOL_DIRS = {
     "income": ROOT / "data" / "income-pool",
     "bank": ROOT / "data" / "bank-pool",
 }
-UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 ANNOUNCE_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 CONTENT_URL = "https://np-cnotice-stock.eastmoney.com/api/content/ann"
 AUDIT_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbAjaxNew"
@@ -72,11 +68,6 @@ def _norm_name(name: str | None) -> str:
         .replace("—", "-")
         .replace("–", "-")
     )
-
-
-_THROTTLE_LOCK = threading.Lock()
-_LAST_REQUEST = [0.0]
-_MIN_INTERVAL = 0.18
 
 
 def _pledge_base_day(
@@ -134,57 +125,6 @@ def committed_snapshot_dates() -> dict[str, str]:
             if code:
                 output.setdefault(code, as_of)
     return output
-
-
-def _throttle() -> None:
-    with _THROTTLE_LOCK:
-        wait = _MIN_INTERVAL - (time.monotonic() - _LAST_REQUEST[0])
-        if wait > 0:
-            time.sleep(wait)
-        _LAST_REQUEST[0] = time.monotonic()
-
-
-def get_json(
-    url: str,
-    params: dict[str, str],
-    *,
-    timeout: int = 30,
-    tries: int = 3,
-) -> dict[str, Any]:
-    query = urllib.parse.urlencode(params)
-    last: Exception | None = None
-    for attempt in range(tries):
-        _throttle()
-        try:
-            request = urllib.request.Request(f"{url}?{query}", headers={"User-Agent": UA})
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            if isinstance(payload, dict):
-                return payload
-            raise RuntimeError("接口返回不是对象")
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            if "567" in str(exc):
-                raise
-            if "429" in str(exc):
-                time.sleep(4.0 * (attempt + 1))
-            else:
-                time.sleep(0.8 * (attempt + 1))
-    raise RuntimeError(f"请求失败（重试 {tries} 次）：{url}：{last}")
-
-
-def _get_text(url: str, *, timeout: int = 45, tries: int = 3, encoding: str = "utf-8") -> str:
-    last: Exception | None = None
-    for attempt in range(tries):
-        _throttle()
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.read().decode(encoding, errors="ignore")
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            time.sleep(0.8 * (attempt + 1))
-    raise RuntimeError(f"请求失败（重试 {tries} 次）：{url}：{last}")
 
 
 def _parse_day(value: Any, *, as_of: date | None = None) -> date | None:
@@ -705,18 +645,17 @@ class EastmoneySource:
 
     def _pledge_rows_checked(self, code: str, failures: dict[str, str]) -> tuple[list[dict], bool]:
         """本次扫描内重试 3 次；仍失败记未完成，不用旧数据补成通过。"""
-        last: Exception | None = None
-        for attempt in range(3):
-            try:
-                return self._pledge_rows(code), True
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-                if attempt < 2:
-                    time.sleep(0.2 * (attempt + 1))
-        failures["pledge"] = (
-            f"质押明细请求连续失败（重试 3 次）：{type(last).__name__ if last else 'RuntimeError'}: {last}"
-        )
-        return [], False
+        try:
+            # 单只股票的一次请求，失败会记入 failures；与建池前一致，任何异常都重试 3 次。
+            return retry_call(
+                lambda: self._pledge_rows(code),
+                attempts=3,
+                delays=(0.2, 0.4),
+                retry_when=lambda exc: True,
+            ), True
+        except Exception as exc:  # noqa: BLE001 - 仍失败只记未完成，不中断全表
+            failures["pledge"] = f"质押明细请求连续失败（重试 3 次）：{type(exc).__name__}: {exc}"
+            return [], False
 
     def _pledge_rows(self, code: str) -> list[dict]:
         payload = get_json(

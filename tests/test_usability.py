@@ -13,8 +13,8 @@ import pytest
 
 from engine.ask.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
 from engine.ask.service import AskService
-from engine.forward import update
-from engine.forward.calendar import is_trading_day
+from engine.data import daily_update as update
+from engine.data.trading_calendar import is_trading_day
 from engine.pools.tables import read_table
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -387,7 +387,7 @@ def test_zr1_industrial_bank_hand_calculation_with_decline():
 
 
 def test_zr2_implicit_return_formula_and_card_line(monkeypatch):
-    from engine.forward import quotes
+    from engine.data import quotes
 
     policy, equity_policy, macro, inputs, value_bank = _bank_v2_fixture()
     out = value_bank(inputs["600036"], policy, equity_policy, macro)

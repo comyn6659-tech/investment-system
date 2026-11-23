@@ -23,7 +23,7 @@ from engine.valuation.evidence import (
     decide,
 )
 from engine.valuation.evidence import AnnualPoint, BusinessEvidence, Segment
-from engine.financials.periods import parse_period
+from engine.data.financials_periods import parse_period
 from engine.valuation.errors import ValuationError
 
 ROOT = Path(__file__).resolve().parent.parent

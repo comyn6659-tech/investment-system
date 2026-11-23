@@ -13,8 +13,9 @@ import pytest
 
 from engine.ask.service import AskService
 from engine.data.snapshot import stable_digest
-from engine.forward import quotes, retry, series, update
-from engine.series.models import FREQ_DAILY
+from engine.data import daily_update as update, index_series as series, quotes
+from engine.data import http as net
+from engine.data.series_store import FREQ_DAILY
 
 TZ = ZoneInfo("Asia/Singapore")
 SATURDAY = datetime(2026, 11, 21, 10, 0, tzinfo=TZ)
@@ -195,7 +196,7 @@ def test_b4_retry_three_attempts_then_success_and_four_failures():
             raise http.client.IncompleteRead(b"x", 1)
         return "ok"
 
-    assert retry.retry_call(flaky, sleep=lambda _seconds: None) == "ok"
+    assert net.retry_call(flaky, sleep=lambda _seconds: None) == "ok"
     assert len(calls) == 3
 
     calls.clear()
@@ -205,7 +206,7 @@ def test_b4_retry_three_attempts_then_success_and_four_failures():
         raise ConnectionResetError("reset")
 
     with pytest.raises(ConnectionResetError):
-        retry.retry_call(broken, sleep=lambda _seconds: None)
+        net.retry_call(broken, sleep=lambda _seconds: None)
     assert len(calls) == 4
 
 
@@ -214,7 +215,7 @@ def test_b6_update_log_has_gap_counts_and_remaining_list(tmp_path, monkeypatch):
     gap = {"kind": "quotes", "key": "2026-11-20", "label": "全市场行情", "detail": "缺"}
     monkeypatch.setattr(update, "scan_gaps", lambda now=None: [gap])
     monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
-    monkeypatch.setattr(update.series, "refresh_official_series", lambda **kwargs: {"status": "ok"})
+    monkeypatch.setattr(update.index_series, "refresh_official_series", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
 

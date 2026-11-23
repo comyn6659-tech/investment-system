@@ -2,7 +2,7 @@
 
 官方指数单张（月度 PDF）提供当前市盈率与股息率，不提供市净率；官方没有
 HSTECH 的估值历史文件。因此这里按月记录官方月度快照，不做分位、信号或回测。
-数据源、解析口径与 `tools/build_hstech_data.py` 一致。
+数据源与解析口径沿用既有已提交记录，不做重新解释。
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from engine.forward.gaps import completed_months
-from engine.forward.retry import retry_call
+from engine.data.trading_days import completed_months
+from engine.data.http import retry_call
 
 TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent

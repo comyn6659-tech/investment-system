@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from engine.forward.calendar import is_trading_day, previous_trading_day
+from engine.data.trading_calendar import is_trading_day, previous_trading_day
 
 TZ = ZoneInfo("Asia/Singapore")
 LOOKBACK_TRADING_DAYS = 30

@@ -9,8 +9,8 @@ from __future__ import annotations
 import statistics
 from typing import Any, Callable
 
-from engine.financials.annual import AnnualFinancials, FinancialHistory
-from engine.financials.dividends import DividendBook, par_value, year_shares
+from engine.data.financials_annual import AnnualFinancials, FinancialHistory
+from engine.data.financials_dividends import DividendBook, par_value, year_shares
 from engine.valuation.company import CompanyInputs
 from engine.valuation.errors import PolicyModelError
 from engine.valuation.policy import EquityPolicy

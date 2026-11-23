@@ -399,7 +399,7 @@ def load_evidence(
     stamp = as_of or _default_batch_as_of()
     annual = []
     if snapshot is not None:
-        from engine.financials.annual import load_annual_history
+        from engine.data.financials_annual import load_annual_history
 
         history = load_annual_history(snapshot)
         for year in sorted(history.years, key=lambda item: item.fiscal_year):

@@ -31,10 +31,10 @@ from engine.ask.plain import condition_labels, cycle_text, reason_plain, record_
 from engine.ask.resolve import Target, TargetIndex
 from engine.clock import now as clock_now
 from engine.valuation import reason_codes as rc
-from engine.forward import quotes, update
+from engine.data import daily_update, quotes
 from engine.valuation import bank as bank_history
 from engine.valuation.bank import append_bank_formal, valuation_for as bank_valuation_for
-from engine.forward.calendar import is_trading_day
+from engine.data.trading_calendar import is_trading_day
 from engine.valuation.conclusion import build_policy_conclusion
 from engine.ledger.conclusions import ConclusionConflict, ConclusionLedger
 from engine.ledger import trace as policy_trace
@@ -295,8 +295,8 @@ class AskService:
                     "status": "skipped",
                     "reason": "非交易日，跳过自动更新",
                 }
-            elif not update.should_attempt(self.clock):
-                state = update.last_run()
+            elif not daily_update.should_attempt(self.clock):
+                state = daily_update.last_run()
                 note = {
                     "attempted": False,
                     "status": state.get("status"),
@@ -308,7 +308,7 @@ class AskService:
 
                 def worker() -> None:
                     try:
-                        result["payload"] = update.run(now=self.clock, light=True)
+                        result["payload"] = daily_update.run(now=self.clock, light=True)
                     except Exception as exc:  # noqa: BLE001
                         result["error"] = f"{type(exc).__name__}: {exc}"
 
@@ -549,7 +549,7 @@ class AskService:
 
     # --- 卡片：状态 ---------------------------------------------------------
     def _latest_text_series(self, instrument_id: str, metric: str) -> tuple[str | None, str | None]:
-        from engine.series.models import FREQ_DAILY, SeriesStore
+        from engine.data.series_store import FREQ_DAILY, SeriesStore
 
         store = SeriesStore(ROOT / "data" / "series")
         item = store.find(instrument_id, metric, frequency=FREQ_DAILY)
@@ -575,7 +575,7 @@ class AskService:
                 json.loads(line) for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines() if line
             ]
         hstech_latest = hstech_rows[-1] if hstech_rows else None
-        state = update.last_run()
+        state = daily_update.last_run()
         policy = self.policy
         approval = policy.data.get("approval") or {}
         q_policy = json.loads(QUALITY_POLICY.read_text(encoding="utf-8")).get("approval") or {}

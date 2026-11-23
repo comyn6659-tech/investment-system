@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.forward import hstech, quotes, series, update
+from engine.data import daily_update as update, hstech, index_series as series, quotes
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Singapore")
@@ -113,7 +113,7 @@ def test_hstech_ledger_has_monthly_record():
 def test_update_light_skips_heavy_series_and_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
     monkeypatch.setattr(
-        update.series, "refresh_official_series", lambda **kwargs: {"status": "ok", "indices": []}
+        update.index_series, "refresh_official_series", lambda **kwargs: {"status": "ok", "indices": []}
     )
     monkeypatch.setattr(
         update.quotes,
@@ -136,7 +136,7 @@ def test_update_failure_does_not_block_other_steps(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
     monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
     monkeypatch.setattr(
-        update.series,
+        update.index_series,
         "refresh_official_series",
         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("network down")),
     )

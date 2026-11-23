@@ -19,7 +19,8 @@ from engine.monitoring.batch import BALANCE_COLUMNS, CASHFLOW_COLUMNS, INCOME_CO
 from engine.monitoring.earnings_source import EastmoneyEarningsSource
 from engine.monitoring.models import GovernanceFacts
 from engine.monitoring.redline import audit_years
-from engine.monitoring.sources import EastmoneySource, get_json
+from engine.data.http import get_json
+from engine.monitoring.sources import EastmoneySource
 from engine.pools.progress import progress
 from engine.pools.tables import read_table, write_table
 

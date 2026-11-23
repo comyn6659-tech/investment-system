@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine.monitoring.batch import STATEMENT_KINDS
-from engine.monitoring.sources import get_json
+from engine.data.http import get_json
 
 TZ = ZoneInfo("Asia/Singapore")
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"

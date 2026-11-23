@@ -10,6 +10,7 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -97,13 +98,26 @@ def _report_with_extras(
     return report
 
 
-def run_pool(kind: str, *, dry_run: bool = False, no_ledger: bool = False) -> int:
-    """跑一个池：写报告并追加账本；dry_run 只预览账本写入。"""
+def run_pool(
+    kind: str,
+    *,
+    dry_run: bool = False,
+    no_ledger: bool = False,
+    begin_step: Callable[[int], None] | None = None,
+) -> int:
+    """跑一个池：筛选 → 写报告 → 追加账本；dry_run 只预览账本写入。
+
+    `begin_step` 供年度重跑使用：筛选、报告、账本三处真正开始时各回调一次，
+    由调用方打印 `[n/5]`。
+    """
+    begin = begin_step or (lambda index: None)
     spec = POOLS[kind]
     manifest, snapshot, companies, policy = load_pool(kind)
+    begin(2)
     run = evaluate_pool(
         companies, policy, as_of=snapshot["as_of"], snapshot_id=snapshot["snapshot_id"]
     )
+    begin(3)
     report = _report_with_extras(kind, run, policy, snapshot, companies, manifest)
     report_path = spec.directory / "report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,6 +131,7 @@ def run_pool(kind: str, *, dry_run: bool = False, no_ledger: bool = False) -> in
         f"待定 {counts['pending']}，范围外 {counts['out_of_scope']}"
     )
     progress(f"报告：{report_path}")
+    begin(4)
     if no_ledger:
         return 0
     return ledger.append(spec.ledger_path, run, pool=kind, dry_run=dry_run)
@@ -135,7 +150,7 @@ def check_all() -> list[str]:
 
 
 def annual_steps() -> list[str]:
-    """年度重跑的五步（dry-run 只打印，不抓数据）。"""
+    """年度重跑的五个步骤，每步真正开始时才打印一行。"""
     return [
         "[1/5] 抓取最新数据：三大报表、分红、行业、治理三项、银行专项指标",
         "[2/5] 生成新快照目录（三池各一份，旧快照保留）",
@@ -148,31 +163,46 @@ def annual_steps() -> list[str]:
 def run_annual(*, dry_run: bool = False, rehearse: bool = False) -> int:
     """年度重跑三池：抓新数据 → 生成新快照 → 筛选 → 报告 → 追加账本。
 
-    进度每行带 HH:MM:SS；结束时报告从本命令开始算起的总用时。
+    开头只打印一行计划；之后每一步真正开始时才打印 `[n/5]`，预演不追加账本
+    （不打印第 5 步）。进度每行带 HH:MM:SS；结束时报告从本命令开始算起的总用时。
     """
     started = time.monotonic()
-    for line in annual_steps():
-        progress(line)
+    steps = annual_steps()
+    progress("计划：抓取数据 → 新快照 → 筛选 → 报告 → 追加账本（预演不追加）")
     if dry_run:
+        for line in steps[:4]:
+            progress(line)
         progress(f"dry-run：未执行；总用时 {duration_text(time.monotonic() - started)}。")
         return 0
     from engine.pools import rebuild
 
     clock = datetime.now(TZ)
-    source = rebuild.MarketSource(now=clock)
     if rehearse:
+        for line in steps[:3]:
+            progress(line)
         rebuild.rehearse_all(POOLS, clock=clock)
         progress(
             "rehearse：未写账本、未切换快照；"
             f"总用时 {duration_text(time.monotonic() - started)}。"
         )
         return 0
+    source = rebuild.MarketSource(now=clock)
+    printed: set[int] = set()
+
+    def begin(index: int) -> None:
+        """第 index 步（0 起算）第一次真正开始时打印一行 `[n/5]`。"""
+        if index not in printed:
+            printed.add(index)
+            progress(steps[index])
+
     for kind in POOL_ORDER:
         spec = POOLS[kind]
         progress(f"—— {spec.title} ——")
+        begin(0)
+        begin(1)
         result = rebuild.rebuild_pool(spec, source, clock=clock, switch=True)
         progress(f"新快照：{result.directory.name}；治理候选 {result.candidates} 家")
-        code = run_pool(kind)
+        code = run_pool(kind, begin_step=begin)
         if code:
             progress(f"年度重跑中止；总用时 {duration_text(time.monotonic() - started)}。")
             return code
