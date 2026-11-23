@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from engine.ask.bank_cards import bank_card
+from engine.ask.stock_cards import evaluate_stock, write_conclusion
 from engine.clock import now as clock_now
 from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.monitor.ledger import MonitoringStore
@@ -45,11 +47,11 @@ def formal_latest(ledger_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _stock_change(service: Any, code: str, old: str) -> dict[str, Any]:
-    result = service._evaluate_stock(code, write_ledger=False)
+    result = evaluate_stock(service, code, write_ledger=False)
     new = str((result.get("block") or {}).get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
-    outcome = service._write_ledger(result["record"], code)
+    outcome = write_conclusion(service, result["record"], code)
     return {
         "code": code,
         "changed": True,
@@ -73,7 +75,7 @@ def _bank_change(service: Any, code: str, old: str) -> dict[str, Any]:
     new = str(valuation.get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
-    card = service._bank_card(target)
+    card = bank_card(service, target)
     return {
         "code": code,
         "changed": True,

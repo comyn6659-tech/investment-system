@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.ask.service import AskService
+from engine.ask.stock_cards import stock_card
 from engine.monitor import scanner
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.models import GovernanceFacts, Member, PenaltyEvent
@@ -460,10 +461,12 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
     )
     service._batch = BatchStore(build.directory)
 
+    import engine.monitor.conclusions as conclusions_module
+
     monkeypatch.setattr(
-        service,
-        "_evaluate_stock",
-        lambda code, write_ledger=True: _fake_result("candidate_buy_point"),
+        conclusions_module,
+        "evaluate_stock",
+        lambda service, code, write_ledger=True: _fake_result("candidate_buy_point"),
     )
     first = refresh_conclusions(
         service=service, store=store, now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ)
@@ -476,9 +479,9 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
     assert any(item["type"] == "结论变化" for item in store.changes())
 
     monkeypatch.setattr(
-        service,
-        "_evaluate_stock",
-        lambda code, write_ledger=True: _fake_result("undetermined"),
+        conclusions_module,
+        "evaluate_stock",
+        lambda service, code, write_ledger=True: _fake_result("undetermined"),
     )
     second = refresh_conclusions(
         service=service, store=store, now=datetime(2027, 5, 7, 18, 30, tzinfo=TZ)
@@ -511,7 +514,7 @@ def test_m3_missing_report_note_on_card(tmp_path, monkeypatch):
         monitoring=MonitoringStore(tmp_path),
     )
     service._batch = BatchStore(build.directory)
-    import engine.ask.service as ask_module
+    import engine.ask.stock_cards as ask_module
 
     monkeypatch.setattr(
         ask_module.policy_trace,
@@ -534,7 +537,7 @@ def test_m3_missing_report_note_on_card(tmp_path, monkeypatch):
             "sha256": "0" * 64,
         },
     )
-    card = service._stock_card(service.target_index.match("000333"))
+    card = stock_card(service, service.target_index.match("000333"))
     assert "财报未更新" in card["markdown"]
 
 

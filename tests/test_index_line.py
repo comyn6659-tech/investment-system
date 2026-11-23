@@ -13,7 +13,8 @@ import pytest
 
 from engine.ask import index_line
 from engine.ask.index_bands import band_for
-from engine.ask.service import ETF_REPLY, AskService
+from engine.ask.formatting import ETF_REPLY
+from engine.ask.service import AskService
 from engine.data.series_store import FREQ_DAILY, METRIC_OFFICIAL_PE_ROLLING, SeriesStore
 
 ROOT = Path(__file__).resolve().parent.parent

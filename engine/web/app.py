@@ -18,14 +18,10 @@ from engine.ask.company_type import ordered_types
 from engine.ask import index_line
 from engine.ask.intent import Intent
 from engine.ask.plain import cycle_text
-from engine.ask.service import (
-    BANK_REPORT,
-    CONCLUSION_LABELS,
-    INCOME_REPORT,
-    POOL_LABELS,
-    QUALITY_REPORT,
-    AskService,
-)
+from engine.ask import bank_cards, pool_cards, status_cards, stock_cards
+from engine.ask.formatting import CONCLUSION_LABELS, POOL_LABELS
+from engine.ask.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
+from engine.ask.service import AskService
 from engine.data import quotes
 from engine.ledger.conclusions import (
     FORMAL_CONCLUSIONS,
@@ -137,7 +133,7 @@ class WebApp:
         self._refresh_if_stale()
         key = str(code).zfill(6)
         if key not in self._stock_cache:
-            self._stock_cache[key] = self.service._evaluate_stock(key, write_ledger=False)
+            self._stock_cache[key] = stock_cards.evaluate_stock(self.service, key, write_ledger=False)
         return self._stock_cache[key]
 
     def name_for(self, code: str) -> str:
@@ -217,7 +213,7 @@ class WebApp:
         with self._lock:
             self._refresh_if_stale()
             if self._overview_cache is None:
-                result = self.service._ranking(Intent("ranking", pool="all"), detail=False)
+                result = pool_cards.ranking(self.service, Intent("ranking", pool="all"), detail=False)
                 data = result["data"]
                 bases = self._latest_conclusion_bases()
                 rows = [
@@ -255,7 +251,7 @@ class WebApp:
     # --- 三个池 ---------------------------------------------------------
     def _ownership_for(self, pool: str, code: str, row: dict[str, Any]) -> str:
         if pool == "bank":
-            return str(row.get("ownership") or self.service._bank_ownership(code) or "未标记")
+            return str(row.get("ownership") or bank_cards.bank_ownership(self.service, code) or "未标记")
         return str(self.service.ownership.get(code) or row.get("ownership") or "未标记")
 
     def _cycle_for(self, pool: str, code: str) -> str:
@@ -289,9 +285,9 @@ class WebApp:
                         continue
                     metrics: list[tuple[str, str]] = []
                     try:
-                        company_result = self.service._company_result(pool, code)
+                        company_result = stock_cards.company_result(self.service, pool, code)
                         if company_result is not None:
-                            metrics = self.service._scorecard_rows(pool, code, company_result)
+                            metrics = pool_cards.scorecard_rows(self.service, pool, code, company_result)
                     except Exception:  # noqa: BLE001
                         metrics = []
                     rows.append(
@@ -355,7 +351,7 @@ class WebApp:
                 "pool": pool if pool in POOL_LABELS else None,
             }
             if pool in POOL_LABELS:
-                company_result = self.service._company_result(pool, key)
+                company_result = stock_cards.company_result(self.service, pool, key)
                 scorecard = self.service.ask(
                     f"{name}在不在{POOL_LABELS[pool]}", detail=True
                 )
@@ -507,7 +503,7 @@ class WebApp:
     def status(self) -> dict[str, Any]:
         with self._lock:
             self._refresh_if_stale()
-            data = self.service.status_data()
+            data = status_cards.status_data(self.service)
         reviews: list[dict[str, str]] = []
         equity = data["equity_policy"]
         bank = data["bank_valuation"]

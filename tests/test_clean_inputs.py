@@ -49,7 +49,7 @@ def test_runtime_code_has_no_ignored_state_reference():
 
 
 def test_ownership_comes_from_committed_snapshot():
-    from engine.ask.service import OWNERSHIP as ASK_OWNERSHIP
+    from engine.ask.paths import OWNERSHIP as ASK_OWNERSHIP
 
     for path in (ASK_OWNERSHIP,):
         assert path.exists(), path

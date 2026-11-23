@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.ask.service import AskService
+from engine.ask.status_cards import status_card
 from engine.data.snapshot import stable_digest
 from engine.data import daily_update as update, index_series as series, quotes
 from engine.data import http as net
@@ -247,7 +248,7 @@ def test_b6_ask_status_lists_remaining_gaps(monkeypatch):
         analysis_date=date(2026, 11, 22),
         now=datetime(2026, 11, 22, 19, 0, tzinfo=TZ),
     )
-    card = service._status_card()
+    card = status_card(service)
     assert "未补数据缺口：1 个" in card
     assert "全市场行情 2026-11-20：历史接口没有返回该交易日收盘价" in card
 

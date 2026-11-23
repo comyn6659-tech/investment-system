@@ -141,7 +141,7 @@ def test_non_stock_cards_keep_conclusion_first(service):
         assert "类型：" not in text, question
         assert f"提示：{MOAT_HINT}" not in text, question
     # ETF 支持已删除：只回一句范围说明
-    from engine.ask.service import ETF_REPLY
+    from engine.ask.formatting import ETF_REPLY
 
     assert service.ask("510300 能买吗").markdown == ETF_REPLY
 

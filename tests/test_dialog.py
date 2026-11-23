@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from engine.ask.intent import SUPPORTED_QUESTIONS
-from engine.ask.service import ETF_REPLY, AskService
+from engine.ask.formatting import ETF_REPLY
+from engine.ask.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"

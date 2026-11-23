@@ -14,7 +14,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import engine.web.app as web_app
+from engine.ask import pool_cards
 from engine.ask.service import AskService
+from engine.ask.status_cards import status_data
 from engine.data import launchd, quotes
 from engine.web.app import WebApp
 
@@ -103,7 +105,7 @@ def test_h2_stale_price_is_first_line_of_ask(monkeypatch):
     assert first == "价格停在 2026-11-16，已落后 1 个交易日，请运行 ./update 或检查定时任务。"
     assert result.markdown.splitlines()[1] == ""
 
-    status = service.status_data()
+    status = status_data(service)
     assert status["quote_date"] == "2026-11-16"
     assert status["stale"]["price_date"] == "2026-11-16"
     assert status["stale"]["trading_days"] == 1
@@ -209,7 +211,7 @@ class _FakeService:
         self.calls = 0
         self.resets = 0
 
-    def _ranking(self, intent, *, detail=False):
+    def ranking(self, intent, *, detail=False):
         self.calls += 1
         return {
             "markdown": "",
@@ -236,6 +238,9 @@ def test_h6_web_cache_invalidates_on_quote_and_ledger_change(tmp_path, monkeypat
     monkeypatch.setattr(web_app, "POOL_VALUATION_DIR", pool)
 
     service = _FakeService(ledger)
+    monkeypatch.setattr(
+        pool_cards, "ranking", lambda svc, intent, *, detail=False: svc.ranking(intent, detail=detail)
+    )
     app = WebApp(service=service)
 
     app.overview()

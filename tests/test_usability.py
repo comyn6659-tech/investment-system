@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.ask.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
+from engine.ask.bank_cards import bank_indicator, bank_inputs, bank_ownership
 from engine.ask.service import AskService
 from engine.data import daily_update as update
 from engine.data.trading_calendar import is_trading_day
@@ -305,16 +306,16 @@ def test_x7_bands_config_is_versioned():
 
 def test_x3_all_in_scope_banks_have_indicator_and_ownership():
     service = AskService(allow_update=False, write_ledger=False)
-    inputs = service._bank_inputs()
+    inputs = bank_inputs(service)
     checked = 0
     for code, row in inputs.items():
         if str(row.get("in_scope")) != "True":
             continue
         checked += 1
-        indicator = service._bank_indicator(code)
+        indicator = bank_indicator(service, code)
         for key in ("npl_ratio", "provision_coverage", "core_tier1_ratio"):
             assert indicator.get(key) not in (None, ""), (code, key)
-        assert service._bank_ownership(code), code
+        assert bank_ownership(service, code), code
     assert checked == 36
 
 
