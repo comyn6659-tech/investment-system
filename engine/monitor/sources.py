@@ -1,52 +1,49 @@
 """红线监测的真实取数源（东方财富公开接口），每次直接取数，不读也不写缓存。
 
 联网请求与重试统一走 `engine.data.http`；接口失败不抛到全表：对应项记入
-`GovernanceFacts.failures`，由扫描记「本周未完成」。所有判定与建池共用
-`engine.monitoring.classify`。
+`GovernanceFacts.failures`，由扫描记「本周未完成」。公告判定与建池共用
+`engine.monitor.classify`；已提交建池快照的读取在 `engine.monitor.snapshots`。
 """
 
 from __future__ import annotations
 
-import gzip
-import csv
-import json
 import re
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data.http import get_json, get_text as _get_text, retry_call
-from engine.monitoring.classify import classify_event, load_review, strip_tags
-from engine.monitoring.models import GovernanceFacts, PenaltyEvent
-from engine.monitoring.redline import audit_years
-
-TZ = ZoneInfo("Asia/Singapore")
+from engine.monitor.classify import classify_event, load_review, strip_tags
+from engine.monitor.models import GovernanceFacts, PenaltyEvent
+from engine.monitor.pledge import (
+    NewPledge,
+    PledgeBaseline,
+    new_rows_after,
+    normalize_holder_name,
+    pledge_baseline,
+)
+from engine.monitor.redline import audit_years
+from engine.monitor.snapshots import (
+    committed_governance,
+    committed_penalties_loader,
+    committed_snapshot_dates,
+    current_shares,
+)
 
 
 class SourceIncomplete(RuntimeError):
     """备用源没有覆盖完整区间：记未完成，不能当成「没有事件」。"""
 
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-POOL_DIRS = {
-    "quality": ROOT / "data" / "quality-pool",
-    "income": ROOT / "data" / "income-pool",
-    "bank": ROOT / "data" / "bank-pool",
-}
 ANNOUNCE_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 CONTENT_URL = "https://np-cnotice-stock.eastmoney.com/api/content/ann"
 AUDIT_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbAjaxNew"
 SINA_MAX_PAGES = 6
 SINA_LIST = "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletin.php"
-SINA_DETAIL = "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php"
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
-CONTROLLER_URL = "http://webf10.gw.com.cn/{market}/B10/{symbol}_B10.html"
 TOTAL_SHARES_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/CapitalStockStructure/PageAjax"
 
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
+SINA_KEYWORDS = ("立案", "行政处罚", "公开谴责", "纪律处分")
 
 
 def _symbol(code: str) -> str:
@@ -59,165 +56,15 @@ def _truth(value: Any) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes", "是")
 
 
-def _norm_name(name: str | None) -> str:
-    text = str(name or "").upper().replace(" ", "").replace("\u3000", "")
-    return (
-        text.replace("（", "(")
-        .replace("）", ")")
-        .replace("－", "-")
-        .replace("—", "-")
-        .replace("–", "-")
-    )
-
-
-def _pledge_base_day(
-    report_date: str,
-    *,
-    source_url: str = "",
-    snapshot_date: str = "",
-    as_of: date | None = None,
-) -> date | None:
-    """已提交质押表的基准日。
-
-    report_date 是完整日期时直接使用；只有年份时按公告日期推断报告期
-    （10 月后公告视为三季报 09-30，4 月前后公告视为上年年报 12-31，其余按半年报 06-30）。
-    report_date 缺失时用该池快照的取数日期；仍无则退回扫描日。
-    """
-    text = str(report_date or "").strip()
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        return date.fromisoformat(text)
-    if re.fullmatch(r"\d{4}", text):
-        year = int(text)
-        match = re.search(r"AN(\d{4})(\d{2})(\d{2})", str(source_url or ""))
-        if match:
-            published = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
-            if published.month >= 10:
-                return date(year, 9, 30)
-            if published.month <= 4:
-                return date(year, 12, 31)
-            return date(year, 6, 30)
-        return date(year, 1, 1)
-    for fallback in (snapshot_date, as_of.isoformat() if as_of else ""):
-        if fallback:
-            try:
-                return date.fromisoformat(str(fallback)[:10])
-            except ValueError:
-                continue
-    return None
-
-
-def committed_snapshot_dates() -> dict[str, str]:
-    """每个已提交治理表所属池快照的取数日期（as_of）。"""
-    output: dict[str, str] = {}
-    for pool in POOL_DIRS:
-        snapshot = current_snapshot(pool)
-        if snapshot is None:
-            continue
-        manifest_path = snapshot / "manifest.json"
-        as_of = ""
-        if manifest_path.exists():
-            try:
-                as_of = str(json.loads(manifest_path.read_text(encoding="utf-8")).get("as_of") or "")
-            except (OSError, json.JSONDecodeError):
-                as_of = ""
-        for row in _read_gzip_rows(snapshot / "governance-pledge.csv.gz"):
-            code = str(row.get("code") or "").zfill(6)
-            if code:
-                output.setdefault(code, as_of)
-    return output
-
-
-def _parse_day(value: Any, *, as_of: date | None = None) -> date | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    if re.fullmatch(r"\d{4}", text):
-        day = date(int(text), 12, 31)
-        return min(day, as_of) if as_of else day
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        return None
-
-
-def _read_gzip_rows(path: Path) -> list[dict[str, str]]:
-    if not path.exists():
-        return []
-    with gzip.open(path, "rt", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
-
-
-def current_snapshot(pool: str) -> Path | None:
-    directory = POOL_DIRS.get(pool)
-    if directory is None:
-        return None
-    manifest_path = directory / "manifest.json"
-    if not manifest_path.exists():
-        return None
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    current = str(manifest.get("current") or "")
-    return directory / current if current else None
-
-
-def committed_governance() -> tuple[dict[str, dict], dict[str, dict[int, str]]]:
-    """已提交快照里的控股股东质押与审计意见（按代码合并，取最新报告期）。"""
-    pledge: dict[str, dict] = {}
-    audit: dict[str, dict[int, str]] = {}
-    for pool in POOL_DIRS:
-        snapshot = current_snapshot(pool)
-        if snapshot is None:
-            continue
-        for row in _read_gzip_rows(snapshot / "governance-pledge.csv.gz"):
-            code = str(row.get("code") or "").zfill(6)
-            if not code:
-                continue
-            current = pledge.get(code)
-            if current is None or str(row.get("report_date") or "") > str(current.get("report_date") or ""):
-                pledge[code] = row
-        for row in _read_gzip_rows(snapshot / "governance-audit.csv.gz"):
-            code = str(row.get("code") or "").zfill(6)
-            year = str(row.get("fiscal_year") or "")
-            if code and year.isdigit():
-                audit.setdefault(code, {})[int(year)] = str(row.get("opinion_type") or "")
-    return pledge, audit
-
-
-def committed_penalties_loader() -> dict[str, dict]:
-    """已提交建池快照里的处罚判定，按公告 art_code 索引；同一公告以先读到的为准。"""
-    output: dict[str, dict] = {}
-    for pool in POOL_DIRS:
-        snapshot = current_snapshot(pool)
-        if snapshot is None:
-            continue
-        for row in _read_gzip_rows(snapshot / "governance-penalty.csv.gz"):
-            url = str(row.get("url") or "")
-            match = re.search(r"(AN\d+)\.html", url)
-            keys = [match.group(1)] if match else []
-            if row.get("doc_no"):
-                keys.append(str(row["doc_no"]))
-            keys.append(f"{row.get('code')}|{row.get('event_date')}|{row.get('title')}")
-            for key in keys:
-                if key:
-                    output.setdefault(key, row)
-    return output
-
-
-def current_shares() -> dict[str, float]:
-    """当前批量财务快照里的总股本（用于质押比例换算）。"""
-    manifest_path = ROOT / "data" / "pool-valuation" / "manifest.json"
-    if not manifest_path.exists():
-        return {}
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    current = str(manifest.get("current") or "")
-    path = ROOT / "data" / "pool-valuation" / current / "shares.csv.gz"
-    output: dict[str, float] = {}
-    for row in _read_gzip_rows(path):
-        code = str(row.get("code") or "").zfill(6)
-        try:
-            output[code] = float(row.get("total_shares"))
-        except (TypeError, ValueError):
-            continue
-    return output
+def _sina_event_type(title: str) -> str:
+    """新浪公告按标题定事件类型（与四类关键词的判定顺序一致）。"""
+    if "纪律处分" in title:
+        return "纪律处分"
+    if "公开谴责" in title:
+        return "公开谴责"
+    if "行政处罚" in title:
+        return "行政处罚"
+    return "立案"
 
 
 class EastmoneySource:
@@ -233,7 +80,7 @@ class EastmoneySource:
         committed_dates: dict[str, str] | None = None,
         shares: dict[str, float] | None = None,
     ):
-        self.clock = _now(now)
+        self.clock = clock_now(default=now)
         self.as_of = self.clock.date()
         self.review = load_review() if review is None else review
         self.committed_pledge, self.committed_audit = committed or committed_governance()
@@ -281,6 +128,22 @@ class EastmoneySource:
         )
         return facts
 
+    def _classified(self, code: str, name: str, event: dict, content: str) -> PenaltyEvent:
+        """一条公告按「人工核对 > 已提交建池 > 正文规则」判成监测事件。"""
+        classified = classify_event(
+            code=code,
+            company_name=name,
+            event_type=event["event_type"],
+            title=event["title"],
+            date=event["date"],
+            url=event["url"],
+            content=content,
+            art_code=event["art_code"],
+            review=self.review,
+            committed=self.committed_penalty_rows.get(event["art_code"]),
+        )
+        return PenaltyEvent.from_dict(classified)
+
     def _announcements(self, code: str, keyword: str) -> list[dict]:
         payload = get_json(
             ANNOUNCE_URL,
@@ -296,73 +159,58 @@ class EastmoneySource:
         )
         return ((payload.get("data") or {}).get("list")) or []
 
-    def _sina_events(self, code: str, name: str, *, since: str) -> list[PenaltyEvent]:
-        """东方财富公告接口被限流时的备用源：新浪公告列表（必须覆盖 since 之后）。"""
-        events: dict[str, dict] = {}
-        keywords = ("立案", "行政处罚", "公开谴责", "纪律处分")
+    def _sina_list_rows(self, code: str, *, since: str) -> list[tuple[str, str, str]]:
+        """翻页取新浪公告列表，直到覆盖 since；覆盖不到就报未完成。"""
+        rows: list[tuple[str, str, str]] = []
         covered = False
         for page in range(1, SINA_MAX_PAGES + 1):
             text = _get_text(f"{SINA_LIST}?stockid={code}&Page={page}", encoding="gbk")
-            rows = re.findall(
+            page_rows = re.findall(
                 r"(\d{4}-\d{2}-\d{2})&nbsp;<a[^>]+href='([^']+)'>([^<]+)</a>", text
             )
-            if not rows:
+            if not page_rows:
                 if page == 1:
                     raise SourceIncomplete("新浪公告列表首页解析不到任何行")
                 raise SourceIncomplete(f"新浪公告列表第 {page} 页为空，未覆盖到 {since}")
-            if min(day for day, _href, _title in rows) < since:
+            if min(day for day, _href, _title in page_rows) < since:
                 covered = True
-            for day, href, title in rows:
-                if day < since:
-                    continue
-                clean = strip_tags(title)
-                if not any(keyword in clean for keyword in keywords):
-                    continue
-                if "纪律处分" in clean:
-                    event_type = "纪律处分"
-                elif "公开谴责" in clean:
-                    event_type = "公开谴责"
-                elif "行政处罚" in clean:
-                    event_type = "行政处罚"
-                else:
-                    event_type = "立案"
-                match = re.search(r"id=(\d+)", href)
-                art_code = f"sina-{match.group(1)}" if match else href
-                events[art_code] = {
-                    "date": day,
-                    "event_type": event_type,
-                    "title": clean,
-                    "art_code": art_code,
-                    "url": href if href.startswith("http") else "https://vip.stock.finance.sina.com.cn" + href,
-                }
+            rows.extend(page_rows)
             if covered:
                 break
         if not covered:
             raise SourceIncomplete(
                 f"新浪公告列表翻页上限 {SINA_MAX_PAGES} 页仍未覆盖起始日 {since}"
             )
+        return rows
+
+    def _sina_events(self, code: str, name: str, *, since: str) -> list[PenaltyEvent]:
+        """东方财富公告接口被限流时的备用源：新浪公告列表（必须覆盖 since 之后）。"""
+        events: dict[str, dict] = {}
+        for day, href, title in self._sina_list_rows(code, since=since):
+            if day < since:
+                continue
+            clean = strip_tags(title)
+            if not any(keyword in clean for keyword in SINA_KEYWORDS):
+                continue
+            match = re.search(r"id=(\d+)", href)
+            art_code = f"sina-{match.group(1)}" if match else href
+            events[art_code] = {
+                "date": day,
+                "event_type": _sina_event_type(clean),
+                "title": clean,
+                "art_code": art_code,
+                "url": href
+                if href.startswith("http")
+                else "https://vip.stock.finance.sina.com.cn" + href,
+            }
         output: list[PenaltyEvent] = []
         for event in sorted(events.values(), key=lambda item: item["date"], reverse=True):
             content = ""
             try:
-                content = strip_tags(
-                    _get_text(event["url"], encoding="gbk", timeout=30)
-                )
+                content = strip_tags(_get_text(event["url"], encoding="gbk", timeout=30))
             except Exception:  # noqa: BLE001 - 正文取不到时记待定
                 content = ""
-            classified = classify_event(
-                code=code,
-                company_name=name,
-                event_type=event["event_type"],
-                title=event["title"],
-                date=event["date"],
-                url=event["url"],
-                content=content,
-                art_code=event["art_code"],
-                review=self.review,
-                committed=self.committed_penalty_rows.get(event["art_code"]),
-            )
-            output.append(PenaltyEvent.from_dict(classified))
+            output.append(self._classified(code, name, event, content))
         return output
 
     def _committed_events(self, code: str, cutoff: date) -> list[PenaltyEvent]:
@@ -406,7 +254,7 @@ class EastmoneySource:
         events: dict[str, dict] = {}
         priority = {"立案": 3, "行政处罚": 2, "公开谴责": 1, "纪律处分": 0}
         failures_count = 0
-        for keyword in ("立案", "行政处罚", "公开谴责", "纪律处分"):
+        for keyword in SINA_KEYWORDS:
             try:
                 rows = self._announcements(code, keyword)
             except Exception as exc:  # noqa: BLE001
@@ -460,19 +308,7 @@ class EastmoneySource:
                     )
                 except Exception:  # noqa: BLE001 - 正文取不到时记待定
                     content = ""
-            classified = classify_event(
-                code=code,
-                company_name=name,
-                event_type=event["event_type"],
-                title=event["title"],
-                date=event["date"],
-                url=event["url"],
-                content=content,
-                art_code=event["art_code"],
-                review=self.review,
-                committed=self.committed_penalty_rows.get(event["art_code"]),
-            )
-            output.append(PenaltyEvent.from_dict(classified))
+            output.append(self._classified(code, name, event, content))
         return output, "eastmoney"
 
     def _audit(
@@ -529,79 +365,147 @@ class EastmoneySource:
 
         返回：(比例, 主体, 日期, 来源, 说明, live_checked, 基准日, 基准日后新公告条数)
         """
-        committed = self.committed_pledge.get(code) or {}
-        subject = str(committed.get("subject") or "")
-        committed_ratio = None
-        try:
-            if committed.get("pledge_ratio") not in (None, ""):
-                committed_ratio = float(committed["pledge_ratio"])
-        except (TypeError, ValueError):
-            committed_ratio = None
-        report_date = str(committed.get("report_date") or "")
-        base_day = _pledge_base_day(
-            report_date,
-            source_url=str(committed.get("source_url") or ""),
+        base = pledge_baseline(
+            self.committed_pledge.get(code) or {},
             snapshot_date=self.committed_dates.get(code, ""),
             as_of=self.as_of,
         )
-        base_text = base_day.isoformat() if base_day else (report_date or self.committed_dates.get(code, ""))
-        source_id = str(committed.get("source_id") or "governance.snapshot")
-        if committed_ratio is not None and not 0 <= committed_ratio <= 1:
-            failures["pledge"] = f"已提交质押比例 {committed_ratio:.2%} 超过 0–100%，不采用"
-            return None, subject, report_date, source_id, "", False, base_text, 0
-
-        rows, live_checked = self._pledge_rows_checked(code, failures)
-        if not live_checked:
-            return None, subject, report_date, "eastmoney.pledge.detail", "", False, base_text, 0
-
-        new_rows: list[tuple[date, dict]] = []
-        for row in rows:
-            day = _parse_day(row.get("NOTICE_DATE"), as_of=self.as_of)
-            if day is not None and base_day is not None and day > base_day:
-                new_rows.append((day, row))
-        new_count = len(new_rows)
-
-        if not new_rows:
-            if committed_ratio is None:
-                if rows:
-                    failures["pledge"] = (
-                        f"质押明细均早于最新定期报告（基准日 {base_text}），且无已提交数据"
-                    )
-                else:
-                    failures["pledge"] = "质押明细为空且无已提交数据"
-                return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, 0
+        if base.ratio is not None and not 0 <= base.ratio <= 1:
+            failures["pledge"] = f"已提交质押比例 {base.ratio:.2%} 超过 0–100%，不采用"
             return (
-                committed_ratio,
-                subject,
-                report_date,
-                source_id,
-                f"明细已查，基准日后无新公告（基准日 {base_text}；明细 {len(rows)} 条）",
-                True,
-                base_text,
+                None,
+                base.subject,
+                base.report_date,
+                base.source_id,
+                "",
+                False,
+                base.base_text,
                 0,
             )
 
+        rows, live_checked = self._pledge_rows_checked(code, failures)
+        if not live_checked:
+            return (
+                None,
+                base.subject,
+                base.report_date,
+                "eastmoney.pledge.detail",
+                "",
+                False,
+                base.base_text,
+                0,
+            )
+
+        new_rows = new_rows_after(rows, base_day=base.base_day, as_of=self.as_of)
+        if not new_rows:
+            return self._pledge_from_committed(base, rows, failures)
+        return self._pledge_from_announcements(code, base, new_rows, failures)
+
+    def _pledge_from_committed(
+        self, base: PledgeBaseline, rows: list[dict], failures: dict[str, str]
+    ) -> tuple[float | None, str, str, str, str, bool, str, int]:
+        """基准日后没有新公告：有已提交比例就沿用，否则记未完成。"""
+        if base.ratio is not None:
+            return (
+                base.ratio,
+                base.subject,
+                base.report_date,
+                base.source_id,
+                f"明细已查，基准日后无新公告（基准日 {base.base_text}；明细 {len(rows)} 条）",
+                True,
+                base.base_text,
+                0,
+            )
+        if rows:
+            failures["pledge"] = (
+                f"质押明细均早于最新定期报告（基准日 {base.base_text}），且无已提交数据"
+            )
+        else:
+            failures["pledge"] = "质押明细为空且无已提交数据"
+        return (
+            None,
+            base.subject,
+            base.report_date,
+            "eastmoney.pledge.detail",
+            "",
+            True,
+            base.base_text,
+            0,
+        )
+
+    def _pledge_from_announcements(
+        self,
+        code: str,
+        base: PledgeBaseline,
+        new_rows: list[tuple[date, dict]],
+        failures: dict[str, str],
+    ) -> tuple[float | None, str, str, str, str, bool, str, int]:
+        """基准日后有新公告：只认控股股东，按累计质押 ÷ 持股算比例。"""
+        source_id = "eastmoney.pledge.detail"
+        new_count = len(new_rows)
+        subject_key = normalize_holder_name(base.subject)
         holder_new = [
             (day, row)
             for day, row in new_rows
-            if subject and _norm_name(row.get("HOLDER_NAME")) == _norm_name(subject)
+            if base.subject and normalize_holder_name(row.get("HOLDER_NAME")) == subject_key
         ]
         if not holder_new:
-            if committed_ratio is not None:
+            if base.ratio is None:
+                failures["pledge"] = "基准日后无控股股东公告且无已提交数据"
                 return (
-                    committed_ratio,
-                    subject,
-                    report_date,
+                    None,
+                    base.subject,
+                    base.report_date,
                     source_id,
-                    f"明细已查，基准日后无控股股东新公告（基准日 {base_text}；新公告 {new_count} 条，均非控股股东）",
+                    "",
                     True,
-                    base_text,
+                    base.base_text,
                     new_count,
                 )
-            failures["pledge"] = "基准日后无控股股东公告且无已提交数据"
-            return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, new_count
+            return (
+                base.ratio,
+                base.subject,
+                base.report_date,
+                base.source_id,
+                f"明细已查，基准日后无控股股东新公告（基准日 {base.base_text}；新公告 {new_count} 条，均非控股股东）",
+                True,
+                base.base_text,
+                new_count,
+            )
 
         latest_day, latest = max(holder_new, key=lambda item: item[0])
+        computed = self._latest_pledge(code, latest, base.committed, failures)
+        if computed is None:
+            return (
+                None,
+                base.subject,
+                base.report_date,
+                source_id,
+                "",
+                True,
+                base.base_text,
+                new_count,
+            )
+        return (
+            computed.ratio,
+            base.subject,
+            latest_day.isoformat(),
+            source_id,
+            f"基准日后新公告 {new_count} 条；最新累计质押 {computed.accum}% 总股本，"
+            f"持股 {computed.holdings:,.0f} 股",
+            True,
+            base.base_text,
+            new_count,
+        )
+
+    def _latest_pledge(
+        self,
+        code: str,
+        latest: dict,
+        committed: dict,
+        failures: dict[str, str],
+    ) -> NewPledge | None:
+        """按最新公告的累计质押比例与持股数算质押率；缺字段时记原因并返回 None。"""
         accum = latest.get("ACCUM_PLEDGE_TSR")
         holdings = None
         try:
@@ -615,33 +519,24 @@ class EastmoneySource:
                 holdings = None
         if holdings is None or holdings <= 0:
             failures["pledge"] = "基准日后新公告的持股数缺失"
-            return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, new_count
+            return None
         if accum in (None, ""):
             if str(latest.get("UNFREEZE_STATE") or "") == "未解押":
                 failures["pledge"] = "基准日后新公告缺累计质押比例"
-                return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, new_count
+                return None
             accum = 0.0
         total_shares = self.shares.get(code)
         if total_shares is None:
             total_shares = self._total_shares(code)
         if not total_shares:
             failures["pledge"] = "总股本缺失"
-            return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, new_count
+            return None
         pledged = float(accum) / 100.0 * float(total_shares)
         ratio = pledged / holdings
         if not 0 <= ratio <= 1:
             failures["pledge"] = f"质押明细计算比例 {ratio:.2%} 超过 0–100%，不采用"
-            return None, subject, report_date, "eastmoney.pledge.detail", "", True, base_text, new_count
-        return (
-            ratio,
-            subject,
-            latest_day.isoformat(),
-            "eastmoney.pledge.detail",
-            f"基准日后新公告 {new_count} 条；最新累计质押 {accum}% 总股本，持股 {holdings:,.0f} 股",
-            True,
-            base_text,
-            new_count,
-        )
+            return None
+        return NewPledge(ratio=ratio, accum=accum, holdings=holdings)
 
     def _pledge_rows_checked(self, code: str, failures: dict[str, str]) -> tuple[list[dict], bool]:
         """本次扫描内重试 3 次；仍失败记未完成，不用旧数据补成通过。"""
@@ -692,12 +587,4 @@ class EastmoneySource:
         return value
 
 
-__all__ = [
-    "EastmoneySource",
-    "SourceIncomplete",
-    "committed_governance",
-    "committed_penalties_loader",
-    "committed_snapshot_dates",
-    "current_shares",
-    "current_snapshot",
-]
+__all__ = ["EastmoneySource", "SourceIncomplete"]

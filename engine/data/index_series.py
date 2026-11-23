@@ -14,8 +14,8 @@ import urllib.request
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data.trading_days import latest_completed_trading_day, trading_day_window
 from engine.data.http import retry_call
 from engine.data.series_store import (
@@ -26,7 +26,6 @@ from engine.data.series_store import (
     SeriesStore,
 )
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 SERIES_DIR = ROOT / "data" / "series"
 PERF_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
@@ -41,10 +40,6 @@ CODE_ORDER = ("000300", "000905", "000852")
 
 class SeriesRefreshError(RuntimeError):
     pass
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _source(code: str, stamp: str) -> SeriesSource:
@@ -102,7 +97,7 @@ def _observations(rows: list[dict[str, Any]], value_key: str, launch: str) -> tu
 
 def build_frame(code: str, *, now: datetime | None = None) -> IndexSeries:
     """抓取并组装一个指数的官方滚动市盈率日序列。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     stamp = clock.isoformat(timespec="seconds")
     meta = INDICES[code]
     launch = meta["launch"]
@@ -136,7 +131,7 @@ def _latest_series(store: SeriesStore, code: str) -> IndexSeries | None:
 
 def expected_series_date(now: datetime | None = None) -> str:
     """官方日频序列应覆盖的最近已收盘交易日。"""
-    return latest_completed_trading_day(_now(now), cutoff_hour=17).isoformat()
+    return latest_completed_trading_day(clock_now(default=now), cutoff_hour=17).isoformat()
 
 
 def _series_gaps_for(
@@ -158,7 +153,7 @@ def _series_gaps_for(
 
 def gaps(*, now: datetime | None = None, store: SeriesStore | None = None) -> list[dict[str, Any]]:
     """官方市盈率日序列缺口（每个指数每个交易日一条）。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     store = store or SeriesStore(SERIES_DIR)
     expected = date.fromisoformat(expected_series_date(clock))
     output = []
@@ -181,7 +176,7 @@ def refresh_official_series(
     skip_network: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
-    clock = _now(now)
+    clock = clock_now(default=now)
     store = SeriesStore(SERIES_DIR)
     expected = date.fromisoformat(expected_series_date(clock))
     latest_dates = {}

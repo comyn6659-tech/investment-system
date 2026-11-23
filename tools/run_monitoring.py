@@ -20,10 +20,10 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine.monitoring.changes import changes_data  # noqa: E402
-from engine.monitoring.ledger import MonitoringStore  # noqa: E402
-from engine.monitoring.policy import load_policy  # noqa: E402
-from engine.monitoring.pools import default_store  # noqa: E402
+from engine.monitor.changes import changes_data  # noqa: E402
+from engine.monitor.ledger import MonitoringStore  # noqa: E402
+from engine.monitor.policy import load_policy  # noqa: E402
+from engine.monitor.pools import default_store  # noqa: E402
 
 TZ = ZoneInfo("Asia/Singapore")
 
@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "check":
         return check(store)
-    from engine.monitoring.scanner import run_scan
+    from engine.monitor.scanner import run_scan
 
     clock = datetime.fromisoformat(args.now) if args.now else _now()
     payload = run_scan(store=store, now=clock, dry_run=args.dry_run)

@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 from engine.data import hstech, launchd, quotes  # noqa: E402
 from engine.pools import runner as pool_runner  # noqa: E402
 from engine.data.daily_update import run, summary_text  # noqa: E402
-from engine.monitoring.ledger import MonitoringStore  # noqa: E402
+from engine.monitor.ledger import MonitoringStore  # noqa: E402
 from engine.ledger import paths as ledger_paths  # noqa: E402
 
 

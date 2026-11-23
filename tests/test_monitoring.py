@@ -14,12 +14,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.ask.service import AskService
-from engine.monitoring import scanner
-from engine.monitoring.ledger import MonitoringStore
-from engine.monitoring.models import GovernanceFacts, Member, PenaltyEvent
-from engine.monitoring.policy import load_policy
-from engine.monitoring.redline import audit_years, evaluate_member, scan_members
-from engine.monitoring.sources import EastmoneySource
+from engine.monitor import scanner
+from engine.monitor.ledger import MonitoringStore
+from engine.monitor.models import GovernanceFacts, Member, PenaltyEvent
+from engine.monitor.policy import load_policy
+from engine.monitor.redline import audit_years, evaluate_member, scan_members
+from engine.monitor.sources import EastmoneySource
 from engine.pools.tables import read_table, write_table
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -258,7 +258,7 @@ def test_m2_notification_failure_does_not_break_scan(tmp_path):
 # ---------------------------------------------------------------------------
 # M3 财报季：新快照、旧快照保留、估值切换、缺报表注明、结论变化
 # ---------------------------------------------------------------------------
-from engine.monitoring.batch import (  # noqa: E402
+from engine.monitor.batch import (  # noqa: E402
     BALANCE_COLUMNS,
     CASHFLOW_COLUMNS,
     INCOME_COLUMNS,
@@ -267,8 +267,8 @@ from engine.monitoring.batch import (  # noqa: E402
 from engine.valuation.batch import BatchStore, build_snapshot  # noqa: E402
 from engine.pools.snapshot import build_snapshot_dir  # noqa: E402
 from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord  # noqa: E402
-from engine.monitoring.conclusions import refresh_conclusions  # noqa: E402
-from engine.monitoring.bank_inputs import refresh_inputs  # noqa: E402
+from engine.monitor.conclusions import refresh_conclusions  # noqa: E402
+from engine.monitor.bank_inputs import refresh_inputs  # noqa: E402
 from engine.valuation.bank import current_inputs  # noqa: E402
 from engine.valuation.bank import BankValuationInputs  # noqa: E402
 from engine.web.app import WebApp  # noqa: E402
@@ -618,7 +618,7 @@ def test_m4_changes_page_and_ask_use_same_list(tmp_path):
 
 
 def test_m4_notifier_receives_exclusion_and_failure_is_tolerated():
-    from engine.monitoring.notify import build_command, notify
+    from engine.monitor.notify import build_command, notify
 
     captured = []
 
@@ -642,7 +642,7 @@ def test_m4_notifier_receives_exclusion_and_failure_is_tolerated():
 
 
 def test_m3_pledge_uses_latest_periodic_report_over_stale_detail(monkeypatch):
-    from engine.monitoring.sources import EastmoneySource
+    from engine.monitor.sources import EastmoneySource
 
     now = datetime(2026, 11, 17, 18, 30, tzinfo=TZ)
     committed = {
@@ -700,8 +700,8 @@ def test_m3_pledge_uses_latest_periodic_report_over_stale_detail(monkeypatch):
 # H5 财报季真实缺陷：顶层 manifest 的 tables 是数量，不能当表清单迭代
 # ---------------------------------------------------------------------------
 def test_h5_applied_seasons_reads_current_snapshot_manifest(tmp_path):
-    from engine.monitoring.batch import annual_periods
-    from engine.monitoring.earnings import applied_seasons, run_due_earnings
+    from engine.monitor.batch import annual_periods
+    from engine.monitor.earnings import applied_seasons, run_due_earnings
 
     pool, _old_id = _make_pool(tmp_path, ["600519", "000333"])
     pointer = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))

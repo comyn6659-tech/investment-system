@@ -9,14 +9,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.monitoring import sources
-from engine.monitoring.classify import classify_event, info_disclosure
-from engine.monitoring.ledger import MonitoringStore
-from engine.monitoring.models import GovernanceFacts, Member, PenaltyEvent
-from engine.monitoring.policy import load_policy
-from engine.monitoring.redline import evaluate_member
-from engine.monitoring.scanner import run_scan
-from engine.monitoring.sources import EastmoneySource, SourceIncomplete
+from engine.monitor import sources
+from engine.monitor.classify import classify_event, info_disclosure
+from engine.monitor.ledger import MonitoringStore
+from engine.monitor.models import GovernanceFacts, Member, PenaltyEvent
+from engine.monitor.policy import load_policy
+from engine.monitor.redline import evaluate_member
+from engine.monitor.scanner import run_scan
+from engine.monitor.sources import EastmoneySource, SourceIncomplete
 
 ROOT = Path(__file__).resolve().parent.parent
 TODAY = datetime(2026, 11, 17, 18, 30, tzinfo=ZoneInfo("Asia/Singapore"))

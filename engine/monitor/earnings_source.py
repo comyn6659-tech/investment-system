@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from engine.monitoring.batch import STATEMENT_KINDS
+from engine.clock import now as clock_now
 from engine.data.http import get_json
+from engine.monitor.batch import STATEMENT_KINDS
 
-TZ = ZoneInfo("Asia/Singapore")
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 CODE_RANGES = (
     ("SZ", '(SECURITY_CODE<"400000")'),
@@ -24,7 +23,7 @@ DIVIDEND_COLUMNS = [
 
 class EastmoneyEarningsSource:
     def __init__(self, *, now: datetime | None = None, timeout: int = 60):
-        self.clock = now or datetime.now(TZ)
+        self.clock = clock_now(default=now)
         self.timeout = int(timeout)
 
     def fetch_statement(self, statement: str, period: str) -> list[dict[str, Any]]:

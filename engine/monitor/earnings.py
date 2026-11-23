@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable
-from zoneinfo import ZoneInfo
 
-from engine.monitoring.batch import (
+from engine.clock import now as clock_now
+from engine.monitor.batch import (
     POOL_DIR,
     SnapshotBuild,
     annual_periods,
@@ -22,9 +22,8 @@ from engine.monitoring.batch import (
     interim_periods,
     load_pointer,
 )
-from engine.monitoring.ledger import MonitoringStore
+from engine.monitor.ledger import MonitoringStore
 
-TZ = ZoneInfo("Asia/Singapore")
 SCHEDULE = (
     (5, 5, "annual", "年报"),
     (9, 5, "interim", "半年报"),
@@ -34,10 +33,6 @@ SCHEDULE = (
 
 class EarningsUpdateError(RuntimeError):
     """财报季刷新失败：消息里带季节、报告期与出错的字段/报表。"""
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 @dataclass(frozen=True)
@@ -105,7 +100,7 @@ def applied_seasons(
     报告期必须从 `current` 快照目录的 manifest 读取（H5：不要把 int 当表清单迭代）。
     `snapshot_manifest` 可由调用方直接传入，避免重复读盘。
     """
-    day = day or date.today()
+    day = day or clock_now().date()
     if snapshot_manifest is None:
         if isinstance(manifest.get("tables"), list):
             snapshot_manifest = manifest
@@ -150,11 +145,64 @@ def change_entry(build: SnapshotBuild, *, day: str | None = None) -> dict[str, A
         + (f"；{missing} 家未取得新报表，沿用旧数据" if missing else "；全部公司均取得新报表")
     )
     return {
-        "date": str(day or date.today().isoformat()),
+        "date": str(day or clock_now().date().isoformat()),
         "type": "财报更新",
         "detail": detail,
         "evidence": build.to_dict(),
     }
+
+
+def _next_seasons(clock: datetime) -> list[dict[str, Any]]:
+    """接下来最近的三个财报季。"""
+    upcoming = seasons_for(clock.year) + seasons_for(clock.year + 1)
+    return [season.to_dict() for season in upcoming if season.anchor > clock.date()][:3]
+
+
+def _apply_season(
+    season: Season,
+    *,
+    source: Any,
+    pool_dir: Path,
+    bank_dir: Path | None,
+    refresh_bank: bool,
+    store: MonitoringStore | None,
+    clock: datetime,
+    dry_run: bool,
+) -> tuple[SnapshotBuild, dict[str, Any] | None]:
+    """一个财报季：抓数据切快照 → 刷新银行输入 → 追加变动记录。"""
+    try:
+        build = build_earnings_snapshot(
+            season=season.key,
+            period=season.period,
+            kind=season.kind,
+            source=source,
+            pool_dir=pool_dir,
+            now=clock,
+            dry_run=dry_run,
+        )
+    except Exception as exc:  # noqa: BLE001 - 带上季节/报告期，便于定位到具体报表与字段
+        raise EarningsUpdateError(
+            f"财报季 {season.key}（{season.label}，报告期 {season.period}）刷新失败："
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    bank: dict[str, Any] | None = None
+    if refresh_bank and not dry_run:
+        from engine.monitor.bank_inputs import refresh_inputs
+
+        try:
+            result = refresh_inputs(
+                batch=_batch_store(build.directory), bank_dir=bank_dir, now=clock
+            )
+            bank = result.to_dict()
+        except Exception as exc:  # noqa: BLE001 - 银行输入失败不阻断个股快照，如实记录
+            bank = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+    if not dry_run and store is not None:
+        entry = change_entry(build, day=clock.date().isoformat())
+        if bank:
+            entry["detail"] += f"；银行估值输入已切换（{bank.get('period') or '失败'}）"
+            entry["evidence"]["bank_inputs"] = bank
+        store.append_changes([entry], now=clock)
+    return build, bank
 
 
 def run_due_earnings(
@@ -167,7 +215,8 @@ def run_due_earnings(
     now: datetime | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    clock = _now(now)
+    """把所有已到期且未应用的财报季逐个应用；`dry_run` 只抓数不写库。"""
+    clock = clock_now(default=now)
     pool_dir = Path(pool_dir or POOL_DIR)
     if bank_dir is None and pool_dir.resolve() != POOL_DIR.resolve():
         refresh_bank = False
@@ -188,53 +237,28 @@ def run_due_earnings(
             "status": "skipped",
             "reason": "当前没有到期的财报季",
             "applied": sorted(applied),
-            "next": [
-                season.to_dict()
-                for season in seasons_for(clock.year) + seasons_for(clock.year + 1)
-                if season.anchor > clock.date()
-            ][:3],
+            "next": _next_seasons(clock),
         }
     if source is None:
-        from engine.monitoring.earnings_source import EastmoneyEarningsSource
+        from engine.monitor.earnings_source import EastmoneyEarningsSource
 
         source = EastmoneyEarningsSource(now=clock)
     builds: list[SnapshotBuild] = []
     bank_results: list[dict[str, Any]] = []
     for season in due:
-        try:
-            build = build_earnings_snapshot(
-                season=season.key,
-                period=season.period,
-                kind=season.kind,
-                source=source,
-                pool_dir=pool_dir,
-                now=clock,
-                dry_run=dry_run,
-            )
-        except Exception as exc:  # noqa: BLE001 - 带上季节/报告期，便于定位到具体报表与字段
-            raise EarningsUpdateError(
-                f"财报季 {season.key}（{season.label}，报告期 {season.period}）刷新失败："
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
+        build, bank = _apply_season(
+            season,
+            source=source,
+            pool_dir=pool_dir,
+            bank_dir=bank_dir,
+            refresh_bank=refresh_bank,
+            store=store,
+            clock=clock,
+            dry_run=dry_run,
+        )
         builds.append(build)
-        if refresh_bank and not dry_run:
-            from engine.monitoring.bank_inputs import refresh_inputs
-
-            try:
-                bank = refresh_inputs(
-                    batch=_batch_store(build.directory),
-                    bank_dir=bank_dir,
-                    now=clock,
-                )
-                bank_results.append(bank.to_dict())
-            except Exception as exc:  # noqa: BLE001 - 银行输入失败不阻断个股快照，如实记录
-                bank_results.append({"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        if not dry_run and store is not None:
-            entry = change_entry(build, day=clock.date().isoformat())
-            if bank_results:
-                entry["detail"] += f"；银行估值输入已切换（{bank_results[-1].get('period') or '失败'}）"
-                entry["evidence"]["bank_inputs"] = bank_results[-1]
-            store.append_changes([entry], now=clock)
+        if bank is not None:
+            bank_results.append(bank)
     return {
         "status": "applied" if builds else "skipped",
         "dry_run": dry_run,

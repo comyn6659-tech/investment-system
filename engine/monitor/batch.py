@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
+from engine.data.jsonio import write_json
 from engine.pools.snapshot import build_snapshot_dir
 from engine.pools.tables import read_table, write_table
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 POOL_DIR = ROOT / "data" / "pool-valuation"
 
@@ -75,22 +75,8 @@ class SnapshotBuild:
         }
 
 
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
-
-
 def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False, prefix=path.name + "."
-    ) as handle:
-        handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        temporary = Path(handle.name)
-    temporary.replace(path)
 
 
 def load_pointer(pool_dir: Path) -> dict[str, Any]:
@@ -192,33 +178,16 @@ def _write_statement(
     return path
 
 
-def build_earnings_snapshot(
+def _write_new_statements(
     *,
-    season: str,
-    period: str,
     kind: str,
+    period: str,
     source: Any,
-    pool_dir: Path | None = None,
-    cache_tables: Path | None = None,
-    now: datetime | None = None,
-    dry_run: bool = False,
-) -> SnapshotBuild:
-    """抓取一个报告期的新财报，生成新快照并切换 `current`；旧快照保留。"""
-    clock = _now(now)
-    pool_dir = Path(pool_dir or POOL_DIR)
-    temporary_cache = None
-    if cache_tables is None:
-        temporary_cache = tempfile.TemporaryDirectory(prefix="earnings-tables-")
-        cache_tables = Path(temporary_cache.name)
-    cache_tables = Path(cache_tables)
-    old_dir, old_manifest = current_snapshot_dir(pool_dir)
-    old_id = str(old_manifest.get("snapshot_id") or "")
-    stamp = clock.isoformat(timespec="seconds")
-
-    if kind == "annual":
-        statements = ("balance", "income", "cashflow")
-    else:
-        statements = ("income",)
+    cache_tables: Path,
+    stamp: str,
+) -> tuple[list[Path], dict[str, int]]:
+    """抓一个报告期的报表并写成表文件；返回（新表路径, 各表行数）。"""
+    statements = ("balance", "income", "cashflow") if kind == "annual" else ("income",)
     new_paths: list[Path] = []
     row_counts: dict[str, int] = {}
     for statement in statements:
@@ -238,9 +207,96 @@ def build_earnings_snapshot(
                 stamp=stamp,
             )
         )
+    return new_paths, row_counts
 
-    old_paths = [old_dir / str(entry["file"]) for entry in old_manifest.get("tables") or []]
-    table_paths = old_paths + new_paths
+
+def _switch_pointer(
+    pool_dir: Path,
+    *,
+    directory: Path,
+    manifest: Mapping[str, Any],
+    season: str,
+    period: str,
+    kind: str,
+    previous_id: str,
+    stamp: str,
+    as_of: str,
+) -> str:
+    """把顶层清单的 `current` 切到新快照并记下本次财报季；返回新快照 id。"""
+    new_id = str(manifest["snapshot_id"])
+    pointer = load_pointer(pool_dir)
+    applied = [
+        item for item in pointer.get("earnings_applied") or [] if str(item.get("season")) != season
+    ]
+    applied.append(
+        {
+            "season": season,
+            "period": period,
+            "kind": kind,
+            "snapshot_id": new_id,
+            "previous_snapshot_id": previous_id,
+            "applied_at": stamp,
+        }
+    )
+    pointer.update(
+        {
+            "current": directory.name,
+            "snapshot_id": new_id,
+            "content_hash": manifest.get("content_hash"),
+            "as_of": as_of,
+            "tables": len(manifest.get("tables") or []),
+            "total_bytes": manifest.get("total_bytes"),
+            "written_at": stamp,
+            "report_periods": sorted(set(report_periods(manifest)) | {period}),
+            "earnings_applied": applied,
+            "earnings_latest_period": period,
+        }
+    )
+    write_json(pool_dir / "manifest.json", pointer)
+    return new_id
+
+
+def _updated_build_stats(
+    old_manifest: Mapping[str, Any], *, season: str, period: str, stamp: str
+) -> dict[str, Any]:
+    """在旧快照的建池统计上补记本次财报季。"""
+    build_stats = dict(old_manifest.get("build_stats") or {})
+    build_stats.update(
+        {
+            "earnings_season": season,
+            "earnings_period": period,
+            "earnings_applied_at": stamp,
+        }
+    )
+    return build_stats
+
+
+def build_earnings_snapshot(
+    *,
+    season: str,
+    period: str,
+    kind: str,
+    source: Any,
+    pool_dir: Path | None = None,
+    cache_tables: Path | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> SnapshotBuild:
+    """抓取一个报告期的新财报，生成新快照并切换 `current`；旧快照保留。"""
+    clock = clock_now(default=now)
+    pool_dir = Path(pool_dir or POOL_DIR)
+    temporary_cache = None
+    if cache_tables is None:
+        temporary_cache = tempfile.TemporaryDirectory(prefix="earnings-tables-")
+        cache_tables = Path(temporary_cache.name)
+    cache_tables = Path(cache_tables)
+    old_dir, old_manifest = current_snapshot_dir(pool_dir)
+    old_id = str(old_manifest.get("snapshot_id") or "")
+    stamp = clock.isoformat(timespec="seconds")
+
+    new_paths, row_counts = _write_new_statements(
+        kind=kind, period=period, source=source, cache_tables=cache_tables, stamp=stamp
+    )
     if dry_run:
         return SnapshotBuild(
             snapshot_id="(dry-run)",
@@ -253,58 +309,33 @@ def build_earnings_snapshot(
             missing_companies=0,
         )
 
-    build_stats = dict(old_manifest.get("build_stats") or {})
-    build_stats.update(
-        {
-            "earnings_season": season,
-            "earnings_period": period,
-            "earnings_applied_at": stamp,
-        }
-    )
+    old_paths = [old_dir / str(entry["file"]) for entry in old_manifest.get("tables") or []]
     directory, manifest = build_snapshot_dir(
-        table_paths,
+        old_paths + new_paths,
         parent=pool_dir,
         as_of=clock.date().isoformat(),
         window=old_manifest.get("window") or {},
         scope=old_manifest.get("scope") or {},
         sources=list(old_manifest.get("sources") or []),
         untested_conditions=list(old_manifest.get("untested_conditions") or []),
-        build_stats=build_stats,
+        build_stats=_updated_build_stats(
+            old_manifest, season=season, period=period, stamp=stamp
+        ),
     )
-    new_id = str(manifest["snapshot_id"])
+    new_id = _switch_pointer(
+        pool_dir,
+        directory=directory,
+        manifest=manifest,
+        season=season,
+        period=period,
+        kind=kind,
+        previous_id=old_id,
+        stamp=stamp,
+        as_of=clock.date().isoformat(),
+    )
     universe_codes = _universe_codes(old_dir / "universe.csv.gz")
     new_codes = _statement_codes(new_paths)
     missing = len(universe_codes - new_codes) if universe_codes else 0
-
-    pointer = load_pointer(pool_dir)
-    applied = list(pointer.get("earnings_applied") or [])
-    applied = [item for item in applied if str(item.get("season")) != season]
-    applied.append(
-        {
-            "season": season,
-            "period": period,
-            "kind": kind,
-            "snapshot_id": new_id,
-            "previous_snapshot_id": old_id,
-            "applied_at": stamp,
-        }
-    )
-    periods = sorted(set(report_periods(manifest)) | {period})
-    pointer.update(
-        {
-            "current": directory.name,
-            "snapshot_id": new_id,
-            "content_hash": manifest.get("content_hash"),
-            "as_of": clock.date().isoformat(),
-            "tables": len(manifest.get("tables") or []),
-            "total_bytes": manifest.get("total_bytes"),
-            "written_at": stamp,
-            "report_periods": periods,
-            "earnings_applied": applied,
-            "earnings_latest_period": period,
-        }
-    )
-    _write_json(pool_dir / "manifest.json", pointer)
     return SnapshotBuild(
         snapshot_id=new_id,
         directory=directory,

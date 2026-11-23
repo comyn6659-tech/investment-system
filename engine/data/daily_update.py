@@ -13,11 +13,10 @@ import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data import hstech, index_series, quotes
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 LOG = ROOT / "data" / "ledger" / "update-log.jsonl"
 SCHEMA_VERSION = "forward-update/1"
@@ -27,10 +26,6 @@ GAP_KIND_BY_STEP = {
     "quotes": "quotes",
     "hstech_monthly": "hstech_monthly",
 }
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _step(name: str, func: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -62,7 +57,7 @@ def last_run() -> dict[str, Any]:
 
 def should_attempt(now: datetime | None = None) -> bool:
     """当天已成功更新过就不再重复联网；失败或未更新过则尝试。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     last = last_run()
     return not (
         last.get("status") == "ok"
@@ -72,7 +67,7 @@ def should_attempt(now: datetime | None = None) -> bool:
 
 def scan_gaps(now: datetime | None = None) -> list[dict[str, Any]]:
     """只读扫描各前向数据的缺口；单项失败不阻断其他项。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     output: list[dict[str, Any]] = []
     scanners = (
         ("official_series", index_series.gaps),
@@ -138,8 +133,8 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     只由完整每日更新调用；`./ask` 的轻量更新与 `--skip-network` 不跑。
     """
     from engine.ask.service import AskService
-    from engine.monitoring import conclusions, earnings, scanner
-    from engine.monitoring.pools import default_store
+    from engine.monitor import conclusions, earnings, scanner
+    from engine.monitor.pools import default_store
 
     store = default_store()
     service = AskService(allow_update=False, analysis_date=clock.date(), now=clock)
@@ -242,7 +237,7 @@ def run(
     light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
     恒生科技月度估值；完整刷新由每日定时任务执行。
     """
-    clock = _now(now)
+    clock = clock_now(default=now)
     before_gaps = scan_gaps(clock)
     steps = _run_steps(clock, skip_network=skip_network, dry_run=dry_run, light=light)
     after_gaps = scan_gaps(clock)

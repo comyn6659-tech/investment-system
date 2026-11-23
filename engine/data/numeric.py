@@ -25,6 +25,20 @@ def require_finite(value: Any, *, field: str) -> float:
 
 
 
+def optional_float(value: Any) -> float | None:
+    """宽松取值：缺失、空串、`nan` 文本或非数值返回 None，其余返回 float。
+
+    与 `require_finite` 不同，这里不做有限性校验：输入多是表格里的原始文本，
+    只回答「能不能当数字用」，取值失败由调用方按缺失处理。
+    """
+    if value in (None, "", "nan"):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def sanitize_for_json(value: Any) -> Any:
     """把结构里的 NaN/Inf 显式抛出，而不是让 json.dumps 写成 NaN 字面量。"""
     if isinstance(value, float):

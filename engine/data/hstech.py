@@ -17,12 +17,11 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data.trading_days import completed_months
 from engine.data.http import retry_call
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER = ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
 FACTSHEET_URL = "https://www.hsi.com.hk/api/wsit-hsi-ddoc-ea-public-website-proxy/v1/content/gcs/download"
@@ -33,10 +32,6 @@ SCHEMA_VERSION = "hstech-monthly-valuation/1"
 
 class HSTechError(RuntimeError):
     pass
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _get(url: str, params: dict[str, str], *, timeout: int = 90) -> bytes:
@@ -157,7 +152,7 @@ def append_record(
 
 
 def build_record(*, now: datetime | None = None) -> dict[str, Any]:
-    clock = _now(now)
+    clock = clock_now(default=now)
     item = fetch_factsheet()
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -178,7 +173,6 @@ def build_record(*, now: datetime | None = None) -> dict[str, Any]:
     return record
 
 
-
 def _latest_completed_month(clock: datetime) -> str:
     first = clock.date().replace(day=1)
     previous = first - timedelta(days=1)
@@ -187,7 +181,7 @@ def _latest_completed_month(clock: datetime) -> str:
 
 def gaps(*, now: datetime | None = None, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """恒生科技官方月度估值的缺口（只看窗口内已结束的自然月）。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     rows = rows if rows is not None else read_ledger()
     if not rows:
         months = [{"month": _latest_completed_month(clock)}]
@@ -219,7 +213,7 @@ def _unfilled_reason(item: dict[str, Any], record_date: str | None) -> str:
 
 
 def run(*, now: datetime | None = None, skip_network: bool = False, dry_run: bool = False) -> dict[str, Any]:
-    clock = _now(now)
+    clock = clock_now(default=now)
     before = gaps(now=clock)
     if skip_network:
         return {

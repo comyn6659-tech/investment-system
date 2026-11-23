@@ -7,16 +7,11 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data.trading_calendar import is_trading_day, previous_trading_day
 
-TZ = ZoneInfo("Asia/Singapore")
 LOOKBACK_TRADING_DAYS = 30
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def latest_completed_trading_day(now: datetime | None = None, *, cutoff_hour: int = 17) -> date:
@@ -24,7 +19,7 @@ def latest_completed_trading_day(now: datetime | None = None, *, cutoff_hour: in
 
     交易日 17:00 后算当天，否则算上一个交易日；周末/节假日回退。
     """
-    clock = _now(now)
+    clock = clock_now(default=now)
     day = clock.date()
     if is_trading_day(day) and clock.hour >= cutoff_hour:
         return day

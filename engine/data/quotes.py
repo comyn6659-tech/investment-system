@@ -23,8 +23,8 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.data import quote_backfill
 from engine.data.http import retry_call
 from engine.data.quote_common import HISTORY_URL, QUOTE_URL, QuoteBackfillError, QuoteError
@@ -33,16 +33,11 @@ from engine.data.snapshot import stable_digest
 from engine.data.trading_calendar import is_trading_day, previous_trading_day
 from engine.data.trading_days import trading_day_window
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
 EQUITY_LIST = ROOT / "data" / "registry" / "cn_a_equities.json"
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
 CHUNK = 200
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _registry_rows() -> list[dict[str, Any]]:
@@ -99,7 +94,7 @@ def _quote_price(
 
 def parse_quotes(text: str, *, now: datetime | None = None) -> list[dict]:
     """解析腾讯行情文本；逐行按行情时间戳决定 price / price_date。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     rows: list[dict] = []
     for line in text.splitlines():
         match = re.match(r'v_(?:sh|sz)(\d{6})="(.+)"', line.strip())
@@ -154,7 +149,7 @@ def fetch_quotes(codes: list[str], *, now: datetime | None = None, timeout: int 
     每个分批请求独立重试：超时、IncompleteRead、RemoteDisconnected、连接重置
     都按 2s/5s/10s 再试，最多 4 次。
     """
-    clock = _now(now)
+    clock = clock_now(default=now)
     rows: list[dict] = []
     for start in range(0, len(codes), CHUNK):
         chunk = codes[start : start + CHUNK]
@@ -258,7 +253,7 @@ def expected_price_date(now: datetime | None = None) -> str:
     - 交易日 15:00 前（含凌晨、开盘前）：今天之前的上一个交易日；
     - 非交易日：最近一个交易日。
     """
-    clock = _now(now)
+    clock = clock_now(default=now)
     day = clock.date()
     if is_trading_day(day) and clock.hour >= 15:
         return day.isoformat()
@@ -271,7 +266,7 @@ def gap_dates(*, now: datetime | None = None, manifest: dict[str, Any] | None = 
     首次运行（还没有任何快照）不回溯 30 天；有快照后，从最早快照起算。
     交易日 15:00 后的“今天”留给实时抓取，不用历史日线补。
     """
-    clock = _now(now)
+    clock = clock_now(default=now)
     manifest = manifest if manifest is not None else _load_manifest()
     entries = sorted(manifest.get("snapshots") or [], key=lambda item: item["price_date"])
     expected = date.fromisoformat(expected_price_date(clock))
@@ -307,7 +302,7 @@ def gaps(*, now: datetime | None = None, manifest: dict[str, Any] | None = None)
 
 def price_lag(now: datetime | None = None) -> dict[str, Any] | None:
     """最新行情落后于应取日期时返回滞后信息；不落后返回 None。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     payload = latest_snapshot()
     if payload is None:
         return None
@@ -528,7 +523,7 @@ def _live_snapshot_result(
 
 def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[str, Any]:
     """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。"""
-    clock = _now(now)
+    clock = clock_now(default=now)
     manifest = _load_manifest()
     missing = gap_dates(now=clock, manifest=manifest)
     base = _refresh_base(missing, latest_snapshot())

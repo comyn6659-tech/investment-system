@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from engine.ask import index_line
 from engine.ask.intent import SUPPORTED_QUESTIONS, Intent, parse
@@ -25,8 +24,8 @@ from engine.ask.company_type import (
     type_line,
 )
 from engine.ask.not_found import unknown_subject
-from engine.monitoring.changes import changes_data
-from engine.monitoring.ledger import MonitoringStore
+from engine.monitor.changes import changes_data
+from engine.monitor.ledger import MonitoringStore
 from engine.ask.plain import condition_labels, cycle_text, reason_plain, record_reasons, route_reason, unmet_plain
 from engine.ask.resolve import Target, TargetIndex
 from engine.clock import now as clock_now
@@ -48,7 +47,6 @@ from engine.pools import load_policy as load_pool_policy
 from engine.pools import load_snapshot_dir, read_table
 from engine.ledger import paths as ledger_paths
 
-TZ = ZoneInfo("Asia/Singapore")
 ROOT = Path(__file__).resolve().parent.parent.parent
 POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
@@ -81,10 +79,6 @@ POOL_LABELS = {"quality": "好公司池", "income": "稳定收息池", "bank": "
 PRICE_INTENTS = {"stock", "bank", "index", "ranking", "pool_list", "status"}
 
 
-def _now(now: datetime | None = None) -> datetime:
-    return clock_now(default=now)
-
-
 def _money(value: Any) -> str:
     if value is None:
         return "—"
@@ -103,7 +97,6 @@ def _pct(value: Any, digits: int = 1) -> str:
         return str(value)
 
 
-
 def _pct_number(value: Any, digits: int = 1) -> str:
     if value is None:
         return "—"
@@ -120,7 +113,6 @@ def _label(conclusion: str | None) -> str:
 def _plain_condition_label(label: str) -> str:
     """条款标签转成股东能读的中文，不改变条件含义。"""
     return str(label).replace("ROE", "净资产收益率")
-
 
 
 @dataclass
@@ -155,7 +147,7 @@ class AskService:
     ):
         self.root = root
         self.allow_update = allow_update
-        self.clock = _now(now)
+        self.clock = clock_now(default=now)
         self.analysis_date = analysis_date or self.clock.date()
         self.write_ledger = write_ledger
         # 读账本用仓库内已提交文件；写账本在测试环境变量下重定向到临时目录。
@@ -583,7 +575,7 @@ class AskService:
         index_date = self._latest_text_series("INDEX:000300.SH", "official_pe_rolling")[0]
         changes = changes_data(self.monitoring, now=self.clock)
         try:
-            from engine.monitoring.policy import load_policy as load_monitoring_policy
+            from engine.monitor.policy import load_policy as load_monitoring_policy
 
             monitoring_policy = load_monitoring_policy()
             monitoring_id = monitoring_policy.policy_id

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -181,6 +182,135 @@ def _as_bool(value: Any) -> bool:
     return bool(value)
 
 
+@dataclass(frozen=True)
+class _Verdict:
+    """三种判定来源（人工核对 / 已提交建池 / 正文规则）合成后的事项结论。"""
+
+    decision_source: str
+    info: bool
+    basis: str
+    public_censure: bool
+    regulator: bool
+    counted: bool | None
+    subject_unknown: bool | None
+
+
+def _identity(
+    title: str,
+    company_name: str,
+    review_override: Mapping[str, Any],
+    prior: Mapping[str, Any],
+) -> tuple[str, str]:
+    """主体身份与名称：人工核对 > 已提交建池 > 标题规则。"""
+    title_role, title_subject = penalty_role(title, company_name)
+    prior_role = str(prior.get("subject_role") or prior.get("role") or "")
+    role = str(review_override.get("role") or prior_role or title_role or "unknown")
+    subject = review_override.get("subject") or prior.get("subject") or title_subject
+    if subject is None:
+        subject = company_name if role == "company" else ""
+    return role, str(subject or "")
+
+
+def _decide(
+    blob: str,
+    *,
+    event_type: str,
+    review_override: Mapping[str, Any],
+    prior: Mapping[str, Any],
+) -> _Verdict:
+    """定出是否信息披露类、是否监管机关、是否交易所谴责，以及人工/已提交的覆盖值。"""
+    if review_override:
+        return _Verdict(
+            decision_source="review",
+            info=_as_bool(review_override.get("info_disclosure")),
+            basis=str(review_override.get("basis") or "人工核对"),
+            public_censure=_as_bool(review_override.get("public_censure", "公开谴责" in blob)),
+            regulator=(
+                _as_bool(review_override["regulator"])
+                if "regulator" in review_override
+                else regulator(blob, event_type)
+            ),
+            counted=(
+                _as_bool(review_override.get("counted", False))
+                if "counted" in review_override
+                else None
+            ),
+            subject_unknown=(
+                _as_bool(review_override.get("subject_unknown", False))
+                if "subject_unknown" in review_override
+                else None
+            ),
+        )
+    if prior:
+        return _Verdict(
+            decision_source="snapshot",
+            info=_as_bool(prior.get("info_disclosure")),
+            basis=f"沿用建池快照判定（{prior.get('subject_basis') or '已提交'}）",
+            public_censure=_as_bool(prior.get("public_censure", "公开谴责" in blob)),
+            regulator=_as_bool(prior.get("regulator")),
+            counted=_as_bool(prior.get("counted")),
+            subject_unknown=_as_bool(prior.get("subject_unknown")),
+        )
+    info = info_disclosure(blob)
+    return _Verdict(
+        decision_source="rule",
+        info=info,
+        basis="正文关键词：信息披露类" if info else "正文关键词：非信息披露类",
+        public_censure="公开谴责" in blob,
+        regulator=regulator(blob, event_type),
+        counted=None,
+        subject_unknown=None,
+    )
+
+
+def _pending_basis(
+    *,
+    role: str,
+    review_override: Mapping[str, Any],
+    prior: Mapping[str, Any],
+    info: bool,
+    excluded: tuple[str, str, str] | None,
+    content: str,
+) -> str:
+    """R2：正文或主体不足以判定时给出待定说明；不需要待定时返回空串。"""
+    basis = ""
+    if not (review_override or prior):
+        if not strip_tags(content):
+            basis = "正文未取得，主体/事项待定"
+        elif not info and not excluded:
+            basis = "正文未说明信息披露事项，主体/事项待定"
+    if role == "unknown" and not (review_override or prior):
+        basis = "主体身份不明，待定"
+    return basis
+
+
+def _tally(
+    *,
+    event_type: str,
+    info: bool,
+    is_regulator: bool,
+    public_censure: bool,
+    role: str,
+    excluded: tuple[str, str, str] | None,
+    pending: bool,
+    counted_override: bool | None,
+    unknown_override: bool | None,
+) -> tuple[bool, bool]:
+    """最终「是否计入红线」与「主体是否不明」；待定或不计入事项一律不计入。"""
+    final = public_censure if event_type in ("公开谴责", "纪律处分") else True
+    counted = bool(info and is_regulator and final and role in COUNTED_ROLES)
+    if counted_override is not None:
+        counted = counted_override
+    if excluded or pending:
+        counted = False
+    unknown = bool(info and is_regulator and final and role == "unknown")
+    if unknown_override is not None:
+        unknown = unknown_override
+    if pending:
+        unknown = False
+    return bool(counted), bool(unknown)
+
+
 def classify_event(
     *,
     code: str,
@@ -200,94 +330,57 @@ def classify_event(
     两者优先于自动判定，保证监测与建池逐条一致。
     """
     blob = f"{title} {content}"
-    clean = strip_boilerplate(blob)
     review_override = (review or {}).get(art_code) or {}
     prior = committed or {}
-    title_role, title_subject = penalty_role(title, company_name)
-    prior_role = str(prior.get("subject_role") or prior.get("role") or "")
-    role = str(review_override.get("role") or prior_role or title_role or "unknown")
-    subject = review_override.get("subject") or prior.get("subject") or title_subject
-    if subject is None:
-        subject = company_name if role == "company" else ""
+    role, subject = _identity(title, company_name, review_override, prior)
     excluded = excluded_matter(blob)
-
-    decision_source = "rule"
-    pending = False
-    if review_override:
-        decision_source = "review"
-        info = _as_bool(review_override.get("info_disclosure"))
-        basis = str(review_override.get("basis") or "人工核对")
-        public_censure = _as_bool(review_override.get("public_censure", "公开谴责" in blob))
-        is_regulator = (
-            _as_bool(review_override["regulator"])
-            if "regulator" in review_override
-            else regulator(blob, event_type)
-        )
-        counted_override = _as_bool(review_override.get("counted", False)) if "counted" in review_override else None
-        unknown_override = _as_bool(review_override.get("subject_unknown", False)) if "subject_unknown" in review_override else None
-    elif prior:
-        decision_source = "snapshot"
-        info = _as_bool(prior.get("info_disclosure"))
-        basis = f"沿用建池快照判定（{prior.get('subject_basis') or '已提交'}）"
-        public_censure = _as_bool(prior.get("public_censure", "公开谴责" in blob))
-        is_regulator = _as_bool(prior.get("regulator"))
-        counted_override = _as_bool(prior.get("counted"))
-        unknown_override = _as_bool(prior.get("subject_unknown"))
-    else:
-        info = info_disclosure(blob)
-        basis = "正文关键词：信息披露类" if info else "正文关键词：非信息披露类"
-        public_censure = "公开谴责" in blob
-        is_regulator = regulator(blob, event_type)
-        counted_override = None
-        unknown_override = None
-
+    verdict = _decide(
+        blob, event_type=event_type, review_override=review_override, prior=prior
+    )
+    info, basis = verdict.info, verdict.basis
     if excluded:
         info = False
         basis = excluded[2]
-
-    # R2：没有正文（也没有人工/已提交判定）时，主体或事项无法确定，记待定。
-    if not (review_override or prior):
-        if not strip_tags(content):
-            pending = True
-            basis = "正文未取得，主体/事项待定"
-        elif not info and not excluded:
-            pending = True
-            basis = "正文未说明信息披露事项，主体/事项待定"
-    if role == "unknown" and not (review_override or prior):
-        pending = True
-        basis = "主体身份不明，待定"
-
-    final = public_censure if event_type in ("公开谴责", "纪律处分") else True
-    computed_counted = bool(info and is_regulator and final and role in COUNTED_ROLES)
-    counted = counted_override if counted_override is not None else computed_counted
-    if excluded or pending:
-        counted = False
-    unknown = (
-        unknown_override
-        if unknown_override is not None
-        else bool(info and is_regulator and final and role == "unknown")
+    pending_basis = _pending_basis(
+        role=role,
+        review_override=review_override,
+        prior=prior,
+        info=info,
+        excluded=excluded,
+        content=content,
     )
+    pending = bool(pending_basis)
     if pending:
-        unknown = False
+        basis = pending_basis
+    counted, unknown = _tally(
+        event_type=event_type,
+        info=info,
+        is_regulator=verdict.regulator,
+        public_censure=verdict.public_censure,
+        role=role,
+        excluded=excluded,
+        pending=pending,
+        counted_override=verdict.counted,
+        unknown_override=verdict.subject_unknown,
+    )
     doc_no = extract_doc_no(blob) or str(prior.get("doc_no") or "")
-    evidence_basis = basis
     return {
         "date": date,
         "event_type": event_type,
         "title": strip_tags(title),
-        "subject": str(subject or ""),
+        "subject": subject,
         "role": role,
-        "counted": bool(counted),
-        "subject_unknown": bool(unknown),
+        "counted": counted,
+        "subject_unknown": unknown,
         "info_disclosure": bool(info),
-        "regulator": bool(is_regulator),
-        "pending": bool(pending),
+        "regulator": bool(verdict.regulator),
+        "pending": pending,
         "matter": excluded[0] if excluded else ("信息披露" if info else ""),
-        "basis": evidence_basis,
-        "decision_source": decision_source,
+        "basis": basis,
+        "decision_source": verdict.decision_source,
         "doc_no": doc_no,
         "url": url,
-        "evidence": f"{strip_tags(title)}（{evidence_basis}）",
+        "evidence": f"{strip_tags(title)}（{basis}）",
     }
 
 

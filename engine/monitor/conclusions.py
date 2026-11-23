@@ -10,24 +10,19 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
-from zoneinfo import ZoneInfo
 
+from engine.clock import now as clock_now
 from engine.valuation.bank import valuation_for as bank_valuation_for
-from engine.monitoring.ledger import MonitoringStore
-from engine.monitoring.notify import NotifyResult, notify
+from engine.monitor.ledger import MonitoringStore
+from engine.monitor.notify import NotifyResult, notify
 from engine.ledger.conclusions import ConclusionLedger
 
-TZ = ZoneInfo("Asia/Singapore")
 LABELS = {
     "candidate_buy_point": "候选买点",
     "wait": "等待",
     "avoid": "回避",
     "undetermined": "无法判断",
 }
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _label(value: str | None) -> str:
@@ -97,7 +92,7 @@ def refresh_conclusions(
     dry_run: bool = False,
     notifier: Callable[[str, str], Any] | None = None,
 ) -> dict[str, Any]:
-    clock = _now(now)
+    clock = clock_now(default=now)
     ledger_path = Path(service.ledger_path)
     if not ledger_path.exists():
         return {"status": "skipped", "reason": "结论账本不存在", "changed": 0}
@@ -152,7 +147,7 @@ def refresh_conclusions(
     added_changes: list[str] = []
     if entries and not dry_run:
         if store is None:
-            from engine.monitoring.pools import default_store
+            from engine.monitor.pools import default_store
 
             store = default_store()
         added_changes = store.append_changes(entries, now=clock)

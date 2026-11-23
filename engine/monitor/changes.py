@@ -7,17 +7,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from engine.monitoring.ledger import MonitoringStore
+from engine.clock import now as clock_now
+from engine.monitor.ledger import MonitoringStore
 
-TZ = ZoneInfo("Asia/Singapore")
 DEFAULT_WINDOW_DAYS = 365
 DEFAULT_LIMIT = 50
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _parse_day(value: Any) -> date | None:
@@ -35,7 +30,7 @@ def recent_changes(
     days: int = DEFAULT_WINDOW_DAYS,
     limit: int | None = DEFAULT_LIMIT,
 ) -> list[dict[str, Any]]:
-    clock = _now(now)
+    clock = clock_now(default=now)
     start = clock.date() - timedelta(days=days)
     rows = []
     for row in store.changes():

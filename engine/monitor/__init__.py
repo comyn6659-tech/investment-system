@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from engine.monitoring.policy import (
+from engine.monitor.policy import (
     DEFAULT_POLICY_PATH,
     MonitoringPolicy,
     load_policy,

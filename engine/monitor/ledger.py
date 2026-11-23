@@ -14,18 +14,14 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping
-from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("Asia/Singapore")
+from engine.clock import now as clock_now
+
 EXCLUSION_SCHEMA = "pool-exclusion/1"
 CHANGE_SCHEMA = "monitoring-change/1"
 SCAN_SCHEMA = "monitoring-scan/1"
 POOLS = ("quality", "income", "bank")
 CHANGE_TYPES = ("出池", "结论变化", "财报更新", "扫描失败")
-
-
-def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(TZ)
 
 
 def _canonical(payload: Any) -> str:
@@ -144,7 +140,7 @@ class MonitoringStore:
         added: list[str] = []
         skipped: list[str] = []
         existing = self.all_exclusions()
-        stamp = _now(now).isoformat(timespec="seconds")
+        stamp = clock_now(default=now).isoformat(timespec="seconds")
         by_pool: dict[str, list[dict[str, Any]]] = {pool: [] for pool in POOLS}
         for entry in entries:
             code = str(entry.get("code") or "").zfill(6)
@@ -157,7 +153,7 @@ class MonitoringStore:
             record: dict[str, Any] = {
                 "schema_version": EXCLUSION_SCHEMA,
                 "record_type": "exclusion",
-                "as_of": str(entry.get("as_of") or _now(now).date().isoformat()),
+                "as_of": str(entry.get("as_of") or clock_now(default=now).date().isoformat()),
                 "policy_id": str(entry.get("policy_id") or ""),
                 "policy_digest": str(entry.get("policy_digest") or ""),
                 "code": code,
@@ -189,7 +185,7 @@ class MonitoringStore:
         *,
         now: datetime | None = None,
     ) -> list[str]:
-        stamp = _now(now)
+        stamp = clock_now(default=now)
         existing = {str(row.get("record_id")) for row in self.changes()}
         rows: list[dict[str, Any]] = []
         added: list[str] = []
@@ -233,7 +229,7 @@ class MonitoringStore:
     def append_scan(self, record: Mapping[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
         row = dict(record)
         row.setdefault("schema_version", SCAN_SCHEMA)
-        row.setdefault("recorded_at", _now(now).isoformat(timespec="seconds"))
+        row.setdefault("recorded_at", clock_now(default=now).isoformat(timespec="seconds"))
         row["record_id"] = stable_id("mss-", row)
         if any(existing.get("record_id") == row["record_id"] for existing in self.scans()):
             return row

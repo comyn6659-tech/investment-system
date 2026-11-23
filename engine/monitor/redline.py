@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Protocol, Sequence
 
-from engine.monitoring.models import (
+from engine.monitor.models import (
     GovernanceFacts,
     Member,
     MemberScan,
@@ -25,7 +25,7 @@ from engine.monitoring.models import (
     STATUS_INCOMPLETE,
     STATUS_OK,
 )
-from engine.monitoring.policy import MonitoringPolicy
+from engine.monitor.policy import MonitoringPolicy
 
 _PENALTY_LABELS = {
     "立案": "证监会立案调查",
@@ -129,6 +129,96 @@ def _pledge_label(ratio: float, subject: str) -> str:
     return f"控股股东质押比例 {ratio:.2%}（{who}）"
 
 
+def _penalty_findings(
+    member: Member, facts: GovernanceFacts, *, as_of: date
+) -> tuple[list[RedLineHit], bool]:
+    """公告红线：最近 5 年立案 / 信息披露类行政处罚 / 公开谴责，命中即出池。"""
+    if facts.failure("penalty"):
+        return [], True
+    hits: list[RedLineHit] = []
+    start = _five_years_before(as_of)
+    unknown = False
+    pending = False
+    for event in facts.penalties:
+        event_day = event.date[:10]
+        if event_day and event_day < start.isoformat():
+            continue
+        if event.counted:
+            hits.append(
+                RedLineHit(
+                    code=member.code,
+                    name=member.name,
+                    red_line="penalty",
+                    label=_penalty_label(event),
+                    date=event_day,
+                    doc_no=event.doc_no,
+                    url=event.url,
+                    evidence=event.evidence or event.title,
+                )
+            )
+        elif event.pending:
+            pending = True
+        elif event.subject_unknown:
+            unknown = True
+    return hits, bool((pending or unknown) and not hits)
+
+
+def _audit_findings(
+    member: Member, facts: GovernanceFacts, *, as_of: date, rule: dict
+) -> tuple[list[RedLineHit], bool]:
+    """审计意见红线：最近 N 个财年均为标准无保留；缺年份记未完成。"""
+    if facts.failure("audit"):
+        return [], True
+    years = audit_years(as_of, window_years=int(rule.get("window_years") or 5))
+    hits: list[RedLineHit] = []
+    for year in years:
+        opinion = str(facts.audit_opinions.get(year) or "").strip()
+        if opinion and opinion != _AUDIT_STANDARD:
+            hits.append(
+                RedLineHit(
+                    code=member.code,
+                    name=member.name,
+                    red_line="audit_opinion",
+                    label=_audit_label(year, opinion),
+                    date=f"{year}-12-31",
+                    doc_no="",
+                    url="",
+                    evidence=f"{year} 年年报审计意见：{opinion}",
+                )
+            )
+    return hits, bool(facts.audit_missing_years(years))
+
+
+def _pledge_findings(
+    member: Member, facts: GovernanceFacts, *, as_of: date, rule: dict
+) -> tuple[list[RedLineHit], bool]:
+    """质押红线：控股股东质押比例不得超过上限；比例不可用记未完成。"""
+    if facts.failure("pledge"):
+        return [], True
+    ratio = facts.pledge_ratio
+    if ratio is None or not 0 <= ratio <= 1:
+        # R3：质押比例 >100% 视为明细不可用，记未完成，不得据此剔除。
+        return [], True
+    if ratio <= float(rule.get("max", 0.5)):
+        return [], False
+    return (
+        [
+            RedLineHit(
+                code=member.code,
+                name=member.name,
+                red_line="pledge_ratio",
+                label=_pledge_label(ratio, facts.pledge_subject),
+                date=str(facts.pledge_date or as_of.isoformat()),
+                doc_no="",
+                url=facts.pledge_source,
+                evidence=facts.pledge_detail
+                or f"{facts.pledge_subject or '控股股东'} 质押 {ratio:.2%}",
+            )
+        ],
+        False,
+    )
+
+
 def evaluate_member(
     member: Member,
     facts: GovernanceFacts,
@@ -136,93 +226,28 @@ def evaluate_member(
     *,
     as_of: date,
 ) -> MemberScan:
-    red_lines = policy.red_lines
-    penalty_rule = policy.red_line("penalty")
-    audit_rule = policy.red_line("audit_opinion")
-    pledge_rule = policy.red_line("pledge_ratio")
-
-    hits: list[RedLineHit] = []
-    missing: list[str] = []
-
-    # --- 公告：立案 / 信息披露类行政处罚 / 公开谴责 ---------------------
-    if facts.failure("penalty"):
-        missing.append("penalty")
-    else:
-        start = _five_years_before(as_of)
-        unknown = False
-        pending = False
-        for event in facts.penalties:
-            event_day = event.date[:10]
-            if event_day and event_day < start.isoformat():
-                continue
-            if event.counted:
-                hits.append(
-                    RedLineHit(
-                        code=member.code,
-                        name=member.name,
-                        red_line="penalty",
-                        label=_penalty_label(event),
-                        date=event_day,
-                        doc_no=event.doc_no,
-                        url=event.url,
-                        evidence=event.evidence or event.title,
-                    )
-                )
-            elif event.pending:
-                pending = True
-            elif event.subject_unknown:
-                unknown = True
-        if (pending or unknown) and not hits:
-            missing.append("penalty")
-
-    # --- 审计意见：最近 5 个财年均为标准无保留 ---------------------------
-    if facts.failure("audit"):
-        missing.append("audit")
-    else:
-        years = audit_years(as_of, window_years=int(audit_rule.get("window_years") or 5))
-        absent = facts.audit_missing_years(years)
-        if absent:
-            missing.append("audit")
-        for year in years:
-            opinion = str(facts.audit_opinions.get(year) or "").strip()
-            if opinion and opinion != _AUDIT_STANDARD:
-                hits.append(
-                    RedLineHit(
-                        code=member.code,
-                        name=member.name,
-                        red_line="audit_opinion",
-                        label=_audit_label(year, opinion),
-                        date=f"{year}-12-31",
-                        doc_no="",
-                        url="",
-                        evidence=f"{year} 年年报审计意见：{opinion}",
-                    )
-                )
-
-    # --- 质押比例 -------------------------------------------------------
-    if facts.failure("pledge"):
-        missing.append("pledge")
-    elif facts.pledge_ratio is None or not 0 <= facts.pledge_ratio <= 1:
-        # R3：质押比例 >100% 视为明细不可用，记未完成，不得据此剔除。
-        missing.append("pledge")
-    else:
-        maximum = float(pledge_rule.get("max", 0.5))
-        if facts.pledge_ratio > maximum:
-            hits.append(
-                RedLineHit(
-                    code=member.code,
-                    name=member.name,
-                    red_line="pledge_ratio",
-                    label=_pledge_label(facts.pledge_ratio, facts.pledge_subject),
-                    date=str(facts.pledge_date or as_of.isoformat()),
-                    doc_no="",
-                    url=facts.pledge_source,
-                    evidence=facts.pledge_detail
-                    or f"{facts.pledge_subject or '控股股东'} 质押 {facts.pledge_ratio:.2%}",
-                )
-            )
-
-    return MemberScan(member=member, facts=facts, hits=tuple(hits), missing=tuple(dict.fromkeys(missing)))
+    penalty_hits, penalty_missing = _penalty_findings(member, facts, as_of=as_of)
+    audit_hits, audit_missing = _audit_findings(
+        member, facts, as_of=as_of, rule=policy.red_line("audit_opinion")
+    )
+    pledge_hits, pledge_missing = _pledge_findings(
+        member, facts, as_of=as_of, rule=policy.red_line("pledge_ratio")
+    )
+    missing = [
+        name
+        for name, is_missing in (
+            ("penalty", penalty_missing),
+            ("audit", audit_missing),
+            ("pledge", pledge_missing),
+        )
+        if is_missing
+    ]
+    return MemberScan(
+        member=member,
+        facts=facts,
+        hits=tuple(penalty_hits + audit_hits + pledge_hits),
+        missing=tuple(dict.fromkeys(missing)),
+    )
 
 
 def _facts_for(member: Member, source: GovernanceSource) -> GovernanceFacts:
