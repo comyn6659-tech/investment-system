@@ -7,16 +7,21 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from engine.pools import ledger, report as pool_report
 from engine.pools.policy import PoolPolicy, load_policy
+from engine.pools.progress import duration_text, progress
 from engine.pools.screener import evaluate_pool
 from engine.pools.snapshot import load_snapshot_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
+TZ = ZoneInfo("Asia/Singapore")
 
 
 @dataclass(frozen=True)
@@ -106,13 +111,12 @@ def run_pool(kind: str, *, dry_run: bool = False, no_ledger: bool = False) -> in
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     counts = run.counts
-    print(
+    progress(
         f"as_of={run.as_of} 快照={run.snapshot_id}："
         f"入池 {counts['in_pool']}，未入池 {counts['not_in_pool']}，"
-        f"待定 {counts['pending']}，范围外 {counts['out_of_scope']}",
-        flush=True,
+        f"待定 {counts['pending']}，范围外 {counts['out_of_scope']}"
     )
-    print(f"报告：{report_path}", flush=True)
+    progress(f"报告：{report_path}")
     if no_ledger:
         return 0
     return ledger.append(spec.ledger_path, run, pool=kind, dry_run=dry_run)
@@ -131,31 +135,46 @@ def check_all() -> list[str]:
 
 
 def annual_steps() -> list[str]:
-    """年度重跑步骤（dry-run 只打印，不读快照）。"""
-    lines = []
-    for index, kind in enumerate(POOL_ORDER, start=1):
-        spec = POOLS[kind]
-        manifest = json.loads((spec.directory / "manifest.json").read_text(encoding="utf-8"))
-        policy = load_policy(spec.policy_path)
-        lines.append(
-            f"[{index}/{len(POOL_ORDER)}] {spec.title}：快照 {manifest['snapshot_id']}"
-            f"（截止 {manifest['as_of']}）＋规则 {policy.policy_id}"
-            f" → 筛选 → 写报告 → 追加账本"
-        )
-    return lines
+    """年度重跑的五步（dry-run 只打印，不抓数据）。"""
+    return [
+        "[1/5] 抓取最新数据：三大报表、分红、行业、治理三项、银行专项指标",
+        "[2/5] 生成新快照目录（三池各一份，旧快照保留）",
+        "[3/5] 按已批准规则筛选三池",
+        "[4/5] 写三池报告",
+        "[5/5] 追加三本账本",
+    ]
 
 
-def run_annual(*, dry_run: bool = False) -> int:
-    """年度重跑三池：按已提交快照与已批准规则重跑，追加三本账本。"""
+def run_annual(*, dry_run: bool = False, rehearse: bool = False) -> int:
+    """年度重跑三池：抓新数据 → 生成新快照 → 筛选 → 报告 → 追加账本。
+
+    进度每行带 HH:MM:SS；结束时报告从本命令开始算起的总用时。
+    """
+    started = time.monotonic()
     for line in annual_steps():
-        print(line, flush=True)
+        progress(line)
     if dry_run:
-        print("dry-run：未执行。")
+        progress(f"dry-run：未执行；总用时 {duration_text(time.monotonic() - started)}。")
+        return 0
+    from engine.pools import rebuild
+
+    clock = datetime.now(TZ)
+    source = rebuild.MarketSource(now=clock)
+    if rehearse:
+        rebuild.rehearse_all(POOLS, clock=clock)
+        progress(
+            "rehearse：未写账本、未切换快照；"
+            f"总用时 {duration_text(time.monotonic() - started)}。"
+        )
         return 0
     for kind in POOL_ORDER:
-        print(f"—— {POOLS[kind].title} ——", flush=True)
+        spec = POOLS[kind]
+        progress(f"—— {spec.title} ——")
+        result = rebuild.rebuild_pool(spec, source, clock=clock, switch=True)
+        progress(f"新快照：{result.directory.name}；治理候选 {result.candidates} 家")
         code = run_pool(kind)
         if code:
+            progress(f"年度重跑中止；总用时 {duration_text(time.monotonic() - started)}。")
             return code
-    print("年度重跑完成。")
+    progress(f"年度重跑完成；总用时 {duration_text(time.monotonic() - started)}。")
     return 0

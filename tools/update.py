@@ -5,6 +5,7 @@
     .venv/bin/python tools/update.py                 # 刷新前向记录
     .venv/bin/python tools/update.py --annual        # 年度重跑三池并追加账本
     .venv/bin/python tools/update.py --annual --dry-run  # 只列出年度重跑步骤
+    .venv/bin/python tools/update.py --annual --rehearse # 真实抓数并比较名单，不写账本
     .venv/bin/python tools/update.py --skip-network  # 只做本地可完成的部分
     .venv/bin/python tools/update.py --check         # 校验各账本完整性
 """
@@ -61,12 +62,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="不写账本与日志")
     parser.add_argument("--check", action="store_true", help="只校验账本完整性")
     parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
+    parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
         return check()
     if args.annual:
-        return pool_runner.run_annual(dry_run=args.dry_run)
+        return pool_runner.run_annual(dry_run=args.dry_run, rehearse=args.rehearse)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0

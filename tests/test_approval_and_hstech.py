@@ -35,15 +35,16 @@ def _service() -> AskService:
 
 
 # --- Q2 三池以 approved 规则重跑 ---------------------------------------------
-def test_annual_rerun_steps_cover_three_pools():
+def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     from engine.pools import runner
 
     steps = runner.annual_steps()
-    assert len(steps) == 3
-    for line, title in zip(steps, ("好公司池", "稳定收息池", "银行池")):
-        assert title in line
-        assert "追加账本" in line
-        assert "快照 qps-" in line
+    assert len(steps) == 5
+    for line, keyword in zip(
+        steps,
+        ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本"),
+    ):
+        assert keyword in line
 
 
 # --- Q3 银行估值不启用 -------------------------------------------------------

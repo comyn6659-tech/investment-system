@@ -144,7 +144,7 @@ def _throttle() -> None:
         _LAST_REQUEST[0] = time.monotonic()
 
 
-def _get_json(
+def get_json(
     url: str,
     params: dict[str, str],
     *,
@@ -342,7 +342,7 @@ class EastmoneySource:
         return facts
 
     def _announcements(self, code: str, keyword: str) -> list[dict]:
-        payload = _get_json(
+        payload = get_json(
             ANNOUNCE_URL,
             {
                 "sr": "-1",
@@ -516,7 +516,7 @@ class EastmoneySource:
             if event["art_code"]:
                 try:
                     content = strip_tags(
-                        (_get_json(CONTENT_URL, {"art_code": event["art_code"], "client_source": "web", "page_index": "1"}).get("data") or {}).get("notice_content")
+                        (get_json(CONTENT_URL, {"art_code": event["art_code"], "client_source": "web", "page_index": "1"}).get("data") or {}).get("notice_content")
                     )
                 except Exception:  # noqa: BLE001 - 正文取不到时记待定
                     content = ""
@@ -550,7 +550,7 @@ class EastmoneySource:
         error = ""
         for company_type in ("4", "3"):
             try:
-                payload = _get_json(
+                payload = get_json(
                     AUDIT_URL,
                     {
                         "companyType": company_type,
@@ -719,7 +719,7 @@ class EastmoneySource:
         return [], False
 
     def _pledge_rows(self, code: str) -> list[dict]:
-        payload = _get_json(
+        payload = get_json(
             DATA_URL,
             {
                 "sortColumns": "NOTICE_DATE",
@@ -743,7 +743,7 @@ class EastmoneySource:
             return self._total_shares_cache[code]
         value: float | None = None
         try:
-            payload = _get_json(TOTAL_SHARES_URL, {"code": _symbol(code)})
+            payload = get_json(TOTAL_SHARES_URL, {"code": _symbol(code)})
             rows = payload.get("gbjg") or []
             if rows and rows[0].get("TOTAL_SHARES"):
                 value = float(rows[0]["TOTAL_SHARES"])

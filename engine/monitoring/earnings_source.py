@@ -1,4 +1,4 @@
-"""财报季批量取数：东方财富按报告期的三张合并报表（分页）。"""
+"""财报季批量取数：东方财富按报告期的三张合并报表与分红方案（分页）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine.monitoring.batch import STATEMENT_KINDS
-from engine.monitoring.sources import _get_json
+from engine.monitoring.sources import get_json
 
 TZ = ZoneInfo("Asia/Singapore")
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
@@ -15,6 +15,11 @@ CODE_RANGES = (
     ("SZ", '(SECURITY_CODE<"400000")'),
     ("SH", '(SECURITY_CODE>="600000")(SECURITY_CODE<"700000")'),
 )
+DIVIDEND_COLUMNS = [
+    "SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "REPORT_DATE",
+    "PRETAX_BONUS_RMB", "TOTAL_SHARES", "ASSIGN_PROGRESS", "IMPL_PLAN_PROFILE",
+    "NOTICE_DATE", "PLAN_NOTICE_DATE",
+]
 
 
 class EastmoneyEarningsSource:
@@ -30,7 +35,7 @@ class EastmoneyEarningsSource:
         for _venue, code_filter in CODE_RANGES:
             page = 1
             while page <= 30:
-                payload = _get_json(
+                payload = get_json(
                     DATA_URL,
                     {
                         "reportName": report_name,
@@ -62,6 +67,47 @@ class EastmoneyEarningsSource:
             item["SECURITY_CODE"] = code
             by_code[code] = item
         return [by_code[code] for code in sorted(by_code)]
+
+    def fetch_dividends(self, period: str) -> list[dict[str, Any]]:
+        """按报告期取全市场分红方案；同一公司同一报告期保留最新公告。"""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while page <= 30:
+            payload = get_json(
+                DATA_URL,
+                {
+                    "reportName": "RPT_SHAREBONUS_DET",
+                    "columns": ",".join(DIVIDEND_COLUMNS),
+                    "pageSize": "500",
+                    "pageNumber": str(page),
+                    "source": "WEB",
+                    "client": "WEB",
+                    "filter": f"(REPORT_DATE='{period}')",
+                    "sortColumns": "SECURITY_CODE",
+                    "sortTypes": "1",
+                },
+                timeout=self.timeout,
+            )
+            data = (payload.get("result") or {}).get("data") or []
+            if not data:
+                break
+            for row in data:
+                secucode = str(row.get("SECUCODE") or "")
+                if not (secucode.endswith(".SH") or secucode.endswith(".SZ")):
+                    continue
+                item = {column: row.get(column) for column in DIVIDEND_COLUMNS}
+                item["SECURITY_CODE"] = str(row.get("SECURITY_CODE") or "").zfill(6)
+                rows.append(item)
+            if len(data) < 500:
+                break
+            page += 1
+        by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            key = (str(row.get("SECURITY_CODE")), str(row.get("IMPL_PLAN_PROFILE") or row.get("PRETAX_BONUS_RMB")))
+            previous = by_key.get(key)
+            if previous is None or str(row.get("NOTICE_DATE") or "") >= str(previous.get("NOTICE_DATE") or ""):
+                by_key[key] = row
+        return sorted(by_key.values(), key=lambda item: (str(item.get("SECURITY_CODE")), str(item.get("IMPL_PLAN_PROFILE") or "")))
 
 
 __all__ = ["EastmoneyEarningsSource"]

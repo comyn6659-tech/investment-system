@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from statistics import fmean
+from typing import Any, Callable, Iterable, Sequence
 
 from engine.pools.models import Company, MetricValue
 from engine.pools.policy import PoolPolicy
@@ -37,6 +38,10 @@ FAIL_REASONS = frozenset(
         ZERO_DIVIDEND_TOTAL,
     }
 )
+
+ProfitGetter = Callable[[int], tuple[float | None, str | None]]
+
+
 def metric_value(metrics: dict[str, Any], name: str) -> MetricValue:
     value = metrics.get(name)
     if not isinstance(value, MetricValue):
@@ -95,25 +100,68 @@ def _roe_rows(company: Company) -> tuple[list[dict[str, Any]], list[str]]:
     return rows, missing
 
 
-def _loss_years(company: Company) -> MetricValue:
+def _roe_average(
+    rows: Sequence[dict[str, Any]],
+    years: Sequence[int],
+    missing: Sequence[str],
+    *,
+    note_suffix: str = "",
+) -> MetricValue:
+    complete = len(rows) == len(years) and bool(rows)
+    return MetricValue(
+        value=fmean(row["roe"] for row in rows) if complete else None,
+        missing=tuple(missing) if not complete else (),
+        note=f"{len(rows)}/{len(years)} 个财年可计算{note_suffix}",
+    )
+
+
+def _roe_recent(
+    rows: Sequence[dict[str, Any]],
+    years: Sequence[int],
+    missing: Sequence[str],
+    policy: PoolPolicy,
+) -> MetricValue:
+    recent_n = int(policy.value("roe_recent_years"))
+    recent_years = years[-recent_n:]
+    recent_rows = [row for row in rows if row["fiscal_year"] in recent_years]
+    complete = len(recent_rows) == len(recent_years)
+    return MetricValue(
+        value=fmean(row["roe"] for row in recent_rows) if complete else None,
+        missing=tuple(missing) if not complete else (),
+        note=f"最近 {recent_n} 个财年",
+    )
+
+
+def _equity_profit(company: Company, year: int) -> tuple[float | None, str | None]:
+    item = company.years.get(year)
+    if item is None:
+        return None, MISSING_ANNUAL_REPORT
+    if item.parent_netprofit is None:
+        return None, MISSING_FIELD
+    return item.parent_netprofit, None
+
+
+def _loss_years_with(years: Iterable[int], profit_for_year: ProfitGetter) -> MetricValue:
     loss_count = 0
-    loss_missing: list[str] = []
-    loss_available = True
-    for year in company.window_years:
-        item = company.years.get(year)
-        if item is None:
-            _add(loss_missing, MISSING_ANNUAL_REPORT)
-            loss_available = False
+    missing: list[str] = []
+    available = True
+    for year in years:
+        profit, reason = profit_for_year(year)
+        if reason:
+            _add(missing, reason)
+            available = False
             continue
-        if item.parent_netprofit is None:
-            _add(loss_missing, MISSING_FIELD)
-            loss_available = False
-            continue
-        if item.parent_netprofit < 0:
+        if profit is not None and profit < 0:
             loss_count += 1
     return MetricValue(
-        loss_count if loss_available else None,
-        tuple(loss_missing) if not loss_available else (),
+        loss_count if available else None,
+        tuple(missing) if not available else (),
+    )
+
+
+def _loss_years(company: Company) -> MetricValue:
+    return _loss_years_with(
+        company.window_years, lambda year: _equity_profit(company, year)
     )
 
 
@@ -180,17 +228,14 @@ def _pledge_metric(company: Company, *, default_missing: str, default_ratio: str
 
 
 def _governance_metrics(company: Company, policy: PoolPolicy) -> dict[str, MetricValue]:
+    quality = policy.pool == "quality"
     return {
         "audit_nonstandard_years": _audit_metric(company, policy),
         "penalty_count": _penalty_metric(company),
         "pledge_ratio": _pledge_metric(
             company,
-            default_missing=(
-                "控股股东质押数据不可得" if policy.pool == "quality" else "质押数据不可得"
-            ),
-            default_ratio=(
-                "控股股东质押比例缺失" if policy.pool == "quality" else "质押比例缺失"
-            ),
+            default_missing="控股股东质押数据不可得" if quality else "质押数据不可得",
+            default_ratio="控股股东质押比例缺失" if quality else "质押比例缺失",
         ),
     }
 
@@ -214,9 +259,14 @@ def _dividend_missing_years(company: Company) -> MetricValue:
     return MetricValue(missing_count if ok else None, tuple(reasons) if not ok else ())
 
 
-def _dividend_totals(
-    company: Company, policy: PoolPolicy, *, check_availability: bool
+def _dividend_window(
+    company: Company,
+    policy: PoolPolicy,
+    *,
+    profit_for_year: ProfitGetter,
+    check_availability: bool,
 ) -> tuple[float, float, list[str], bool]:
+    """最近 N 个财年的分红与归母净利润合计；缺分红数据挂起而不是当 0。"""
     available = set(company.dividend_available_years)
     window = list(company.window_years)[-int(policy.value("dividend_years")) :]
     total = 0.0
@@ -228,23 +278,63 @@ def _dividend_totals(
             _add(missing, MISSING_DIVIDEND_DATA)
             ok = False
             continue
-        item = company.years.get(year)
-        if item is None or item.parent_netprofit is None:
-            _add(missing, MISSING_ANNUAL_REPORT if item is None else MISSING_FIELD)
+        value, reason = profit_for_year(year)
+        if reason:
+            _add(missing, reason)
             ok = False
             continue
         total += _dividend_value(company, year)
-        profit += item.parent_netprofit
+        profit += value or 0.0
     return total, profit, missing, ok
 
 
+def _dividend_totals(
+    company: Company, policy: PoolPolicy, *, check_availability: bool
+) -> tuple[float, float, list[str], bool]:
+    return _dividend_window(
+        company,
+        policy,
+        profit_for_year=lambda year: _equity_profit(company, year),
+        check_availability=check_availability,
+    )
+
+
+def _window_values(
+    company: Company,
+    years: Sequence[int],
+    fields: Sequence[str],
+    *,
+    check_dividend_available: bool = False,
+) -> tuple[list[tuple[float, ...]], list[str], bool]:
+    """按年取一组字段；任一年缺失即整段不可用，并记清缺什么。"""
+    available = set(company.dividend_available_years)
+    rows: list[tuple[float, ...]] = []
+    missing: list[str] = []
+    ok = True
+    for year in years:
+        if check_dividend_available and available and year not in available:
+            _add(missing, MISSING_DIVIDEND_DATA)
+            ok = False
+            continue
+        item = company.years.get(year)
+        if item is None:
+            _add(missing, MISSING_ANNUAL_REPORT)
+            ok = False
+            continue
+        values = tuple(getattr(item, field) for field in fields)
+        if any(value is None for value in values):
+            _add(missing, MISSING_FIELD)
+            ok = False
+            continue
+        rows.append(tuple(float(value) for value in values))
+    return rows, missing, ok
+
+
 def _payout_metric(
-    total: float, profit: float, missing: list[str], ok: bool
+    total: float, profit: float, missing: Iterable[str], ok: bool
 ) -> MetricValue:
     if not ok:
         return MetricValue(None, tuple(missing), "最近 5 年")
     if profit <= 0:
         return MetricValue(None, (NEGATIVE_PROFIT_SUM,), "归母净利润合计 ≤ 0，分红率无意义")
     return MetricValue(total / profit, note="现金分红合计 ÷ 归母净利润合计")
-
-

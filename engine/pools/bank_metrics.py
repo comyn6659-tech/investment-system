@@ -6,22 +6,24 @@
 
 from __future__ import annotations
 
-from statistics import fmean
 from typing import Any
 
 from engine.pools.common import (
     MISSING_ANNUAL_REPORT,
     MISSING_BANK_METRIC,
-    MISSING_DIVIDEND_DATA,
     MISSING_NPL_COMPARISON,
     _add,
     _dividend_missing_years,
-    _dividend_value,
+    _dividend_window,
     _governance_metrics,
+    _loss_years_with,
     _payout_metric,
+    _roe_average,
+    _roe_recent,
 )
 from engine.pools.models import Company, MetricValue
 from engine.pools.policy import PoolPolicy
+
 
 def _bank_number(row: dict | None, key: str) -> float | None:
     if row is None:
@@ -79,24 +81,16 @@ def _bank_roe(company: Company, annual: dict[int, dict]) -> tuple[list[dict], li
 
 
 def _bank_loss_years(company: Company, annual: dict[int, dict]) -> MetricValue:
-    loss_count = 0
-    missing: list[str] = []
-    available = True
-    for year in company.window_years:
+    def profit_for_year(year: int) -> tuple[float | None, str | None]:
         if year not in company.years:
-            _add(missing, MISSING_ANNUAL_REPORT)
-            available = False
-            continue
+            return None, MISSING_ANNUAL_REPORT
         row = annual.get(year)
-        if row is None or _bank_number(row, "parent_netprofit") is None:
-            _add(missing, MISSING_BANK_METRIC)
-            available = False
-            continue
-        if float(_bank_number(row, "parent_netprofit")) < 0:
-            loss_count += 1
-    return MetricValue(
-        loss_count if available else None, tuple(missing) if not available else ()
-    )
+        profit = _bank_number(row, "parent_netprofit")
+        if profit is None:
+            return None, MISSING_BANK_METRIC
+        return profit, None
+
+    return _loss_years_with(company.window_years, profit_for_year)
 
 
 def _bank_five_years_before(day: str) -> str | None:
@@ -128,7 +122,9 @@ def _bank_asset_metrics(company: Company) -> dict[str, MetricValue]:
         prior_date = _bank_five_years_before(latest_date)
         prior = None
         if prior_date:
-            prior = next((row for row in _bank_reports(company) if _bank_date(row) == prior_date), None)
+            prior = next(
+                (row for row in _bank_reports(company) if _bank_date(row) == prior_date), None
+            )
         prior_npl = _bank_number(prior, "npl_ratio") if prior else None
         if prior_npl is None:
             npl_change = MetricValue(
@@ -140,7 +136,9 @@ def _bank_asset_metrics(company: Company) -> dict[str, MetricValue]:
         MetricValue(None, (MISSING_BANK_METRIC,), "无拨备覆盖率")
         if latest_provision_row is None
         else MetricValue(
-            _bank_number(latest_provision_row, "provision_coverage"), (), _bank_date(latest_provision_row)
+            _bank_number(latest_provision_row, "provision_coverage"),
+            (),
+            _bank_date(latest_provision_row),
         )
     )
     core_tier1 = (
@@ -160,33 +158,28 @@ def _bank_asset_metrics(company: Company) -> dict[str, MetricValue]:
     }
 
 
-def _bank_dividend_metrics(company: Company, policy: PoolPolicy) -> tuple[MetricValue, MetricValue, float | None, float | None]:
+def _bank_dividend_metrics(
+    company: Company, policy: PoolPolicy
+) -> tuple[MetricValue, MetricValue, float | None, float | None]:
     annual = _bank_annual(company)
-    available = set(company.dividend_available_years)
-    window = list(company.window_years)[-int(policy.value("dividend_years")) :]
-    total = 0.0
-    profit = 0.0
-    missing: list[str] = []
-    ok = True
-    for year in window:
-        if available and year not in available:
-            _add(missing, MISSING_DIVIDEND_DATA)
-            ok = False
-            continue
-        row = annual.get(year)
+
+    def profit_for_year(year: int) -> tuple[float | None, str | None]:
         if year not in company.years:
-            _add(missing, MISSING_ANNUAL_REPORT)
-            ok = False
-            continue
-        if row is None or _bank_number(row, "parent_netprofit") is None:
-            _add(missing, MISSING_BANK_METRIC)
-            ok = False
-            continue
-        total += _dividend_value(company, year)
-        profit += float(_bank_number(row, "parent_netprofit"))
-    payout = _payout_metric(total, profit, missing, ok)
+            return None, MISSING_ANNUAL_REPORT
+        row = annual.get(year)
+        profit = _bank_number(row, "parent_netprofit")
+        if profit is None:
+            return None, MISSING_BANK_METRIC
+        return profit, None
+
+    total, profit, missing, ok = _dividend_window(
+        company,
+        policy,
+        profit_for_year=profit_for_year,
+        check_availability=True,
+    )
     return (
-        payout,
+        _payout_metric(total, profit, missing, ok),
         _dividend_missing_years(company),
         total if ok else None,
         profit if ok else None,
@@ -196,30 +189,12 @@ def _bank_dividend_metrics(company: Company, policy: PoolPolicy) -> tuple[Metric
 def bank_metrics(company: Company, policy: PoolPolicy) -> dict[str, Any]:
     years = list(company.window_years)
     annual = _bank_annual(company)
-    rows, roe_missing = _bank_roe(company, annual)
-    complete_roe = len(rows) == len(years) and bool(rows)
-    roe_average = MetricValue(
-        value=fmean(row["roe"] for row in rows) if complete_roe else None,
-        missing=tuple(roe_missing) if not complete_roe else (),
-        note=f"{len(rows)}/{len(years)} 个财年可计算（加权 ROE）",
-    )
-    recent_n = int(policy.value("roe_recent_years"))
-    recent_years = years[-recent_n:]
-    recent_rows = [row for row in rows if row["fiscal_year"] in recent_years]
-    roe_recent = MetricValue(
-        value=(
-            fmean(row["roe"] for row in recent_rows)
-            if len(recent_rows) == len(recent_years)
-            else None
-        ),
-        missing=tuple(roe_missing) if len(recent_rows) != len(recent_years) else (),
-        note=f"最近 {recent_n} 个财年",
-    )
+    rows, missing = _bank_roe(company, annual)
     payout, missing_years, total, profit = _bank_dividend_metrics(company, policy)
     metrics: dict[str, Any] = {
         "roe_rows": rows,
-        "roe_average": roe_average,
-        "roe_recent_average": roe_recent,
+        "roe_average": _roe_average(rows, years, missing, note_suffix="（加权 ROE）"),
+        "roe_recent_average": _roe_recent(rows, years, missing, policy),
         "loss_years": _bank_loss_years(company, annual),
         "dividend_missing_years": missing_years,
         "dividend_payout": payout,
@@ -229,5 +204,3 @@ def bank_metrics(company: Company, policy: PoolPolicy) -> dict[str, Any]:
     metrics.update(_bank_asset_metrics(company))
     metrics.update(_governance_metrics(company, policy))
     return metrics
-
-

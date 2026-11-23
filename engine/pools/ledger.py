@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from engine.pools.models import PoolRun
+from engine.pools.progress import progress
 
 TZ = ZoneInfo("Asia/Singapore")
 HASH_PREFIX = {"quality": "qph", "income": "iph", "bank": "bph"}
@@ -64,18 +65,18 @@ def append(path: Path, run: PoolRun, *, pool: str, dry_run: bool) -> int:
             and row.get("snapshot_id") == record["snapshot_id"]
         ):
             if row.get("record_id") != record["record_id"]:
-                print("冲突：同日同规则同快照已有不同名单，拒绝覆盖")
+                progress("冲突：同日同规则同快照已有不同名单，拒绝覆盖")
                 return 1
-            print(f"跳过（已存在）：{record['as_of']} / {record['policy_id']}")
+            progress(f"跳过（已存在）：{record['as_of']} / {record['policy_id']}")
             return 0
     if dry_run:
-        print(f"dry-run：将追加 {len(codes)} 只入池记录，pool_hash={record['pool_hash']}")
+        progress(f"dry-run：将追加 {len(codes)} 只入池记录，pool_hash={record['pool_hash']}")
         return 0
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with Path(path).open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
         handle.write("\n")
-    print(f"账本追加 1 条，pool_hash={record['pool_hash']}")
+    progress(f"账本追加 1 条，pool_hash={record['pool_hash']}")
     return 0
 
 
