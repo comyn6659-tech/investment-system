@@ -151,3 +151,38 @@
 净增减：engine 20,650 → 21,565（+915）
 自检：最大文件 555 行（engine/pools/screener.py）；最大函数 74 行（engine/pools/build.py:build_companies）；quality.py 重复窗口 0（engine/pools 范围）；本任务测试 86 个通过（1 个数据相关失败见「没做/存疑」）
 没做/存疑：按任务卡未跑 `--rehearse`（交验收方）。`tests/test_approval_and_hstech.py::test_csi_pe_series_unchanged` 失败：工作区每日自动更新（18:30 启动，未提交）已把 `data/series/` 追加到 2026-11-23，断言仍指向 11-20 冻结序列；以 HEAD 数据 + 本次代码单跑该用例通过，与本次改动无关。工作区 `data/` 改动按任务卡未回滚、未提交。
+
+## T2a 取数四个包合成 engine/data
+提交：6fe4f17
+改了：
+- engine/data/http.py +175/−0（新增：联网请求与重试只此一份，合并 forward/retry.py 与 monitoring/sources.py 的 get_json/_get_text；可重试的网络错误才重试，567 直接抛出，429 加长等待）
+- engine/forward/retry.py +0/−80（删除，并入 engine/data/http.py）
+- engine/forward/quotes.py → engine/data/quotes.py +3/−3（只改 import）
+- engine/forward/hstech.py → engine/data/hstech.py +3/−3（只改 import 与一处失效的 tools 引用）
+- engine/forward/series.py → engine/data/index_series.py +3/−3（只改 import）
+- engine/forward/update.py → engine/data/daily_update.py +3/−3（只改 import；series 改名 index_series）
+- engine/forward/calendar.py → engine/data/trading_calendar.py +0/−0
+- engine/forward/gaps.py → engine/data/trading_days.py +1/−1（只改 import）
+- engine/forward/launchd.py → engine/data/launchd.py +0/−0
+- engine/financials/annual.py → engine/data/financials_annual.py +3/−3（只改 import）
+- engine/financials/bridge.py → engine/data/financials_bridge.py +1/−1（只改 import）
+- engine/financials/dividends.py → engine/data/financials_dividends.py +0/−0
+- engine/financials/periods.py → engine/data/financials_periods.py +0/−0
+- engine/series/models.py → engine/data/series_store.py +0/−0
+- engine/forward/__init__.py、engine/financials/__init__.py、engine/series/__init__.py +0/−3（删三个旧包，不留转发壳、不留旧包名）
+- engine/monitoring/sources.py +15/−76（改为从 engine.data.http 导入；删掉本文件里的 get_json/_get_text/节流/UA；质押逐条重试改走 retry_call，失败仍写明原因）
+- engine/monitoring/earnings_source.py +1/−1（只改 import）
+- engine/pools/collect.py +2/−1（只改 import）
+- engine/pools/runner.py +38/−8（年度重跑首行改为计划；[n/5] 各步真正开始时才打印；预演不打印第 5 步；删除预演分支用不到的 source 变量）
+- engine/ask/service.py +7/−7、engine/ask/index_line.py +1/−1、engine/web/app.py +1/−1、engine/valuation/batch.py +1/−1、engine/valuation/freshness.py +1/−1、engine/valuation/inputs.py +2/−2、engine/valuation/pipeline.py +4/−4（只改 import）
+- tests/test_applicability.py +1/−1、tests/test_approval_and_hstech.py +1/−1、tests/test_batch7_hotfix.py +1/−1、tests/test_batch8_hotfix.py +6/−5、tests/test_forward_update.py +3/−3、tests/test_index_line.py +1/−1、tests/test_usability.py +3/−3、tests/test_valuation_kernel.py +2/−2（只改 import）
+- tools/update.py +2/−2（只改 import）
+净增减：engine 21,565 → 21,627（+62）
+自检：最大文件 857 行（engine/data/quotes.py）；最大函数 179 行（engine/data/financials_bridge.py:build_fcff_bridge）；quality.py 重复窗口 0（engine/data 范围）；本任务测试 133 个中 131 个通过
+没做/存疑：
+- 两个数据相关失败：`tests/test_index_line.py::test_three_csi_indices_have_official_pe_series_only` 与 `tests/test_approval_and_hstech.py::test_csi_pe_series_unchanged`。工作区每日自动更新（未提交）已把 `data/series/` 追加到 2026-11-23，断言仍指向 11-20 冻结序列；在 HEAD 数据的临时副本（git worktree，不含未提交数据）上用本任务代码跑**全套 424 passed**（172.6 秒），两例均通过，与本次改动无关。工作区 `data/` 按任务卡未回滚、未提交。
+- 年度重跑第 2 步的打印位置：新快照在 `rebuild_pool` 内与抓数据同一次调用（先抓数、建快照、筛选），runner 看不到“开始建快照”的独立时刻；因此 [1/5]、[2/5] 在重建开始时按序打印，[3/5]、[4/5]、[5/5] 由 `run_pool` 在筛选/写报告/追加账本真正开始时回调打印。若要求第 2 步单独打印，需要改 `engine/pools/rebuild.py`（本任务文件清单外），请验收方定。
+- 本任务 5 个 >80 行函数（bridge 179、quotes refresh 157、quotes _backfill 123、dividends 97、update run 87）与 quotes.py 857 行、_backfill 嵌套 6 层，都是任务卡 T2b 已列、本次只搬家未拆。`engine/data` 现 18 文件 3,916 行，高于 §1 参考上限 2,500；T2b 拆完 quotes 后约 3,660，仍高于参考值，原因是不删取数功能就无法再压。
+- `engine/data/facts.py:validate` 被 quality.py 记 6 层嵌套：它是 if/elif 链，被计数器逐级相加，不是真实嵌套（既有代码，未动）。
+- `docs/维护说明.md` 第 360 行仍写 `engine.forward.quotes.expected_price_date`；按任务卡只改 engine/、tests/、tools/update.py 的 import，文档留到 T7。
+- 命令：`./update --check` 无问题；`./update --annual --dry-run` 首行为“计划：抓取数据 → 新快照 → 筛选 → 报告 → 追加账本（预演不追加）”，随后 [1/5]–[4/5]，不打印 [5/5]。按任务卡未跑真实联网演练（交验收方）。
