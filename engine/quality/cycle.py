@@ -26,9 +26,9 @@ def classify_cycle(company: Company) -> dict[str, Any]:
     evidence = BusinessEvidence(
         instrument_id=f"EQUITY:{company.code}.{company.exchange}",
         display_name=company.name,
-        as_of="2026-11-12",
+        as_of="pool-snapshot",
         version="quality-pool-cycle/1",
-        prepared_at="2026-11-12T00:00:00+08:00",
+        prepared_at="pool-snapshot",
         industry_clue=company.industry,
         segments=(),
         regional_segments=(),

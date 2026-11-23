@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
+
+from engine.ledger.paths import file_sha256
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
@@ -13,10 +14,6 @@ LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
 
 class TraceError(RuntimeError):
     """追溯字段无法生成（引用文件不存在或不在已提交目录）。"""
-
-
-def file_sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def _relative(path: Path) -> str:

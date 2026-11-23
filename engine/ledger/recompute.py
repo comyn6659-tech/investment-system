@@ -13,7 +13,7 @@ from engine.ledger import trace as policy_trace
 from engine.valuation.bank import BINDING_TEXT, valuation_for as bank_valuation_for
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 from engine.valuation.freshness import check_freshness
-from engine.valuation.inputs import load_macro_series
+from engine.valuation.macro import load_macro_series
 from engine.valuation.pipeline import evaluate_company
 from engine.valuation.policy import load_policy
 
@@ -183,7 +183,10 @@ def _evaluate_stock_batch(record: dict[str, Any], directory: Path, price: float 
     macro = load_macro_series(MACRO)
     batch = _load_batch(str(Path(directory).resolve()))
     snapshot = build_snapshot(batch, code, price_override=price, price_date_override=price_date)
-    evidence = load_evidence(code, name=batch.name_for(code), industry=batch.industry_for(code), snapshot=snapshot)
+    evidence = load_evidence(
+        code, name=batch.name_for(code), industry=batch.industry_for(code), snapshot=snapshot,
+        as_of=batch.manifest["as_of"],
+    )
     result = evaluate_company(policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code)
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)
@@ -242,6 +245,20 @@ def _bank_summary(record: dict[str, Any]) -> dict[str, Any]:
             "binding_condition": BINDING_TEXT.get(valuation.get("binding_condition"), "")}
 
 
+def _checked_price(
+    record: dict[str, Any], trace: dict[str, Any] | None,
+) -> tuple[float | None, str | None, str | None]:
+    """复算前核对行情价格与日期：任何不一致都返回错误，不用新价格覆盖记录。"""
+    price, price_date, error = _resolve_price(record, trace)
+    if error:
+        return None, None, error
+    if price is not None and not _same_number(record.get("price"), price):
+        return None, None, f"引用的行情快照价格 {price} 与记录价格 {record.get('price')} 不一致"
+    if price_date and record.get("price_date") != price_date:
+        return None, None, f"引用的行情快照价格日期 {price_date} 与记录不一致"
+    return price, price_date, None
+
+
 def recompute(record: dict[str, Any]) -> dict[str, Any]:
     """复算一条账本记录；返回带逐项对比的 dict。"""
     if record.get("record_type") == "reversal":
@@ -253,13 +270,9 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
             _batch, error = _verify_trace(record, trace)
             if error:
                 return _not_recomputable(record, error)
-            price, price_date, error = _resolve_price(record, trace)
+            _price, _price_date, error = _checked_price(record, trace)
             if error:
                 return _not_recomputable(record, error)
-            if price is not None and not _same_number(record.get("price"), price):
-                return _not_recomputable(record, f"引用的行情快照价格 {price} 与记录价格 {record.get('price')} 不一致")
-            if price_date and record.get("price_date") != price_date:
-                return _not_recomputable(record, f"引用的行情快照价格日期 {price_date} 与记录不一致")
         try:
             fresh = _bank_summary(record)
         except Exception as exc:
@@ -272,13 +285,9 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
             return _not_recomputable(record, error)
         financial = trace.get("financial") or {}
         kind = financial.get("kind")
-        price, price_date, error = _resolve_price(record, trace)
+        price, price_date, error = _checked_price(record, trace)
         if error:
             return _not_recomputable(record, error)
-        if price is not None and not _same_number(record.get("price"), price):
-            return _not_recomputable(record, f"引用的行情快照价格 {price} 与记录价格 {record.get('price')} 不一致")
-        if price_date and record.get("price_date") != price_date:
-            return _not_recomputable(record, f"引用的行情快照价格日期 {price_date} 与记录不一致")
         if kind == "batch_snapshot":
             fresh = _evaluate_stock_batch(record, directory, price, price_date)
         else:

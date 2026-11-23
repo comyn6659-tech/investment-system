@@ -71,10 +71,18 @@ def _check_markdown(markdown: str, *, research: bool = False, typed: bool = Fals
     return problems
 
 
+def _question_analysis_date() -> date:
+    payload = json.loads(QUESTION_SET.read_text(encoding="utf-8"))
+    raw = payload.get("analysis_date")
+    if not raw:
+        raise SystemExit("问题集 data/ask/questions.json 缺少 analysis_date，拒绝用写死日期兜底")
+    return date.fromisoformat(str(raw))
+
+
 def _question_run() -> list[dict]:
     payload = json.loads(QUESTION_SET.read_text(encoding="utf-8"))
     questions = payload["questions"]
-    analysis_date = date.fromisoformat(payload.get("analysis_date") or "2026-11-14")
+    analysis_date = _question_analysis_date()
     service = AskService(
         allow_update=False,
         write_ledger=False,
@@ -144,9 +152,7 @@ def _single(service: AskService, question: str, *, research: bool = False) -> di
 def _report_rows() -> dict:
     quality = json.loads(QUALITY_REPORT.read_text(encoding="utf-8"))
     stocks = [str(row["code"]).zfill(6) for row in quality["test_set"]]
-    analysis_date = date.fromisoformat(
-        json.loads(QUESTION_SET.read_text(encoding="utf-8")).get("analysis_date") or "2026-11-14"
-    )
+    analysis_date = _question_analysis_date()
     service = AskService(
         allow_update=False,
         write_ledger=False,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from engine.data.facts import Fact, SourceRef
@@ -10,6 +11,7 @@ from engine.data.snapshot import Snapshot
 from engine.quality.snapshot import manifest_hash, verify_table
 from engine.quality.tables import read_table
 from engine.valuation.evidence import AnnualPoint, BusinessEvidence
+from engine.valuation.numbers import to_float
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 POOL_DIR = ROOT / "data" / "pool-valuation"
@@ -41,15 +43,6 @@ CASHFLOW_MAP = {
     "OPERATE_RECE_REDUCE": "operating_receivables_decrease",
     "OPERATE_PAYABLE_ADD": "operating_payables_add", "DEFER_TAX": "deferred_tax",
 }
-
-
-def _num(value):
-    if value in (None, ""):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _date(value) -> str | None:
@@ -129,7 +122,11 @@ class BatchStore:
             elif kind == "cashflow_full":
                 self.cashflow[_date(entry.get("report_date"))] = index(rows)
             elif kind == "interim_income_full":
-                period = _date(entry.get("report_date")) or "2026-09-30"
+                period = _date(entry.get("report_date"))
+                if period is None:
+                    raise RuntimeError(
+                        f"季报表缺少报告期 report_date：{entry.get('file')!r}"
+                    )
                 self.interim[period] = index(rows)
             elif kind in ("dividends", "dividends_full"):
                 for row in rows:
@@ -165,11 +162,11 @@ class BatchStore:
 
     def shares_for(self, code: str) -> float | None:
         row = self.shares.get(code) or {}
-        return _num(row.get("total_shares"))
+        return to_float(row.get("total_shares"))
 
     def price_for(self, code: str) -> tuple[float | None, str | None]:
         row = self.price.get(code) or {}
-        return _num(row.get("price")), _date(row.get("price_date"))
+        return to_float(row.get("price")), _date(row.get("price_date"))
 
     def name_for(self, code: str) -> str:
         row = self.universe.get(code) or self.price.get(code) or self.shares.get(code) or {}
@@ -177,6 +174,10 @@ class BatchStore:
 
     def industry_for(self, code: str) -> str:
         return self.industry.get(code, "")
+
+    def latest_interim_period(self) -> str | None:
+        """快照里最新的季报期；逐行判断某公司是否已取得该期数据。"""
+        return max(self.interim) if self.interim else None
 
     def has_period(self, code: str, period: str) -> bool:
         code = str(code).zfill(6)
@@ -202,11 +203,11 @@ class BatchStore:
             return None
         latest = self.latest_period_for(code)
         if not latest:
-            return f"财报未更新：{_period_label(expected)}未取得，且没有旧报表可沿用。"
-        return f"财报未更新：{_period_label(expected)}未取得，沿用 {_period_label(latest)} 数据。"
+            return f"财报未更新：{period_label(expected)}未取得，且没有旧报表可沿用。"
+        return f"财报未更新：{period_label(expected)}未取得，沿用 {period_label(latest)} 数据。"
 
 
-def _period_label(period: str) -> str:
+def period_label(period: str) -> str:
     text = str(period or "")
     if len(text) < 10:
         return text
@@ -233,18 +234,15 @@ def _dividend_kind(report_date: str | None, profile: str) -> str:
         month, "分红")
 
 
-def build_snapshot(
-    store: BatchStore,
-    code: str,
-    *,
-    price_override: float | None = None,
-    price_date_override: str | None = None,
-    shares_override: float | None = None,
-    as_of_override: str | None = None,
-) -> Snapshot:
-    code = str(code).zfill(6)
-    source = _source()
-    stamp = as_of_override or store.manifest.get("as_of") or "2026-11-13"
+def _as_of(store: BatchStore, override: str | None) -> str:
+    """取数日期必须来自显式覆盖或快照清单，不能由代码兜底。"""
+    stamp = override or store.manifest.get("as_of")
+    if not stamp:
+        raise RuntimeError(f"批量估值快照清单缺少 as_of：{store.directory / 'manifest.json'}")
+    return str(stamp)
+
+
+def _annual_facts(store: BatchStore, code: str, *, source: SourceRef, stamp: str) -> list[Fact]:
     facts: list[Fact] = []
     rows = store.annual_rows(code)
     for year in sorted(rows):
@@ -252,7 +250,7 @@ def build_snapshot(
         period = f"{year}-12-31"
         available = str(row.get("NOTICE_DATE") or "")[:10] or period
         for upstream, downstream in {**BALANCE_MAP, **INCOME_MAP, **CASHFLOW_MAP}.items():
-            value = _num(row.get(upstream))
+            value = to_float(row.get(upstream))
             fact_id = f"fin.{period}.{downstream}"
             if value is None:
                 continue
@@ -265,13 +263,18 @@ def build_snapshot(
                 fact_id=f"fin.{period}.notice_date", metric="notice_date",
                 value=str(row["NOTICE_DATE"])[:10], period=period,
                 fetched_at=stamp, source=source))
+    return facts
+
+
+def _interim_facts(store: BatchStore, code: str, *, source: SourceRef, stamp: str) -> list[Fact]:
+    facts: list[Fact] = []
     for period, interim_rows in sorted(store.interim.items()):
         interim = interim_rows.get(code)
         if not interim:
             continue
         available = str(interim.get("NOTICE_DATE") or "")[:10] or period
         for upstream, downstream in INCOME_MAP.items():
-            value = _num(interim.get(upstream))
+            value = to_float(interim.get(upstream))
             if value is None:
                 continue
             facts.append(Fact.known(
@@ -279,6 +282,11 @@ def build_snapshot(
                 unit="CNY", currency="CNY", period=period,
                 available_at=f"{available}T00:00:00+08:00", fetched_at=stamp,
                 source=source, transform=f"{period} 累计季报 {upstream} 原值"))
+    return facts
+
+
+def _dividend_facts(store: BatchStore, code: str, *, source: SourceRef, stamp: str) -> list[Fact]:
+    facts: list[Fact] = []
     for row in store.dividend_rows(code):
         report_date = _date(row.get("REPORT_DATE"))
         label = _fiscal_label(report_date)
@@ -286,7 +294,7 @@ def build_snapshot(
             continue
         profile = str(row.get("IMPL_PLAN_PROFILE") or "")
         kind = _dividend_kind(report_date, profile)
-        per_10 = _num(row.get("PRETAX_BONUS_RMB"))
+        per_10 = to_float(row.get("PRETAX_BONUS_RMB"))
         if per_10 is None or per_10 < 0:
             continue
         status = str(row.get("ASSIGN_PROGRESS") or "")
@@ -302,26 +310,57 @@ def build_snapshot(
             fact_id=f"{base}.status", metric="dividend_status",
             value="实施" if "实施" in status else status, period=label,
             fetched_at=stamp, source=source))
-    price = price_override if price_override is not None else store.price_for(code)[0]
-    price_date = (price_date_override if price_date_override is not None
-                  else store.price_for(code)[1])
-    as_of = as_of_override or price_date or stamp
-    if price is not None and price_date:
-        facts.append(Fact.known(
+    return facts
+
+
+def _price_facts(price: float | None, price_date: str | None, *, stamp: str) -> list[Fact]:
+    if price is None or not price_date:
+        return []
+    return [
+        Fact.known(
             fact_id="price.close", metric="close_price", value=float(price),
             unit="CNY_per_share", currency="CNY", period=price_date,
             available_at=f"{price_date}T15:00:00+08:00", fetched_at=stamp,
             source=_price_source(),
-            transform="全市场行情快照收盘价（收盘前取上一交易日收盘）"))
-        facts.append(Fact.known(
+            transform="全市场行情快照收盘价（收盘前取上一交易日收盘）"),
+        Fact.known(
             fact_id="price.bar_status", metric="bar_status", value="closed",
-            period=price_date, fetched_at=stamp, source=_price_source()))
+            period=price_date, fetched_at=stamp, source=_price_source()),
+    ]
+
+
+def _share_facts(shares: float | None, as_of: str, *, source: SourceRef, stamp: str) -> list[Fact]:
+    if shares is None or shares <= 0:
+        return []
+    return [Fact.known(
+        fact_id="profile.total_shares", metric="total_shares", value=float(shares),
+        unit="shares", period=as_of, fetched_at=stamp, source=source,
+        transform="最近一期股本变动总股本")]
+
+
+def build_snapshot(
+    store: BatchStore,
+    code: str,
+    *,
+    price_override: float | None = None,
+    price_date_override: str | None = None,
+    shares_override: float | None = None,
+    as_of_override: str | None = None,
+) -> Snapshot:
+    code = str(code).zfill(6)
+    source = _source()
+    stamp = _as_of(store, as_of_override)
+    facts: list[Fact] = []
+    facts.extend(_annual_facts(store, code, source=source, stamp=stamp))
+    facts.extend(_interim_facts(store, code, source=source, stamp=stamp))
+    facts.extend(_dividend_facts(store, code, source=source, stamp=stamp))
+    price = price_override if price_override is not None else store.price_for(code)[0]
+    price_date = (price_date_override if price_date_override is not None
+                  else store.price_for(code)[1])
+    as_of = as_of_override or price_date or stamp
+    facts.extend(_price_facts(price, price_date, stamp=stamp))
     shares = shares_override if shares_override is not None else store.shares_for(code)
-    if shares is not None and shares > 0:
-        facts.append(Fact.known(
-            fact_id="profile.total_shares", metric="total_shares", value=float(shares),
-            unit="shares", period=as_of, fetched_at=stamp, source=source,
-            transform="最近一期股本变动总股本"))
+    facts.extend(_share_facts(shares, as_of, source=source, stamp=stamp))
     coverage = {
         "price": {"source_id": "tencent.quote_snapshot", "price_date": price_date},
         "share_count": {"source_id": "eastmoney.f10.equity"},
@@ -338,15 +377,26 @@ def build_snapshot(
         notes="由全市场批量表重建的个股输入；不修改原始个股快照。")
 
 
+@lru_cache(maxsize=1)
+def _default_batch_as_of() -> str:
+    manifest = json.loads((POOL_DIR / "manifest.json").read_text(encoding="utf-8"))
+    as_of = str(manifest.get("as_of") or "")
+    if not as_of:
+        raise RuntimeError(f"批量估值快照清单缺少 as_of：{POOL_DIR / 'manifest.json'}")
+    return as_of
+
+
 def load_evidence(
     code: str,
     *,
     name: str | None = None,
     industry: str | None = None,
     snapshot: Snapshot | None = None,
+    as_of: str | None = None,
 ) -> BusinessEvidence:
     code = str(code).zfill(6)
     venue = "SH" if code.startswith("6") else "SZ"
+    stamp = as_of or _default_batch_as_of()
     annual = []
     if snapshot is not None:
         from engine.financials.annual import load_annual_history
@@ -358,10 +408,12 @@ def load_evidence(
                 net_profit_parent=year.number("net_profit_parent")))
     return BusinessEvidence(
         instrument_id=f"EQUITY:{code}.{venue}", display_name=name or f"{code}",
-        as_of="2026-11-13", version="batch-derived/1",
-        prepared_at="2026-11-13T00:00:00+08:00", industry_clue=industry,
+        as_of=stamp, version="batch-derived/1",
+        prepared_at=f"{stamp}T00:00:00+08:00", industry_clue=industry,
         segments=(), regional_segments=(), annual=tuple(annual), sources=(),
         notes=("由批量财务表与行业字段生成的最小业务证据；未含分部构成",))
 
 
-__all__ = ["BatchStore", "build_snapshot", "load_evidence"]
+__all__ = [
+    "BatchStore", "build_snapshot", "load_evidence", "period_label",
+]

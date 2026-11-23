@@ -74,6 +74,21 @@ class EquityPolicy:
             raise PolicyError(f"政策参数 {dotted!r} 的 value 不是数值：{raw!r}")
         return float(raw)
 
+    def _number(self, dotted: str) -> float:
+        """读取标量参数：叶子可以是 {"value": number}，也可以是裸数字（A/B 级安全边际）。"""
+        node: Any = self.data.get("parameters") or {}
+        for part in dotted.split("."):
+            if not isinstance(node, Mapping) or part not in node:
+                raise PolicyError(f"政策 {self.policy_id} 缺少参数 {dotted!r}（断在 {part!r}）")
+            node = node[part]
+        if isinstance(node, dict):
+            if "value" not in node:
+                raise PolicyError(f"政策参数 {dotted!r} 没有 value")
+            node = node["value"]
+        if isinstance(node, bool) or not isinstance(node, (int, float)):
+            raise PolicyError(f"政策参数 {dotted!r} 的 value 不是数值：{node!r}")
+        return float(node)
+
     def raw(self, dotted: str) -> Any:
         node = self.node(dotted)
         for key in _VALUE_KEYS:
@@ -146,7 +161,7 @@ class EquityPolicy:
                 problems.append(f"参数 {path} 只有依据说明、没有任何可执行取值")
         try:
             for grade in ("A", "B"):
-                margin = self.value(f"grade.{grade}.margin_of_safety")
+                margin = self._number(f"grade.{grade}.margin_of_safety")
                 if not 0.0 < margin < 1.0:
                     problems.append(f"grade.{grade}.margin_of_safety={margin} 不在 (0,1) 内")
             if self.value("forecast.horizon_years") != int(self.value("forecast.horizon_years")):
@@ -157,8 +172,8 @@ class EquityPolicy:
                 problems.append("terminal.growth_base 不在 [0,1) 内")
             if self.value("terminal.growth_cap") < self.value("terminal.growth_base"):
                 problems.append("terminal.growth_cap 小于 growth_base：上限设置不成立")
-        except PolicyError:
-            pass
+        except PolicyError as exc:
+            problems.append(str(exc))
         return problems
 
 

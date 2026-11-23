@@ -18,15 +18,12 @@ from pathlib import Path
 import pytest
 
 from engine.valuation.policy import EquityPolicy, PolicyError, load_policy
-from engine.valuation.inputs import (
-    CompanyInputs,
-    PolicyModelError,
-    build_discount,
-    growth_paths,
-    normalized_risk_free,
-    terminal_spec,
-    value_scenario,
-)
+from engine.valuation.company import CompanyInputs
+from engine.valuation.discount import build_discount
+from engine.valuation.errors import PolicyModelError
+from engine.valuation.forecast import growth_paths, terminal_spec
+from engine.valuation.macro import normalized_risk_free
+from engine.valuation.scenarios import value_scenario
 from engine.valuation import grading
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -505,8 +502,8 @@ def test_policy_carries_designer_decisions_and_guardrail(policy):
 
 
 # === R1–R14（施工单 4a-R，N1 每项至少一个测试） =============================
+from engine.valuation.approximations import approximations  # noqa: E402
 from engine.valuation.pipeline import (  # noqa: E402
-    _approximations,
     base_year_anomaly,
     continuity_guardrail_reasons,
 )
@@ -574,8 +571,8 @@ def test_r4_approximation_direction(policy):
         minority_profit=0.0,
         net_profit=100.0,
     )
-    result = _approximations(
-        policy, inputs=inputs, model_id="equity_dcf_fcff", base_value=10.0, bridge=None
+    result = approximations(
+        policy, inputs=inputs, base_value=10.0, bridge=None
     )
     non_cash = next(item for item in result["items"] if item["name"] == "non_cash_equivalents")
     assert non_cash["direction"] == "disclose_only"
@@ -590,8 +587,8 @@ def test_r4_approximation_direction(policy):
         net_profit=110.0,
         net_profit_parent=100.0,
     )
-    up = _approximations(
-        policy, inputs=counted, model_id="equity_dcf_fcff", base_value=10.0, bridge=None
+    up = approximations(
+        policy, inputs=counted, base_value=10.0, bridge=None
     )
     minority = next(item for item in up["items"] if item["name"] == "minority_interest")
     assert minority["direction"] == "counted"
@@ -604,8 +601,8 @@ def test_r4_approximation_direction(policy):
         net_profit=100.990099,
         net_profit_parent=100.0,
     )
-    flat = _approximations(
-        policy, inputs=equal, model_id="equity_dcf_fcff", base_value=10.0, bridge=None
+    flat = approximations(
+        policy, inputs=equal, base_value=10.0, bridge=None
     )
     minority = next(item for item in flat["items"] if item["name"] == "minority_interest")
     assert minority["direction"] == "disclose_only"
@@ -620,8 +617,8 @@ def test_r5_minority_has_no_fifteen_percent_trigger(policy):
         net_profit=110.0,
         net_profit_parent=100.0,
     )
-    result = _approximations(
-        policy, inputs=inputs, model_id="equity_dcf_fcff", base_value=10.0, bridge=None
+    result = approximations(
+        policy, inputs=inputs, base_value=10.0, bridge=None
     )
     minority = next(item for item in result["items"] if item["name"] == "minority_interest")
     assert minority["minority_profit_share"] == pytest.approx(10 / 110)

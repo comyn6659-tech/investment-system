@@ -322,7 +322,7 @@ def test_x3_all_in_scope_banks_have_indicator_and_ownership():
 def _bank_v2_fixture():
     from engine.valuation.bank import BankValuationInputs, load_policy, value_bank
     from engine.valuation.policy import load_policy as load_equity_policy
-    from engine.valuation.inputs import load_macro_series
+    from engine.valuation.macro import load_macro_series
     from engine.quality.tables import read_table
     from pathlib import Path
 

@@ -1,88 +1,25 @@
-"""政策驱动的估值输入与三档情景计算。
+"""把财务事实整理成政策需要的比率。
 
-只实现政策 JSON 里的规则：折现率、5 年预测、终值再投资一致性、三档情景与候选倍数表。
+基准财年、利润率、税率、资本开支、营运资本、派息、负债、现金与亏损窗口都在这里
+从年报和分红账本算出来；缺哪一项就报出哪一项，不做默认填充。
 """
 
 from __future__ import annotations
 
-import json
 import statistics
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
 from engine.financials.annual import AnnualFinancials, FinancialHistory
 from engine.financials.dividends import DividendBook, par_value, year_shares
-from engine.valuation.model import (
-    DividendDrivers, EquityBridge, FcffDrivers, TerminalValue,
-    discount_stream, project_dividends, project_fcff, value_fcff,
-)
+from engine.valuation.company import CompanyInputs
+from engine.valuation.errors import PolicyModelError
 from engine.valuation.policy import EquityPolicy
 
-SCENARIO_NAMES = ("pessimistic", "base", "optimistic")
-ROOT = Path(__file__).resolve().parent.parent.parent
-# 已批准政策文件逐字节冻结，其中记录的仍是迁移前的历史路径；数据文件本体已迁到 data/macro。
-_LEGACY_SERIES_PREFIX = "data/policy-trial/macro/"
-_SERIES_DIR = "data/macro"
 
-class PolicyModelError(RuntimeError):
-    """政策模型拒绝计算：必须说明缺什么，不给数字。"""
-
-def resolve_policy_series_file(value: str | Path, *, root: Path | None = None) -> Path:
-    """把政策里记录的历史序列路径解析成现行数据路径（旧路径不存在时改指 data/macro）。"""
-    raw = Path(value)
-    base = Path(root) if root is not None else ROOT
-    path = raw if raw.is_absolute() else base / raw
-    if path.exists():
-        return path
-    normalized = str(value).replace("\\", "/")
-    if normalized.startswith(_LEGACY_SERIES_PREFIX):
-        migrated = base / _SERIES_DIR / Path(normalized).name
-        if migrated.exists():
-            return migrated
-    return path
-
-def load_macro_series(path: str | Path) -> dict[str, Any]:
-    path = resolve_policy_series_file(path)
-    if not path.exists():
-        raise PolicyModelError(f"找不到无风险利率序列: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("schema_version") != "macro-series/1":
-        raise PolicyModelError(f"未知的宏观序列 schema: {data.get('schema_version')!r}")
-    return data
-
-def normalized_risk_free(policy: EquityPolicy, macro: dict[str, Any]) -> dict[str, Any]:
-    """max(最新值, 近 N 个月月末均值)，返回小数形式的年化收益率。"""
-    months = int(policy.node("discount_rate.risk_free")["lookback_months"])
-    observations = list(macro.get("month_end_observations") or [])
-    if len(observations) < months:
-        raise PolicyModelError(f"月末观测 {len(observations)} 个，少于政策要求的 {months} 个")
-    window = observations[-months:]
-    mean_pct = statistics.fmean(float(o["value_pct"]) for o in window)
-    latest_pct = float(macro["latest"]["value_pct"])
-    chosen_pct = max(latest_pct, mean_pct)
-    return {
-        "rule": policy.node("discount_rate.risk_free")["rule"],
-        "series_id": macro.get("series_id"),
-        "series_file": policy.node("discount_rate.risk_free")["series_file"],
-        "latest": {"date": macro["latest"]["date"], "pct": latest_pct},
-        "month_end_mean": {"start": window[0]["date"], "end": window[-1]["date"], "months": len(window), "pct": mean_pct},
-        "normalized_pct": chosen_pct,
-        "normalized": chosen_pct / 100.0,
-        "chosen_because": "latest" if latest_pct >= mean_pct else "month_end_mean",
-    }
 
 def _annual(history: FinancialHistory, fiscal_year: int) -> AnnualFinancials | None:
     return history.year(fiscal_year)
 
-def _num(annual: AnnualFinancials | None, name: str) -> float | None:
-    if annual is None:
-        return None
-    return annual.number(name)
-
-def _mean(values: list[float]) -> float | None:
-    usable = [v for v in values if v is not None]
-    return statistics.fmean(usable) if usable else None
 
 def _average_over_years(
     history: FinancialHistory, base_year: int, window: int,
@@ -104,6 +41,7 @@ def _average_over_years(
         return None, []
     return statistics.fmean(values), used
 
+
 def _ebit(annual: AnnualFinancials) -> float | None:
     pretax = annual.number("pretax_profit")
     if pretax is None:
@@ -111,9 +49,11 @@ def _ebit(annual: AnnualFinancials) -> float | None:
     finance = annual.number("finance_expense")
     return pretax + (finance if finance is not None else 0.0)
 
+
 def _da(annual: AnnualFinancials) -> float:
     parts = ("depreciation", "amortization_intangible", "amortization_lt_prepaid", "amortization_right_of_use")
     return sum(annual.number(name) or 0.0 for name in parts)
+
 
 def _receivables(annual: AnnualFinancials) -> float | None:
     value = annual.number("receivables_notes")
@@ -121,34 +61,13 @@ def _receivables(annual: AnnualFinancials) -> float | None:
         value = annual.number("receivables")
     return value
 
+
 def _payables(annual: AnnualFinancials) -> float | None:
     value = annual.number("payables_notes")
     if value is None:
         value = annual.number("payables")
     return value
 
-@dataclass(frozen=True)
-class CompanyInputs:
-    instrument_id: str; base_year: int; shares: float; price: float; revenue: float
-    ebit_margin: float; ebit_margin_years: tuple[str, ...]; tax_rate: float; tax_rate_years: tuple[str, ...]
-    da_pct: float; capex_pct: float; nwc_intensity: float; payout: float; payout_years: tuple[int, ...]
-    roe_latest: float | None; roe_5y: float | None; revenue_cagr5: float | None
-    year1_growth: float; year1_basis: str
-    debt: float; debt_components: dict[str, float]; missing_debt_components: tuple[str, ...]; average_debt: float
-    interest_expense: float | None; monetary_funds: float | None; cash_equivalents_end: float | None
-    cash_equivalents_basis: str | None; non_cash_equivalents: float | None
-    operating_cash_need: float; available_cash: float; minority_equity: float
-    net_profit: float | None; net_profit_parent: float | None; minority_profit: float | None
-    loan_advance: float | None; accept_deposit_interbank: float | None; total_assets: float | None
-    ocf_5y: float; profit_5y: float; loss_years: int; available_years: int; ebitda: float | None
-    notes: tuple[str, ...] = field(default_factory=tuple)
-    loss_years_7: int = 0; revenue_cagr3: float | None = None; ebit_margin_min_5y: float | None = None
-    net_margin_base: float | None = None; net_margin_min_5y: float | None = None
-    cash_equivalents_component: float | None = None
-    loss_missing_10: tuple[int, ...] = (); loss_missing_7: tuple[int, ...] = (); ocf_missing_years: tuple[int, ...] = ()
-    dividend_3y_total: float | None = None; ocf_capex_3y_total: float | None = None
-    dividend_missing_years: tuple[int, ...] = (); payout_missing_years: tuple[int, ...] = ()
-    nwc_missing: bool = False; interest_missing: bool = False
 
 def _payout_stats(
     book: DividendBook | None, history: FinancialHistory, shares: float,
@@ -189,19 +108,21 @@ def _payout_stats(
         )
     return statistics.fmean(pays), tuple(years), tuple(missing), notes
 
-def extract_inputs(
-    *, instrument_id: str, snapshot: Any, history: FinancialHistory,
-    book: DividendBook | None, shares: float, price: float, base_year: int,
-    policy: EquityPolicy,
-) -> CompanyInputs:
-    """把财务事实整理成政策需要的比率；缺哪项就报出哪项，不做默认填充。"""
+
+def _base_annual(history: FinancialHistory, base_year: int) -> tuple[AnnualFinancials, float]:
     base = _annual(history, base_year)
     if base is None:
         raise PolicyModelError(f"没有 {base_year} 年年报，无法作为基准财年")
     revenue = base.number("revenue")
     if revenue is None or revenue <= 0:
         raise PolicyModelError(f"{base_year} 年营业收入不可用或非正")
-    window = int(policy.value("forecast.statement_ratios_window"))
+    return base, revenue
+
+
+def _statement_ratios(
+    history: FinancialHistory, base_year: int, window: int, policy: EquityPolicy,
+) -> tuple[float, list[str], float, list[str], float, float]:
+    """EBIT 利润率、实际税率、折旧摊销与资本开支强度（同一窗口均值）。"""
     ebit_margin, ebit_years = _average_over_years(
         history, base_year, window,
         lambda a: (_ebit(a) / a.number("revenue")) if a.number("revenue") else None,
@@ -233,7 +154,10 @@ def extract_inputs(
     )
     if da_pct is None or capex_pct is None:
         raise PolicyModelError("缺少折旧摊销或资本开支（现金流量表）")
+    return ebit_margin, ebit_years, tax_rate, tax_years, da_pct, capex_pct
 
+
+def _nwc_intensity(history: FinancialHistory, base_year: int, window: int) -> tuple[float, bool]:
     def _nwc(a: AnnualFinancials) -> float | None:
         inventory = a.number("inventory")
         receivables = _receivables(a)
@@ -246,11 +170,15 @@ def extract_inputs(
         return ((inventory or 0.0) + (receivables or 0.0) - (payables or 0.0)) / rev
 
     nwc_intensity, _ = _average_over_years(history, base_year, window, _nwc)
-    nwc_missing = nwc_intensity is None
-    if nwc_missing:
+    missing = nwc_intensity is None
+    if missing:
         nwc_intensity = 0.0
-    payout_window = int(policy.value("forecast.payout_window"))
-    payout, payout_years, payout_missing, payout_notes = _payout_stats(book, history, shares, base_year, payout_window)
+    return nwc_intensity, missing
+
+
+def _roe_profile(
+    history: FinancialHistory, base: AnnualFinancials, base_year: int, policy: EquityPolicy,
+) -> tuple[float | None, float | None]:
     equity = base.number("equity_parent")
     profit_parent = base.number("net_profit_parent")
     roe_latest = profit_parent / equity if profit_parent is not None and equity else None
@@ -266,6 +194,12 @@ def extract_inputs(
             continue
         roe_values.append(p / e)
     roe_5y = statistics.fmean(roe_values) if roe_values else None
+    return roe_latest, roe_5y
+
+
+def _growth_inputs(
+    history: FinancialHistory, snapshot: Any, base_year: int, revenue: float, policy: EquityPolicy,
+) -> tuple[float | None, float | None, float, str]:
     growth_window = int(policy.value("forecast.growth_window"))
     growth_window_short = int(policy.value("forecast.growth_window_short"))
     cagr5 = None
@@ -282,7 +216,12 @@ def extract_inputs(
             cagr3 = (revenue / old_revenue) ** (1.0 / growth_window_short) - 1.0
     cap = policy.value("forecast.growth_cap")
     year1_growth, year1_basis = _year1_growth(history, snapshot, base_year, cap, growth_window=growth_window)
-    # 有息负债
+    return cagr5, cagr3, year1_growth, year1_basis
+
+
+def _debt_profile(
+    history: FinancialHistory, base: AnnualFinancials, base_year: int, policy: EquityPolicy,
+) -> tuple[float, dict[str, float], list[str], float, float | None, bool]:
     debt_components: dict[str, float] = {}
     missing_debt: list[str] = []
     for name in policy.node("discount_rate.cost_of_debt")["interest_bearing_debt"]:
@@ -304,6 +243,12 @@ def extract_inputs(
     interest_missing = interest is None
     if interest is not None:
         interest = abs(interest)
+    return debt, debt_components, missing_debt, average_debt, interest, interest_missing
+
+
+def _cash_profile(
+    base: AnnualFinancials, revenue: float, policy: EquityPolicy,
+) -> tuple[float | None, float | None, float | None, float | None, float, float]:
     monetary = base.number("cash")
     # R3：期末现金余额只用 END_CCE（旧字段 cash_flow_end_cce 是同一口径的备份）。
     cash_equiv = base.number("cash_equivalents_end")
@@ -316,15 +261,18 @@ def extract_inputs(
     non_cash = None
     if monetary is not None and cash_equiv is not None:
         non_cash = max(0.0, monetary - cash_equiv)
-    notes: list[str] = []
     operating_need = revenue * policy.value("quality.cash.operating_cash_need")
     if monetary is not None:
         available_cash = max(0.0, monetary - (non_cash or 0.0) - operating_need)
     else:
         available_cash = 0.0
-    minority = base.number("minority_equity") or 0.0
-    net_profit = base.number("net_profit")
-    minority_profit = net_profit - profit_parent if net_profit is not None and profit_parent is not None else None
+    return monetary, cash_equiv, component, non_cash, operating_need, available_cash
+
+
+def _operating_windows(
+    history: FinancialHistory, base_year: int, policy: EquityPolicy,
+) -> tuple[float, float, list[int], int, int, list[int], int, list[int]]:
+    """经营现金流/利润窗口、亏损年份窗口与可得财年数。"""
     ocf_window = int(policy.node("grade.A")["ocf_window_years"])
     ocf_sum = 0.0
     profit_sum = 0.0
@@ -366,9 +314,15 @@ def extract_inputs(
             continue
         if p < 0:
             loss_years_7 += 1
+    return ocf_sum, profit_sum, ocf_missing, available_years, loss_years, loss_missing_10, loss_years_7, loss_missing_7
+
+
+def _margin_profile(
+    history: FinancialHistory, base: AnnualFinancials, base_year: int, revenue: float, policy: EquityPolicy,
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """EBITDA 与悲观情景用的利润率下行输入（R8）。"""
     ebit_base = _ebit(base)
     ebitda = (ebit_base + _da(base)) if ebit_base is not None else None
-    # R8：悲观情景的利润率下行输入（近 5 个财年最低）。
     ebit_margin_values: list[float] = []
     net_margin_values: list[float] = []
     margin_window = int(policy.node("scenarios.pessimistic.ebit_margin")["window_years"])
@@ -385,8 +339,16 @@ def extract_inputs(
             net_margin_values.append(profit / rev)
     ebit_margin_min_5y = min(ebit_margin_values) if ebit_margin_values else None
     net_margin_min_5y = min(net_margin_values) if net_margin_values else None
+    profit_parent = base.number("net_profit_parent")
     net_margin_base = profit_parent / revenue if profit_parent is not None and revenue > 0 else None
-    # R6：股息路线的 3 年分红覆盖条件（分红总额 ≤ 经营现金流 − 资本开支）。
+    return ebitda, ebit_margin_min_5y, net_margin_min_5y, net_margin_base
+
+
+def _dividend_coverage(
+    history: FinancialHistory, book: DividendBook | None, base: AnnualFinancials, base_year: int,
+    policy: EquityPolicy,
+) -> tuple[float | None, float | None, list[int]]:
+    """R6：股息路线的 3 年分红覆盖条件（分红总额 ≤ 经营现金流 − 资本开支）。"""
     coverage_window = int(policy.node("grade.dividend_coverage")["window_years"])
     par = par_value(history, base_year)
     dividend_total = 0.0
@@ -411,7 +373,14 @@ def extract_inputs(
         ocf_capex_total += ocf - capex
     dividend_3y_total = None if dividend_missing else dividend_total
     ocf_capex_3y_total = None if dividend_missing else ocf_capex_total
-    notes.extend(payout_notes)
+    return dividend_3y_total, ocf_capex_3y_total, dividend_missing
+
+
+def _extraction_notes(
+    *, payout_notes: list[str], missing_debt: list[str], cagr5: float | None,
+    non_cash: float | None, nwc_missing: bool, interest_missing: bool,
+) -> list[str]:
+    notes = list(payout_notes)
     if missing_debt:
         notes.append("报表未列示的有息负债科目按零处理：" + "、".join(missing_debt))
     if cagr5 is None:
@@ -422,6 +391,51 @@ def extract_inputs(
         notes.append("营运资本强度不可用，按 0 处理（R13，报告中列出）")
     if interest_missing:
         notes.append("利息费用缺失，债务成本取下限（R13，报告中列出）")
+    return notes
+
+
+def extract_inputs(
+    *, instrument_id: str, snapshot: Any, history: FinancialHistory,
+    book: DividendBook | None, shares: float, price: float, base_year: int,
+    policy: EquityPolicy,
+) -> CompanyInputs:
+    """把财务事实整理成政策需要的比率；缺哪项就报出哪项，不做默认填充。"""
+    base, revenue = _base_annual(history, base_year)
+    window = int(policy.value("forecast.statement_ratios_window"))
+    ebit_margin, ebit_years, tax_rate, tax_years, da_pct, capex_pct = _statement_ratios(
+        history, base_year, window, policy,
+    )
+    nwc_intensity, nwc_missing = _nwc_intensity(history, base_year, window)
+    payout_window = int(policy.value("forecast.payout_window"))
+    payout, payout_years, payout_missing, payout_notes = _payout_stats(
+        book, history, shares, base_year, payout_window,
+    )
+    roe_latest, roe_5y = _roe_profile(history, base, base_year, policy)
+    cagr5, cagr3, year1_growth, year1_basis = _growth_inputs(history, snapshot, base_year, revenue, policy)
+    debt, debt_components, missing_debt, average_debt, interest, interest_missing = _debt_profile(
+        history, base, base_year, policy,
+    )
+    monetary, cash_equiv, component, non_cash, operating_need, available_cash = _cash_profile(
+        base, revenue, policy,
+    )
+    minority = base.number("minority_equity") or 0.0
+    profit_parent = base.number("net_profit_parent")
+    net_profit = base.number("net_profit")
+    minority_profit = net_profit - profit_parent if net_profit is not None and profit_parent is not None else None
+    (
+        ocf_sum, profit_sum, ocf_missing, available_years,
+        loss_years, loss_missing_10, loss_years_7, loss_missing_7,
+    ) = _operating_windows(history, base_year, policy)
+    ebitda, ebit_margin_min_5y, net_margin_min_5y, net_margin_base = _margin_profile(
+        history, base, base_year, revenue, policy,
+    )
+    dividend_3y_total, ocf_capex_3y_total, dividend_missing = _dividend_coverage(
+        history, book, base, base_year, policy,
+    )
+    notes = _extraction_notes(
+        payout_notes=payout_notes, missing_debt=missing_debt, cagr5=cagr5,
+        non_cash=non_cash, nwc_missing=nwc_missing, interest_missing=interest_missing,
+    )
     return CompanyInputs(
         instrument_id=instrument_id, base_year=base_year, shares=shares, price=price, revenue=revenue,
         ebit_margin=ebit_margin, ebit_margin_years=tuple(ebit_years), tax_rate=tax_rate, tax_rate_years=tuple(tax_years),
@@ -447,6 +461,7 @@ def extract_inputs(
         nwc_missing=nwc_missing, interest_missing=interest_missing,
     )
 
+
 def _year1_growth(history: FinancialHistory, snapshot: Any, base_year: int, cap: float, *, growth_window: int) -> tuple[float, str]:
     """第 1 年增速：优先最近一期累计营收同比；取不到退回受上限约束的复合增速。"""
     latest_period = f"{base_year + 1}-09-30"
@@ -469,6 +484,7 @@ def _year1_growth(history: FinancialHistory, snapshot: Any, base_year: int, cap:
             return min(cagr, cap), "未取得同期累计营收：退回受上限约束的 5 年复合增速"
     return 0.0, "未取得同期累计营收且无 5 年复合增速：第 1 年增速按 0"
 
+
 def _fact_number(snapshot: Any, period: str, suffix: str) -> float | None:
     """直接读快照里的指定报告期事实（含非年报期）。"""
     if snapshot is None:
@@ -478,333 +494,5 @@ def _fact_number(snapshot: Any, period: str, suffix: str) -> float | None:
         return None
     return float(fact.value)
 
-@dataclass(frozen=True)
-class DiscountBuild:
-    risk_free: float; equity_risk_premium: float; company_premium: float; cost_of_equity: float; cost_of_debt: float
-    cost_of_debt_display: str; tax_rate: float; debt: float; net_debt: float; market_cap: float
-    equity_weight: float; debt_weight: float; wacc: float; interest_expense: float | None; net_cash: bool
-    notes: tuple[str, ...] = ()
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "risk_free": self.risk_free, "equity_risk_premium": self.equity_risk_premium,
-            "company_specific_premium": self.company_premium, "cost_of_equity": self.cost_of_equity,
-            "cost_of_debt": self.cost_of_debt, "cost_of_debt_display": self.cost_of_debt_display,
-            "tax_rate": self.tax_rate, "debt": self.debt, "net_debt": self.net_debt,
-            "market_cap": self.market_cap, "equity_weight": self.equity_weight,
-            "debt_weight": self.debt_weight, "wacc": self.wacc,
-            "interest_expense": self.interest_expense, "net_cash": self.net_cash,
-            "notes": list(self.notes),
-        }
-
-def net_interest_bearing_debt(policy: EquityPolicy, inputs: CompanyInputs) -> float:
-    """R9：净有息负债 = max(0, 有息负债 − 可抵扣现金)。"""
-    floor = float(policy.node("grade.net_debt")["floor"])
-    return max(floor, inputs.debt - inputs.available_cash)
-
-def build_discount(policy: EquityPolicy, inputs: CompanyInputs, *, risk_free: float) -> DiscountBuild:
-    erp = policy.value("discount_rate.equity_risk_premium")
-    company = policy.value("discount_rate.company_specific_premium")
-    ke = risk_free + erp + company
-    notes: list[str] = []
-    if inputs.average_debt > 0 and inputs.interest_expense is not None:
-        raw_kd = inputs.interest_expense / inputs.average_debt
-    else:
-        raw_kd = risk_free
-        notes.append("平均有息负债为零或利息费用缺失：债务成本取下限（规范化无风险利率）")
-    kd = max(raw_kd, risk_free)
-    if kd > raw_kd:
-        notes.append(f"观测债务成本 {raw_kd:.2%} 低于无风险利率，按政策下限取 {risk_free:.2%}")
-    market_cap = inputs.price * inputs.shares
-    net_debt = net_interest_bearing_debt(policy, inputs)
-    total = market_cap + net_debt
-    if total <= 0:
-        raise PolicyModelError("权益市值与净有息负债合计非正，无法计算资本权重")
-    equity_weight = market_cap / total
-    debt_weight = net_debt / total
-    wacc = equity_weight * ke + debt_weight * kd * (1.0 - inputs.tax_rate)
-    # R14：债务权重 < 1% 时只改显示，不改计算。
-    display_node = policy.node("discount_rate.cost_of_debt.display")
-    threshold = float(display_node["weight_threshold"])
-    cost_of_debt_display = str(display_node["text_below_threshold"]) if debt_weight < threshold else f"{kd:.2%}"
-    if net_debt == 0:
-        notes.append("净现金公司：债务权重为 0，WACC = 股权成本（R9）")
-    return DiscountBuild(
-        risk_free=risk_free, equity_risk_premium=erp, company_premium=company,
-        cost_of_equity=ke, cost_of_debt=kd, cost_of_debt_display=cost_of_debt_display,
-        tax_rate=inputs.tax_rate, debt=inputs.debt, net_debt=net_debt, market_cap=market_cap,
-        equity_weight=equity_weight, debt_weight=debt_weight, wacc=wacc,
-        interest_expense=inputs.interest_expense, net_cash=net_debt == 0, notes=tuple(notes),
-    )
-
-def leverage_ratio(net_debt: float, market_cap: float) -> float:
-    """净有息负债占（净有息负债 + 权益市值）的比例；合计非正时返回 0。"""
-    total = float(net_debt) + float(market_cap)
-    if total <= 0:
-        return 0.0
-    return float(net_debt) / total
-
-def leverage_guardrail(policy: EquityPolicy, ratio: float) -> dict[str, Any]:
-    """政策护栏：超过比例上限时不给正式结论（只做研究参考）。"""
-    node = policy.node("quality.leverage_guardrail")
-    limit = policy.value("quality.leverage_guardrail")
-    return {
-        "rule": node["rule"], "ratio": ratio, "limit": limit, "exceeded": ratio > limit,
-        "note": "研究价值仅供研究参考，不用于结论" if ratio > limit else "未超过杠杆护栏",
-    }
-
-@dataclass(frozen=True)
-class TerminalSpec:
-    growth: float; new_investment_return: float; reinvestment_rate: float; payout_rate: float
-    requested_growth: float; capped_by: tuple[str, ...]; consistency_cap: float | None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "growth": self.growth, "new_investment_return": self.new_investment_return,
-            "reinvestment_rate": self.reinvestment_rate, "terminal_payout_rate": self.payout_rate,
-            "requested_growth": self.requested_growth, "capped_by": list(self.capped_by),
-            "consistency_cap": self.consistency_cap,
-        }
-
-def growth_paths(policy: EquityPolicy, inputs: CompanyInputs) -> dict[str, list[float]]:
-    """R7：第 1 年封顶；稳态 = min(10%, 5 年 CAGR, 3 年 CAGR)；第 2–5 年线性过渡。"""
-    horizon = int(policy.value("forecast.horizon_years"))
-    if horizon < 2:
-        raise PolicyModelError("预测期少于 2 年，无法做增速过渡")
-    cap = policy.value("forecast.growth_cap")
-    if inputs.revenue_cagr5 is None:
-        raise PolicyModelError("缺 5 年复合增速，无法按政策约束预测期增长")
-    bounds = [inputs.revenue_cagr5, cap]
-    if inputs.revenue_cagr3 is not None:
-        bounds.append(inputs.revenue_cagr3)
-    steady = min(bounds)
-    year1 = min(inputs.year1_growth, cap)
-    base_path = [year1 + (steady - year1) * index / (horizon - 1) for index in range(horizon)]
-    adjustments = {name: float(policy.node(f"scenarios.{name}")["growth_adjustment"]) for name in SCENARIO_NAMES}
-    return {name: [rate + adjustments[name] for rate in base_path] for name in SCENARIO_NAMES}
-
-def steady_growth(policy: EquityPolicy, inputs: CompanyInputs) -> float:
-    cap = policy.value("forecast.growth_cap")
-    bounds = [inputs.revenue_cagr5, cap]
-    if inputs.revenue_cagr3 is not None:
-        bounds.append(inputs.revenue_cagr3)
-    if inputs.revenue_cagr5 is None:
-        raise PolicyModelError("缺 5 年复合增速，无法计算稳态增速")
-    return min(bounds)
-
-def terminal_spec(
-    policy: EquityPolicy, inputs: CompanyInputs, *, scenario: str, risk_free: float,
-    cost_of_equity: float, discount_rate: float | None = None,
-    model_id: str = "equity_dcf_fcff", growth_override: float | None = None,
-) -> TerminalSpec:
-    node = policy.node(f"scenarios.{scenario}")
-    requested = float(node["terminal_growth"])
-    if growth_override is not None:
-        requested = growth_override
-    cap = policy.value("terminal.growth_cap")
-    caps: list[str] = []
-    growth = requested
-    upper = min(cap, risk_free)
-    if growth > upper:
-        growth = upper
-        caps.append("growth_cap")
-    retention = 1.0 - inputs.payout
-    consistency = inputs.roe_latest * retention if inputs.roe_latest is not None else None
-    if consistency is not None and growth > consistency:
-        growth = consistency
-        caps.append("roe_retention")
-    if growth < 0:
-        growth = 0.0
-        caps.append("non_negative")
-    # R1：FCFF 路线基准/悲观的新投资回报率取 WACC（与折现率同口径）；股息路线取股权成本；乐观情景取近 5 年平均 ROE。
-    route = "fcff" if model_id == "equity_dcf_fcff" else "dividend"
-    mapping = policy.node("terminal.reinvestment")["new_investment_return"][route]
-    roi_name = node.get("new_investment_return")
-    if roi_name in (None, "same_as_base"):
-        roi_name = mapping[scenario]
-    if roi_name == "5y_average_roe":
-        roi = inputs.roe_5y if inputs.roe_5y is not None else cost_of_equity
-        if inputs.roe_5y is None:
-            caps.append("roe_5y_missing_use_cost_of_equity")
-    elif roi_name == "wacc":
-        roi = discount_rate if discount_rate is not None else cost_of_equity
-    else:
-        roi = cost_of_equity
-    if roi <= 0:
-        raise PolicyModelError(f"{scenario} 情景的新投资回报率非正（{roi}）")
-    if roi <= growth:
-        # 新投资回报率不高于终值增长时再投资率会超过 100%，退回基准折现率并记录该退化。
-        roi = discount_rate if discount_rate is not None else cost_of_equity
-        caps.append("roi_not_above_growth_use_discount_rate")
-    reinvestment = growth / roi
-    return TerminalSpec(
-        growth=growth, new_investment_return=roi, reinvestment_rate=reinvestment,
-        payout_rate=1.0 - reinvestment, requested_growth=requested,
-        capped_by=tuple(caps), consistency_cap=consistency,
-    )
-
-@dataclass(frozen=True)
-class ScenarioValue:
-    scenario: str; model: str; value_per_share: float; terminal_share: float | None
-    discount_rate: float; terminal: TerminalSpec; detail: dict[str, Any]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "scenario": self.scenario, "model": self.model, "value_per_share": self.value_per_share,
-            "terminal_share_of_value": self.terminal_share, "discount_rate": self.discount_rate,
-            "terminal": self.terminal.to_dict(), "detail": self.detail,
-        }
-
-def _fcff_drivers(policy: EquityPolicy, inputs: CompanyInputs, growth: list[float], *, ebit_margin: float | None = None) -> FcffDrivers:
-    horizon = len(growth)
-    margin = inputs.ebit_margin if ebit_margin is None else ebit_margin
-    return FcffDrivers(
-        base_year=inputs.base_year, base_revenue=inputs.revenue, revenue_growth=tuple(growth),
-        ebit_margin=tuple([margin] * horizon), tax_rate=tuple([inputs.tax_rate] * horizon),
-        da_pct_revenue=tuple([inputs.da_pct] * horizon), capex_pct_revenue=tuple([inputs.capex_pct] * horizon),
-        nwc_pct_incremental_revenue=inputs.nwc_intensity,
-    )
-
-def value_scenario(
-    policy: EquityPolicy, *, model_id: str, inputs: CompanyInputs, discount: DiscountBuild,
-    scenario: str, growth: list[float], risk_free: float,
-    discount_rate_override: float | None = None,
-    terminal_growth_override: float | None = None,
-) -> ScenarioValue:
-    """按政策计算一个情景的每股价值（FCFF 或股息路线）。"""
-    if model_id == "equity_dcf_fcff":
-        rate = discount.wacc if discount_rate_override is None else discount_rate_override
-    elif model_id in ("equity_dividend_discount", "bank_dividend_discount"):
-        rate = discount.cost_of_equity if discount_rate_override is None else discount_rate_override
-    else:
-        raise PolicyModelError(f"政策试运行不支持的模型 {model_id!r}")
-    terminal = terminal_spec(
-        policy, inputs, scenario=scenario, risk_free=risk_free, cost_of_equity=discount.cost_of_equity,
-        discount_rate=rate, model_id=model_id, growth_override=terminal_growth_override,
-    )
-    if rate <= terminal.growth:
-        raise PolicyModelError(f"折现率 {rate:.4%} 不大于终值增长 {terminal.growth:.4%}，终值口径不成立")
-    if model_id == "equity_dcf_fcff":
-        # R8：悲观情景的 EBIT 利润率取近 5 个财年最低值。
-        margin = inputs.ebit_margin
-        margin_basis = "3y_average"
-        if scenario == "pessimistic" and inputs.ebit_margin_min_5y is not None:
-            margin = inputs.ebit_margin_min_5y
-            margin_basis = "min_last_5_fy"
-        drivers = _fcff_drivers(policy, inputs, growth, ebit_margin=margin)
-        years = project_fcff(drivers)
-        nopat_last = years[-1].nopat
-        terminal_cash = nopat_last * (1.0 + terminal.growth) * (1.0 - terminal.reinvestment_rate)
-        if terminal_cash <= 0:
-            raise PolicyModelError(f"末期 NOPAT={nopat_last:,.0f}，按再投资一致性计算的终值现金流非正，不能永续化")
-        tv = TerminalValue(
-            method="zero_growth_perpetuity" if terminal.growth == 0 else "growing_perpetuity",
-            growth=terminal.growth, next_period_cash_flow=terminal_cash,
-            basis=(
-                "终值现金流 = 末期 NOPAT × (1+g) × (1 − g/新投资回报率)；"
-                f"新投资回报率 {terminal.new_investment_return:.2%}"
-            ),
-            terminal_year=years[-1].year,
-        )
-        bridge = EquityBridge(
-            debt=inputs.debt, cash=inputs.available_cash, non_operating_assets=0.0,
-            minority_interest=max(0.0, inputs.minority_equity), preferred_equity=0.0, shares=inputs.shares,
-        )
-        valuation = value_fcff(years, discount_rate=rate, terminal=tv, bridge=bridge)
-        detail = {
-            "model": "equity_dcf_fcff",
-            "drivers": {
-                "revenue_growth": growth, "ebit_margin": margin, "ebit_margin_basis": margin_basis,
-                "tax_rate": inputs.tax_rate, "da_pct_revenue": inputs.da_pct,
-                "capex_pct_revenue": inputs.capex_pct, "nwc_pct_incremental_revenue": inputs.nwc_intensity,
-            },
-            "years": [y.to_dict() for y in years],
-            "enterprise_value": valuation.enterprise_value,
-            "equity_value": valuation.equity_value,
-            "bridge": {
-                "debt": inputs.debt, "cash": inputs.available_cash,
-                "minority_interest": max(0.0, inputs.minority_equity),
-                "minority_reported": inputs.minority_equity, "shares": inputs.shares,
-            },
-            "terminal_cash_flow": terminal_cash,
-            "explicit_fcff_sum": sum(y.fcff for y in years),
-            "explicit_fcff_negative_years": sum(1 for y in years if y.fcff <= 0),
-            "discounting": valuation.stream.to_dict(),
-        }
-        return ScenarioValue(
-            scenario=scenario, model=model_id, value_per_share=valuation.value_per_share,
-            terminal_share=valuation.stream.to_dict()["terminal_share_of_total"],
-            discount_rate=rate, terminal=terminal, detail=detail,
-        )
-    # 股息路线
-    if inputs.net_profit_parent is None or inputs.net_profit_parent <= 0:
-        raise PolicyModelError("基期归母净利润非正，股息路线不适用")
-    base_eps = inputs.net_profit_parent / inputs.shares
-    eps_margin_ratio = 1.0
-    eps_margin_basis = "base"
-    if (
-        scenario == "pessimistic"
-        and inputs.net_margin_min_5y is not None
-        and inputs.net_margin_base is not None
-        and inputs.net_margin_base > 0
-    ):
-        eps_margin_ratio = min(1.0, inputs.net_margin_min_5y / inputs.net_margin_base)
-        eps_margin_basis = "min_last_5_fy"
-        base_eps = base_eps * eps_margin_ratio
-    horizon = len(growth)
-    drivers = DividendDrivers(
-        base_year=inputs.base_year, base_eps=base_eps, eps_growth=tuple(growth),
-        payout=tuple([inputs.payout] * horizon), cost_of_equity=rate,
-        terminal_growth=terminal.growth, roe=inputs.roe_latest,
-    )
-    years = project_dividends(drivers)
-    eps_last = years[-1].eps
-    terminal_dps = eps_last * (1.0 + terminal.growth) * (1.0 - terminal.reinvestment_rate)
-    if terminal_dps <= 0:
-        raise PolicyModelError("按再投资一致性计算的终值每股分配非正，不能永续化")
-    tv = TerminalValue(
-        method="zero_growth_perpetuity" if terminal.growth == 0 else "growing_perpetuity",
-        growth=terminal.growth, next_period_cash_flow=terminal_dps,
-        basis=(
-            "终值每股分配 = 末期 EPS × (1+g) × (1 − g/新投资回报率)；"
-            f"新投资回报率 {terminal.new_investment_return:.2%}"
-        ),
-        terminal_year=years[-1].year,
-    )
-    stream = discount_stream([y.dps for y in years], rate, terminal=tv, last_period_year=years[-1].year)
-    detail = {
-        "model": model_id,
-        "drivers": {
-            "eps_growth": growth, "payout": inputs.payout, "base_eps": base_eps,
-            "eps_margin_ratio": eps_margin_ratio, "eps_margin_basis": eps_margin_basis, "roe": inputs.roe_latest,
-        },
-        "years": [y.to_dict() for y in years],
-        "terminal_dps": terminal_dps,
-        "discounting": stream.to_dict(),
-    }
-    return ScenarioValue(
-        scenario=scenario, model=model_id, value_per_share=stream.total_present_value,
-        terminal_share=stream.to_dict()["terminal_share_of_total"],
-        discount_rate=rate, terminal=terminal, detail=detail,
-    )
-
-def value_all_scenarios(
-    policy: EquityPolicy, *, model_id: str, inputs: CompanyInputs,
-    discount: DiscountBuild, risk_free: float,
-) -> dict[str, ScenarioValue]:
-    paths = growth_paths(policy, inputs)
-    return {
-        name: value_scenario(
-            policy, model_id=model_id, inputs=inputs, discount=discount,
-            scenario=name, growth=paths[name], risk_free=risk_free,
-        )
-        for name in SCENARIO_NAMES
-    }
-
-__all__ = [
-    "CompanyInputs", "DiscountBuild", "PolicyModelError", "SCENARIO_NAMES", "ScenarioValue", "TerminalSpec",
-    "build_discount", "extract_inputs", "growth_paths",
-    "leverage_guardrail", "leverage_ratio", "load_macro_series", "net_interest_bearing_debt", "normalized_risk_free",
-    "resolve_policy_series_file", "steady_growth", "terminal_spec", "value_all_scenarios",
-    "value_scenario",
-]
+__all__ = ["CompanyInputs", "PolicyModelError", "extract_inputs"]

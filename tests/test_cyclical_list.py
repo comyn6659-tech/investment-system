@@ -15,7 +15,7 @@ from engine.valuation.evidence import match_industry
 from engine.valuation.evidence import AnnualPoint, BusinessEvidence
 from engine.valuation.policy import load_policy
 from engine.valuation.pipeline import evaluate_company
-from engine.valuation.inputs import load_macro_series
+from engine.valuation.macro import load_macro_series
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 
 ROOT = Path(__file__).resolve().parent.parent

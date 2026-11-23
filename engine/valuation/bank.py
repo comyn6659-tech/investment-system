@@ -1,4 +1,4 @@
-"""银行专用估值 v2.1、历史位置与正式结论（合并自 engine.bank 的四个模块）。"""
+"""银行专用估值 v2.1：把银行报表输入算成三档价值与候选买点，并给历史位置与正式结论。"""
 
 from __future__ import annotations
 
@@ -12,15 +12,16 @@ from typing import Any
 from engine.ledger.conclusions import ConclusionLedger
 from engine.quality.tables import read_table
 from engine.valuation.conclusion import append_evaluation
-from engine.valuation.inputs import load_macro_series, normalized_risk_free, resolve_policy_series_file
+from engine.valuation.macro import load_macro_series, normalized_risk_free, resolve_policy_series_file
+from engine.valuation.numbers import to_float
 from engine.valuation.policy import EquityPolicy, load_policy as load_equity_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_POLICY = POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
+POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
 POLICY_SCHEMA = "bank-valuation-policy/1"
 BANK_VALUATION_DIR = ROOT / "data" / "bank-pool" / "valuation-v2"
-LEGACY_INPUTS = "inputs.csv.gz"
-LEGACY_HISTORY = "history.csv.gz"
+DEFAULT_INPUTS_FILE = "inputs.csv.gz"
+DEFAULT_HISTORY_FILE = "history.csv.gz"
 BANK_REPORT = ROOT / "data" / "bank-pool" / "report.json"
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
 BINDING_TEXT = {
@@ -29,28 +30,19 @@ BINDING_TEXT = {
 }
 
 
-class BankValuationV2Error(RuntimeError):
+class BankValuationError(RuntimeError):
     pass
 
 
-def _num(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def load_policy(path: Path | None = None) -> dict[str, Any]:
-    node = Path(path or DEFAULT_POLICY)
+    node = Path(path or POLICY)
     payload = json.loads(node.read_text(encoding="utf-8"))
     if payload.get("schema_version") != POLICY_SCHEMA:
-        raise BankValuationV2Error(f"银行估值 v2 schema 非法：{payload.get('schema_version')!r}")
+        raise BankValuationError(f"银行估值 v2.1 schema 非法：{payload.get('schema_version')!r}")
     if payload.get("status") not in ("draft_unapproved", "approved"):
-        raise BankValuationV2Error(f"银行估值 v2.1 状态非法：{payload.get('status')!r}")
+        raise BankValuationError(f"银行估值 v2.1 状态非法：{payload.get('status')!r}")
     if payload.get("status") == "approved" and not payload.get("approved"):
-        raise BankValuationV2Error("银行估值 v2.1 标记 approved 但 approved 字段不为 true")
+        raise BankValuationError("银行估值 v2.1 标记 approved 但 approved 字段不为 true")
     return payload
 
 
@@ -81,17 +73,17 @@ class BankValuationInputs:
             code=str(row["code"]).zfill(6),
             name=str(row.get("name") or ""),
             in_scope=str(row.get("in_scope")) == "True",
-            bvps=_num(row.get("bvps")), shares=_num(row.get("shares")), price=_num(row.get("price")),
+            bvps=to_float(row.get("bvps")), shares=to_float(row.get("shares")), price=to_float(row.get("price")),
             price_date=str(row.get("price_date") or "") or None,
-            roe_latest=_num(
+            roe_latest=to_float(
                 row.get("roe_latest")
                 if row.get("roe_latest") not in (None, "")
                 else row.get("roe_2025")
             ),
-            roe_2022=_num(row.get("roe_2022")), roe_3y_avg=_num(row.get("roe_3y_avg")),
-            roe_5y_avg=_num(row.get("roe_5y_avg")), roe_5y_min=_num(row.get("roe_5y_min")),
-            npl_latest=_num(row.get("npl_latest")), npl_change_5y=_num(row.get("npl_change_5y")),
-            provision_coverage=_num(row.get("provision_coverage")),
+            roe_2022=to_float(row.get("roe_2022")), roe_3y_avg=to_float(row.get("roe_3y_avg")),
+            roe_5y_avg=to_float(row.get("roe_5y_avg")), roe_5y_min=to_float(row.get("roe_5y_min")),
+            npl_latest=to_float(row.get("npl_latest")), npl_change_5y=to_float(row.get("npl_change_5y")),
+            provision_coverage=to_float(row.get("provision_coverage")),
             loss_years_7=(
                 int(float(row["loss_years_7"]))
                 if row.get("loss_years_7") not in (None, "")
@@ -118,69 +110,60 @@ def _asset_quality_deduction(inputs: BankValuationInputs, policy: dict[str, Any]
     )
 
 
-def value_bank(
-    inputs: BankValuationInputs,
-    policy: dict[str, Any],
-    equity_policy: EquityPolicy,
-    macro: dict[str, Any],
-    *,
-    premium: float | None = None,
-    margin: float | None = None,
-) -> dict[str, Any]:
+def _rates(
+    policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str, Any],
+    premium: float | None, margin: float | None,
+) -> tuple[float, float, float, float, float]:
     rf = normalized_risk_free(equity_policy, macro)["normalized"]
     erp = equity_policy.value("discount_rate.equity_risk_premium")
     premium_value = float(policy["parameters"]["cost_of_equity"]["bank_premium"] if premium is None else premium)
     margin_value = float(policy["parameters"]["margin_of_safety"]["value"] if margin is None else margin)
-    k = rf + erp + premium_value
-    growth = policy["parameters"]["growth"]
-    deduction = 1.0 if _asset_quality_deduction(inputs, policy) else 0.0
-    deduct = float(policy["parameters"]["asset_quality_deduction"]["deduction"]) * deduction
+    return rf, erp, premium_value, margin_value, rf + erp + premium_value
 
-    base_mode = policy["parameters"]["roe_base"].get("mode", "min_3y_5y")
-    if base_mode == "min_latest_3y_5y":
-        base_raw = (
+
+def _base_roe(inputs: BankValuationInputs, policy: dict[str, Any]) -> float | None:
+    mode = policy["parameters"]["roe_base"].get("mode", "min_3y_5y")
+    if mode == "min_latest_3y_5y":
+        return (
             min(inputs.roe_latest, inputs.roe_3y_avg, inputs.roe_5y_avg)
             if inputs.roe_latest is not None and inputs.roe_3y_avg is not None and inputs.roe_5y_avg is not None
             else None
         )
-    else:
-        base_raw = (
-            min(inputs.roe_3y_avg, inputs.roe_5y_avg)
-            if inputs.roe_3y_avg is not None and inputs.roe_5y_avg is not None
-            else None
-        )
+    return (
+        min(inputs.roe_3y_avg, inputs.roe_5y_avg)
+        if inputs.roe_3y_avg is not None and inputs.roe_5y_avg is not None
+        else None
+    )
 
-    pessimistic_node = policy["parameters"]["roe_pessimistic"]
-    pessimistic_raw = (
-        inputs.roe_5y_min - float(pessimistic_node["deduction"])
+
+def _pessimistic_roe(
+    inputs: BankValuationInputs, policy: dict[str, Any],
+) -> tuple[float | None, float | None, float | None]:
+    node = policy["parameters"]["roe_pessimistic"]
+    pessimistic = (
+        inputs.roe_5y_min - float(node["deduction"])
         if inputs.roe_5y_min is not None
         else None
     )
     decline_annual = None
     decline_extrapolated = None
-    decline_years = int(pessimistic_node.get("decline_years", 0))
+    decline_years = int(node.get("decline_years", 0))
     if (
-        pessimistic_node.get("mode") == "min5y_deduction_or_decline_extrapolation"
+        node.get("mode") == "min5y_deduction_or_decline_extrapolation"
         and decline_years > 0
         and inputs.roe_latest is not None and inputs.roe_2022 is not None
         and inputs.roe_latest < inputs.roe_2022
     ):
         decline_annual = (inputs.roe_2022 - inputs.roe_latest) / decline_years
         decline_extrapolated = inputs.roe_latest - decline_years * decline_annual
-        pessimistic_raw = min(pessimistic_raw, decline_extrapolated)
+        pessimistic = min(pessimistic, decline_extrapolated)
+    return pessimistic, decline_annual, decline_extrapolated
 
-    optimistic_mode = policy["parameters"]["roe_optimistic"].get("mode", "5y_avg")
-    optimistic_source = inputs.roe_3y_avg if optimistic_mode == "3y_avg" else inputs.roe_5y_avg
-    roe = {
-        "base": (base_raw - deduct) if base_raw is not None else None,
-        "pessimistic": (pessimistic_raw - deduct) if pessimistic_raw is not None else None,
-        "optimistic": (optimistic_source - deduct) if optimistic_source is not None else None,
-    }
-    g = {
-        "base": _cap_growth(growth["base"], rf),
-        "pessimistic": _cap_growth(growth["pessimistic"], rf),
-        "optimistic": _cap_growth(growth["optimistic"], rf),
-    }
+
+def _values_and_multiples(
+    inputs: BankValuationInputs, roe: dict[str, float | None], g: dict[str, float], k: float,
+) -> tuple[dict[str, float | None], dict[str, float | None]]:
+    """三档 PB = (ROE − g) / (k − g)；折现率不高于增长时该档留空。"""
     values: dict[str, float | None] = {}
     multiples: dict[str, float | None] = {}
     for name in ("pessimistic", "base", "optimistic"):
@@ -191,7 +174,12 @@ def value_bank(
             continue
         multiples[name] = (roe_value - g[name]) / (k - g[name])
         values[name] = inputs.bvps * multiples[name]
+    return values, multiples
 
+
+def _implicit_values(
+    inputs: BankValuationInputs, policy: dict[str, Any],
+) -> tuple[float | None, float | None]:
     pb_current = (
         inputs.price / inputs.bvps
         if inputs.price is not None and inputs.bvps not in (None, 0)
@@ -202,10 +190,13 @@ def value_bank(
     if implicit_node and inputs.roe_latest is not None and pb_current is not None and pb_current > 0:
         implicit_g = float(implicit_node["growth"])
         implicit_return = implicit_g + (inputs.roe_latest - implicit_g) / pb_current
+    return pb_current, implicit_return
 
-    base_value = values.get("base")
-    pessimistic = values.get("pessimistic")
-    optimistic = values.get("optimistic")
+
+def _binding(
+    base_value: float | None, pessimistic: float | None, margin_value: float,
+) -> tuple[float | None, str | None, float | None]:
+    """候选买点取「安全边际价」与「悲观价值」中更严的一条。"""
     candidate_entry = base_value * (1.0 - margin_value) if base_value is not None else None
     binding = None
     threshold = None
@@ -216,7 +207,12 @@ def value_bank(
         else:
             binding = "pessimistic_value"
             threshold = pessimistic
+    return candidate_entry, binding, threshold
 
+
+def _eligibility(
+    inputs: BankValuationInputs, policy: dict[str, Any], values: dict[str, float | None],
+) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     eligible = True
     if not inputs.in_bank_pool:
@@ -235,16 +231,59 @@ def value_bank(
     if inputs.price is None:
         eligible = False
         reasons.append("缺现价")
+    return eligible, reasons
 
-    conclusion = "undetermined"
-    if eligible:
-        price = float(inputs.price)
-        if price <= candidate_entry and price <= pessimistic:
-            conclusion = "candidate_buy_point"
-        elif price > optimistic:
-            conclusion = "avoid"
-        else:
-            conclusion = "wait"
+
+def _conclusion(
+    eligible: bool, price: float | None, candidate_entry: float | None,
+    pessimistic: float | None, optimistic: float | None,
+) -> str:
+    if not eligible:
+        return "undetermined"
+    current = float(price)
+    if current <= candidate_entry and current <= pessimistic:
+        return "candidate_buy_point"
+    if current > optimistic:
+        return "avoid"
+    return "wait"
+
+
+def value_bank(
+    inputs: BankValuationInputs,
+    policy: dict[str, Any],
+    equity_policy: EquityPolicy,
+    macro: dict[str, Any],
+    *,
+    premium: float | None = None,
+    margin: float | None = None,
+) -> dict[str, Any]:
+    rf, erp, premium_value, margin_value, k = _rates(policy, equity_policy, macro, premium, margin)
+    growth = policy["parameters"]["growth"]
+    deduction = 1.0 if _asset_quality_deduction(inputs, policy) else 0.0
+    deduct = float(policy["parameters"]["asset_quality_deduction"]["deduction"]) * deduction
+
+    base_raw = _base_roe(inputs, policy)
+    pessimistic_raw, decline_annual, decline_extrapolated = _pessimistic_roe(inputs, policy)
+    optimistic_mode = policy["parameters"]["roe_optimistic"].get("mode", "5y_avg")
+    optimistic_source = inputs.roe_3y_avg if optimistic_mode == "3y_avg" else inputs.roe_5y_avg
+    roe = {
+        "base": (base_raw - deduct) if base_raw is not None else None,
+        "pessimistic": (pessimistic_raw - deduct) if pessimistic_raw is not None else None,
+        "optimistic": (optimistic_source - deduct) if optimistic_source is not None else None,
+    }
+    g = {
+        "base": _cap_growth(growth["base"], rf),
+        "pessimistic": _cap_growth(growth["pessimistic"], rf),
+        "optimistic": _cap_growth(growth["optimistic"], rf),
+    }
+    values, multiples = _values_and_multiples(inputs, roe, g, k)
+    pb_current, implicit_return = _implicit_values(inputs, policy)
+    base_value = values.get("base")
+    pessimistic = values.get("pessimistic")
+    optimistic = values.get("optimistic")
+    candidate_entry, binding, threshold = _binding(base_value, pessimistic, margin_value)
+    eligible, reasons = _eligibility(inputs, policy, values)
+    conclusion = _conclusion(eligible, inputs.price, candidate_entry, pessimistic, optimistic)
 
     return {
         "code": inputs.code,
@@ -298,14 +337,14 @@ def _manifest(base: Path) -> dict:
 def current_inputs(base: Path | None = None) -> Path:
     base = directory(base)
     manifest = _manifest(base)
-    name = str(manifest.get("current_inputs") or LEGACY_INPUTS)
+    name = str(manifest.get("current_inputs") or DEFAULT_INPUTS_FILE)
     return base / name
 
 
 def current_history(base: Path | None = None) -> Path:
     base = directory(base)
     manifest = _manifest(base)
-    name = str(manifest.get("current_history") or LEGACY_HISTORY)
+    name = str(manifest.get("current_history") or DEFAULT_HISTORY_FILE)
     return base / name
 
 
@@ -328,10 +367,10 @@ def position(code: str) -> dict[str, Any]:
         "months": months,
         "start": row.get("history_start"),
         "end": row.get("history_end"),
-        "pb_current": _num(row.get("pb_current")),
-        "pb_percentile": _num(row.get("pb_percentile")),
-        "dy_current": _num(row.get("dy_current")),
-        "dy_percentile": _num(row.get("dy_percentile")),
+        "pb_current": to_float(row.get("pb_current")),
+        "pb_percentile": to_float(row.get("pb_percentile")),
+        "dy_current": to_float(row.get("dy_current")),
+        "dy_percentile": to_float(row.get("dy_percentile")),
     }
 
 
@@ -456,9 +495,9 @@ def append_bank_formal(
 
 
 __all__ = [
-    "BANK_VALUATION_DIR", "BINDING_TEXT", "BankPolicyRef", "BankValuationInputs",
-    "BankValuationV2Error", "DEFAULT_POLICY", "LEGACY_HISTORY", "LEGACY_INPUTS", "POLICY_SCHEMA",
-    "append_bank_formal", "bank_pool_codes", "current_history", "current_inputs", "directory",
-    "implicit_return", "implicit_return_line", "ledger_record", "load_policy", "one_line",
-    "position", "valuation_for", "value_bank",
+    "BANK_VALUATION_DIR", "BINDING_TEXT", "BankPolicyRef", "BankValuationError",
+    "BankValuationInputs", "DEFAULT_HISTORY_FILE", "DEFAULT_INPUTS_FILE", "POLICY",
+    "POLICY_SCHEMA", "append_bank_formal", "bank_pool_codes", "current_history",
+    "current_inputs", "directory", "implicit_return", "implicit_return_line",
+    "ledger_record", "load_policy", "one_line", "position", "valuation_for", "value_bank",
 ]

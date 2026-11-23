@@ -43,8 +43,8 @@ from engine.ledger import trace as policy_trace
 from engine.valuation.policy import load_policy
 from engine.valuation.freshness import check_freshness
 from engine.valuation.pipeline import evaluate_company
-from engine.valuation.inputs import load_macro_series
-from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
+from engine.valuation.macro import load_macro_series
+from engine.valuation.batch import BatchStore, build_snapshot, load_evidence, period_label
 from engine.quality.evaluator import evaluate_company as evaluate_quality
 from engine.quality.policy import load_policy as load_pool_policy
 from engine.quality.snapshot import load_snapshot_dir
@@ -847,6 +847,7 @@ class AskService:
             name=self.batch.name_for(code),
             industry=self.batch.industry_for(code),
             snapshot=snapshot,
+            as_of=self.batch.manifest["as_of"],
         )
         record = evaluate_company(
             self.policy, snapshot=snapshot, evidence=evidence, macro=self.macro, code=code
@@ -2058,10 +2059,12 @@ class AskService:
         snapshot = record.get("snapshot") or {}
         years = snapshot.get("annual_years") or []
         year_text = f"{max(years)} 年报" if years else "年报"
+        latest_interim = self.batch.latest_interim_period()
         interim = (
-            " + 2026 三季报"
-            if any(
-                str(fact.period or "") == "2026-09-30"
+            " + " + period_label(latest_interim)
+            if latest_interim
+            and any(
+                str(fact.period or "") == latest_interim
                 for fact in result["snapshot"].facts
                 if fact.metric == "revenue"
             )

@@ -420,7 +420,7 @@ def _reject_unimplemented(family: str, evidence: BusinessEvidence, reasons: list
     )
 
 
-def _reject_other(evidence: BusinessEvidence, reasons: list[dict[str, Any]], primary: str) -> tuple[RejectedModel, ...]:
+def _reject_other(primary: str) -> tuple[RejectedModel, ...]:
     rejected: list[RejectedModel] = []
     other = "equity_dividend_discount" if primary == "equity_dcf_fcff" else "equity_dcf_fcff"
     if other == "equity_dcf_fcff":
@@ -433,7 +433,6 @@ def _reject_other(evidence: BusinessEvidence, reasons: list[dict[str, Any]], pri
             "equity_dividend_discount", rc.MODEL_CROSS_CHECK_ONLY,
             "作为交叉检查模型：本标的资本开支轻、现金转化高，"
             "分配路径主要由自由现金流决定，股息折现提供一致性检验"))
-    _ = (evidence, reasons)
     return tuple(rejected)
 
 
@@ -455,55 +454,75 @@ class SelectionMetrics:
                 "dividend_stability_cv": self.dividend_stability_cv}
 
 
+def _missing_evidence() -> ApplicabilityDecision:
+    return ApplicabilityDecision(
+        status="insufficient_evidence", family="unknown",
+        primary_model=None, cross_check_model=None,
+        reasons=(
+            {"signal": "business_evidence_missing", "observed": {},
+             "conclusion": "cannot_decide",
+             "note": "缺少结构化业务证据：无法判断现金流性质与分配基础，"
+             "不按行业名称直接套用模型"},
+        ),
+        rejected=(), indicators={},
+    )
+
+
+def _bank_decision(evidence: BusinessEvidence, reasons: list[dict[str, Any]]) -> ApplicabilityDecision:
+    return ApplicabilityDecision(
+        status="selected", family="bank", primary_model="bank_dividend_discount",
+        cross_check_model=None, reasons=tuple(reasons),
+        rejected=(
+            RejectedModel("equity_dcf_fcff", rc.MODEL_NOT_APPLICABLE_TO_BANK,
+                          "银行不适用普通企业 FCFF：存款与同业负债是经营负债而非融资，"
+                          "资本开支与营运资本口径也不成立"),
+            RejectedModel("equity_dividend_discount", rc.MODEL_NOT_APPLICABLE_TO_BANK,
+                          "普通企业股息折现缺少资本充足与资产质量约束，"
+                          "银行必须走 bank_dividend_discount"),
+        ),
+        indicators=_indicators(evidence), evidence_id=evidence.evidence_id,
+        evidence_version=evidence.version,
+        applicable_model_category="银行专用股息折现（资本与资产质量约束）",
+    )
+
+
+def _metrics_missing(
+    family: str, evidence: BusinessEvidence, reasons: list[dict[str, Any]],
+) -> ApplicabilityDecision:
+    reasons.append({
+        "signal": "operating_metrics_missing", "observed": {},
+        "conclusion": "cannot_choose_between_fcff_and_ddm",
+        "note": "缺少资本开支强度/现金转化/派息等经营指标，无法在两条路线中选择主模型",
+    })
+    return ApplicabilityDecision(
+        status="insufficient_evidence", family=family,
+        primary_model=None, cross_check_model=None, reasons=tuple(reasons),
+        rejected=(), indicators=_indicators(evidence),
+        evidence_id=evidence.evidence_id, evidence_version=evidence.version,
+    )
+
+
 def decide(evidence: BusinessEvidence | None, metrics: SelectionMetrics | None) -> ApplicabilityDecision:
     """完整判定：企业族 → 是否可实现 → 主模型与交叉检查模型。"""
     if evidence is None:
-        return ApplicabilityDecision(
-            status="insufficient_evidence", family="unknown",
-            primary_model=None, cross_check_model=None,
-            reasons=(
-                {"signal": "business_evidence_missing", "observed": {},
-                 "conclusion": "cannot_decide",
-                 "note": "缺少结构化业务证据：无法判断现金流性质与分配基础，"
-                 "不按行业名称直接套用模型"},
-            ),
-            rejected=(), indicators={},
-        )
+        return _missing_evidence()
 
     family, reasons = classify_family(evidence)
     if family in UNIMPLEMENTED_FAMILIES:
         return _reject_unimplemented(family, evidence, reasons)
 
     if family == "bank":
-        return ApplicabilityDecision(
-            status="selected", family=family, primary_model="bank_dividend_discount",
-            cross_check_model=None, reasons=tuple(reasons),
-            rejected=(
-                RejectedModel("equity_dcf_fcff", rc.MODEL_NOT_APPLICABLE_TO_BANK,
-                              "银行不适用普通企业 FCFF：存款与同业负债是经营负债而非融资，"
-                              "资本开支与营运资本口径也不成立"),
-                RejectedModel("equity_dividend_discount", rc.MODEL_NOT_APPLICABLE_TO_BANK,
-                              "普通企业股息折现缺少资本充足与资产质量约束，"
-                              "银行必须走 bank_dividend_discount"),
-            ),
-            indicators=_indicators(evidence), evidence_id=evidence.evidence_id,
-            evidence_version=evidence.version,
-            applicable_model_category="银行专用股息折现（资本与资产质量约束）",
-        )
+        return _bank_decision(evidence, reasons)
 
     if metrics is None:
-        reasons.append({
-            "signal": "operating_metrics_missing", "observed": {},
-            "conclusion": "cannot_choose_between_fcff_and_ddm",
-            "note": "缺少资本开支强度/现金转化/派息等经营指标，无法在两条路线中选择主模型",
-        })
-        return ApplicabilityDecision(
-            status="insufficient_evidence", family=family,
-            primary_model=None, cross_check_model=None, reasons=tuple(reasons),
-            rejected=(), indicators=_indicators(evidence),
-            evidence_id=evidence.evidence_id, evidence_version=evidence.version,
-        )
+        return _metrics_missing(family, evidence, reasons)
 
+    return _select_by_metrics(family, evidence, metrics, reasons)
+
+
+def _select_by_metrics(
+    family: str, evidence: BusinessEvidence, metrics: SelectionMetrics, reasons: list[dict[str, Any]],
+) -> ApplicabilityDecision:
     capex_intensity = metrics.capex_intensity
     conversion = metrics.cash_conversion
     payout = metrics.payout_mean_3y if metrics.payout_mean_3y is not None else metrics.payout_latest
@@ -543,7 +562,7 @@ def decide(evidence: BusinessEvidence | None, metrics: SelectionMetrics | None) 
 
     return ApplicabilityDecision(
         status="selected", family=family, primary_model=primary, cross_check_model=cross,
-        reasons=tuple(reasons), rejected=_reject_other(evidence, reasons, primary),
+        reasons=tuple(reasons), rejected=_reject_other(primary),
         indicators={**_indicators(evidence), **metrics.to_dict()},
         evidence_id=evidence.evidence_id, evidence_version=evidence.version)
 

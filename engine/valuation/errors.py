@@ -16,6 +16,10 @@ class ValuationError(RuntimeError):
         super().__init__(f"{code}: {message}")
 
 
+class PolicyModelError(RuntimeError):
+    """政策模型拒绝计算：必须说明缺什么，不给数字。"""
+
+
 # --- 数学边界 ---------------------------------------------------------------
 RATE_NOT_FINITE = "RATE_NOT_FINITE"
 GROWTH_NOT_FINITE = "GROWTH_NOT_FINITE"
