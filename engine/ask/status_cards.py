@@ -22,70 +22,48 @@ from engine.data import daily_update, quotes
 from engine.monitor.changes import changes_data
 
 
-def status_data(service) -> dict[str, Any]:
-    """数据与规则状态：卡片与本地页面共用同一份取数，不各自解析。"""
-    quote_payload = None
+def _quote_state() -> dict[str, Any]:
+    """行情快照与落后天数；清单异常时留空继续，不让数据状态整页失败。"""
+    payload = None
     try:
-        quote_payload = quotes.latest_snapshot()
+        payload = quotes.latest_snapshot()
     except Exception:  # noqa: BLE001
-        quote_payload = None
-    quote_date = quote_payload["price_date"] if quote_payload else None
+        payload = None
     try:
         stale = quotes.price_lag(now=clock_now())
     except Exception:  # noqa: BLE001 - 数据状态不因行情清单异常而失败
         stale = None
-    hstech_rows: list[dict[str, Any]] = []
+    return {
+        "quote_date": payload["price_date"] if payload else None,
+        "quote_rows": len(payload["rows"]) if payload else 0,
+        "stale": stale,
+    }
+
+
+def _hstech_state() -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
     if HSTECH_LEDGER.exists():
-        hstech_rows = [
-            json.loads(line) for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines() if line
+        rows = [
+            json.loads(line)
+            for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines()
+            if line
         ]
-    hstech_latest = hstech_rows[-1] if hstech_rows else None
-    state = daily_update.last_run()
+    latest = rows[-1] if rows else None
+    return {
+        "date": (latest or {}).get("date"),
+        "pe": (latest or {}).get("pe"),
+        "dividend_yield_pct": (latest or {}).get("dividend_yield_pct"),
+        "records": len(rows),
+    }
+
+
+def _policy_state(service) -> dict[str, Any]:
+    """三份政策的批准与复核日期（个股、池规则、银行估值）。"""
     policy = service.policy
     approval = policy.data.get("approval") or {}
     q_policy = json.loads(QUALITY_POLICY.read_text(encoding="utf-8")).get("approval") or {}
     bank_policy = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8")).get("approval") or {}
-    index_date = latest_text_series(service, "INDEX:000300.SH", "official_pe_rolling")[0]
-    changes = changes_data(service.monitoring, now=service.clock)
-    try:
-        from engine.monitor.policy import load_policy as load_monitoring_policy
-
-        monitoring_policy = load_monitoring_policy()
-        monitoring_id = monitoring_policy.policy_id
-        monitoring_review = monitoring_policy.data.get("next_review_date")
-    except Exception:  # noqa: BLE001 - 页面/卡片不因监测政策文件异常而失败
-        monitoring_id = "pool-monitoring-v1"
-        monitoring_review = None
-    last_scan = service.monitoring.last_scan()
-    # 只保留仍在前向更新里的缺口类别；已退役的类别（候选 A 信号、官方当日估值）
-    # 不再进入状态卡片，旧更新日志本身不改。
-    kind_labels = {
-        "quotes": "全市场行情",
-        "official_series": "官方市盈率序列",
-        "hstech_monthly": "恒生科技官方月度估值",
-    }
-    remaining_gaps = []
-    for item in state.get("remaining_gaps") or []:
-        if not isinstance(item, dict) or str(item.get("kind")) not in kind_labels:
-            continue
-        remaining_gaps.append(
-            {
-                **item,
-                "label": kind_labels[str(item.get("kind"))],
-            }
-        )
     return {
-        "quote_date": quote_date,
-        "quote_rows": len(quote_payload["rows"]) if quote_payload else 0,
-        "stale": stale,
-        "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
-        "index_pe_series_date": index_date,
-        "hstech": {
-            "date": (hstech_latest or {}).get("date"),
-            "pe": (hstech_latest or {}).get("pe"),
-            "dividend_yield_pct": (hstech_latest or {}).get("dividend_yield_pct"),
-            "records": len(hstech_rows),
-        },
         "equity_policy": {
             "policy_id": policy.policy_id,
             "status": policy.status,
@@ -101,24 +79,74 @@ def status_data(service) -> dict[str, Any]:
             "review_date": bank_policy.get("review_date")
             or bank_policy.get("next_review"),
         },
+    }
+
+
+def _monitoring_state(service) -> dict[str, Any]:
+    """红线监测政策、最近一次扫描、出池家数与最近变动。"""
+    changes = changes_data(service.monitoring, now=service.clock)
+    try:
+        from engine.monitor.policy import load_policy as load_monitoring_policy
+
+        monitoring_policy = load_monitoring_policy()
+        monitoring_id = monitoring_policy.policy_id
+        monitoring_review = monitoring_policy.data.get("next_review_date")
+    except Exception:  # noqa: BLE001 - 页面/卡片不因监测政策文件异常而失败
+        monitoring_id = "pool-monitoring-v1"
+        monitoring_review = None
+    last_scan = service.monitoring.last_scan()
+    return {
+        "policy_id": monitoring_id,
+        "review_date": monitoring_review,
+        "last_scan": {
+            "scan_date": (last_scan or {}).get("scan_date"),
+            "coverage": (last_scan or {}).get("coverage"),
+            "counts": (last_scan or {}).get("counts"),
+        },
+        "exclusions": len(service.exclusions),
+        "changes": changes,
+    }
+
+
+def _remaining_gaps(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """只保留仍在前向更新里的缺口类别；已退役的类别（候选 A 信号、官方当日估值）
+    不再进入状态卡片，旧更新日志本身不改。"""
+    kind_labels = {
+        "quotes": "全市场行情",
+        "official_series": "官方市盈率序列",
+        "hstech_monthly": "恒生科技官方月度估值",
+    }
+    gaps = []
+    for item in state.get("remaining_gaps") or []:
+        if not isinstance(item, dict) or str(item.get("kind")) not in kind_labels:
+            continue
+        gaps.append(
+            {
+                **item,
+                "label": kind_labels[str(item.get("kind"))],
+            }
+        )
+    return gaps
+
+
+def status_data(service) -> dict[str, Any]:
+    """数据与规则状态：卡片与本地页面共用同一份取数，不各自解析。"""
+    quote = _quote_state()
+    state = daily_update.last_run()
+    return {
+        **quote,
+        "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
+        "index_pe_series_date": latest_text_series(service, "INDEX:000300.SH", "official_pe_rolling")[0],
+        "hstech": _hstech_state(),
+        **_policy_state(service),
         "update": {
             "run_at": state.get("run_at"),
             "status": state.get("status"),
             "light": state.get("light"),
             "gap_counts": state.get("gap_counts") or {},
         },
-        "remaining_gaps": remaining_gaps,
-        "monitoring": {
-            "policy_id": monitoring_id,
-            "review_date": monitoring_review,
-            "last_scan": {
-                "scan_date": (last_scan or {}).get("scan_date"),
-                "coverage": (last_scan or {}).get("coverage"),
-                "counts": (last_scan or {}).get("counts"),
-            },
-            "exclusions": len(service.exclusions),
-            "changes": changes,
-        },
+        "remaining_gaps": _remaining_gaps(state),
+        "monitoring": _monitoring_state(service),
     }
 
 

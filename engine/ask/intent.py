@@ -187,49 +187,37 @@ def _ownership(text: str) -> str | None:
     return None
 
 
-def parse(question: str, target: Target | None) -> Intent:
-    text = unicodedata.normalize("NFKC", question or "").strip()
-    if not text:
-        return Intent("unrecognized", reason="问题为空")
-
-    # 池名 + 价格类词：优先走该池排行，即使句子里混进了股票名（如「值得买」）
-    pool_with_price = _pool(text)
-    if pool_with_price is not None and _has(_PRICE_PATTERNS, text):
-        return Intent("ranking", pool=pool_with_price)
-
-    # 最近变动：先于标的与状态判断（「茅台最近有什么变动」也返回全局变动列表）
-    if _has(_CHANGES_PATTERNS, text):
-        return Intent("changes")
-
-    # 标的已识别：先看是否在问状态/历史/排行/是否在池
-    if target is not None and target.ambiguous:
+def _target_intent(text: str, target: Target) -> Intent:
+    """已识别标的：先看歧义/ETF/范围，再看状态、历史、排行、是否在池，最后按类型。"""
+    if target.ambiguous:
         return Intent("ambiguous", target=target, reason="同一名称或代码对应多个标的")
-    if target is not None:
-        # ETF 支持已删除：任何 ETF 都只回一句范围说明，先于范围判断
-        if target.kind == "etf":
-            return Intent("etf", target=target)
-        scope = target.scope or {}
-        if scope.get("status") == "out_of_scope":
-            return Intent(
-                "out_of_scope",
-                target=target,
-                reason=scope.get("detail") or "该标的不在已接入的研究范围内",
-            )
-        if _has(_STATUS_PATTERNS, text):
-            return Intent("status", target=target)
-        if _has(_HISTORY_PATTERNS, text):
-            return Intent("history", target=target)
-        if _has(_RANKING_PATTERNS, text):
-            return Intent("ranking", target=target)
-        if _has(_MEMBERSHIP_PATTERNS, text) or (
-            _pool(text) is not None and re.search(r"[在属]", text) and "吗" in text
-        ):
-            return Intent("membership", target=target, pool=_pool(text) or "quality")
-        if target.kind == "index":
-            return Intent("index", target=target)
-        return Intent("stock", target=target)
+    # ETF 支持已删除：任何 ETF 都只回一句范围说明，先于范围判断
+    if target.kind == "etf":
+        return Intent("etf", target=target)
+    scope = target.scope or {}
+    if scope.get("status") == "out_of_scope":
+        return Intent(
+            "out_of_scope",
+            target=target,
+            reason=scope.get("detail") or "该标的不在已接入的研究范围内",
+        )
+    if _has(_STATUS_PATTERNS, text):
+        return Intent("status", target=target)
+    if _has(_HISTORY_PATTERNS, text):
+        return Intent("history", target=target)
+    if _has(_RANKING_PATTERNS, text):
+        return Intent("ranking", target=target)
+    if _has(_MEMBERSHIP_PATTERNS, text) or (
+        _pool(text) is not None and re.search(r"[在属]", text) and "吗" in text
+    ):
+        return Intent("membership", target=target, pool=_pool(text) or "quality")
+    if target.kind == "index":
+        return Intent("index", target=target)
+    return Intent("stock", target=target)
 
-    # 无标的：检查状态/排行/池名单/范围外/歧义
+
+def _no_target_intent(text: str) -> Intent:
+    """没有标的：状态、排行、池名单、范围外、历史与识别不了的情况。"""
     if _has(_STATUS_PATTERNS, text):
         return Intent("status")
     if (
@@ -268,6 +256,25 @@ def parse(question: str, target: Target | None) -> Intent:
         "unrecognized",
         reason="没有识别出标的或问法；可以说「茅台怎么样」「好公司池有哪些」「数据是哪天的」等",
     )
+
+
+def parse(question: str, target: Target | None) -> Intent:
+    text = unicodedata.normalize("NFKC", question or "").strip()
+    if not text:
+        return Intent("unrecognized", reason="问题为空")
+
+    # 池名 + 价格类词：优先走该池排行，即使句子里混进了股票名（如「值得买」）
+    pool_with_price = _pool(text)
+    if pool_with_price is not None and _has(_PRICE_PATTERNS, text):
+        return Intent("ranking", pool=pool_with_price)
+
+    # 最近变动：先于标的与状态判断（「茅台最近有什么变动」也返回全局变动列表）
+    if _has(_CHANGES_PATTERNS, text):
+        return Intent("changes")
+
+    if target is not None:
+        return _target_intent(text, target)
+    return _no_target_intent(text)
 
 
 __all__ = ["INTENT_LABELS", "SUPPORTED_QUESTIONS", "Intent", "parse"]

@@ -8,7 +8,6 @@ from engine.ask.cards import help_card
 from engine.ask.company_type import classify as classify_company_type, hint_line, type_line
 from engine.ask.formatting import POOL_LABELS, conclusion_label, money, pct_number
 from engine.ask.intent import Intent
-from engine.ask.paths import POLICY
 from engine.ask.plain import (
     condition_labels,
     cycle_text,
@@ -18,116 +17,42 @@ from engine.ask.plain import (
     unmet_plain,
 )
 from engine.ask.resolve import Target
-from engine.ledger import trace as policy_trace
-from engine.ledger.conclusions import ConclusionConflict, ConclusionLedger
+from engine.ledger.records import record_equity
 from engine.pools import evaluate_company as evaluate_pool_company
-from engine.valuation.batch import build_snapshot, load_evidence, period_label
-from engine.valuation.conclusion import build_policy_conclusion
-from engine.valuation.freshness import check_freshness
-from engine.valuation.pipeline import evaluate_company
+from engine.valuation.batch import period_label
+from engine.valuation.equity import evaluate_equity
 
 
 def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str, Any]:
+    """取该公司的行情、评估结论与池/所有制标签；需要时把正式结论写进账本。"""
     code = str(code).zfill(6)
     quote = (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
-    price = quote.get("price")
-    price_date = quote.get("price_date")
-    snapshot = build_snapshot(
-        service.batch,
+    result = evaluate_equity(
         code,
-        price_override=price if price is not None else None,
-        price_date_override=price_date if price is not None else None,
+        batch=service.batch,
+        policy=service.policy,
+        macro=service.macro,
+        analysis_date=service.analysis_date,
+        price=quote.get("price"),
+        price_date=quote.get("price_date"),
+        use_live_quotes=service.use_live_quotes,
     )
-    evidence = load_evidence(
-        code,
-        name=service.batch.name_for(code),
-        industry=service.batch.industry_for(code),
-        snapshot=snapshot,
-        as_of=service.batch.manifest["as_of"],
-    )
-    record = evaluate_company(
-        service.policy, snapshot=snapshot, evidence=evidence, macro=service.macro, code=code
-    )
-    hits = check_freshness(service.policy, snapshot, analysis_date=service.analysis_date)
-    if hits and record.get("values"):
-        import copy
-
-        record = copy.deepcopy(record)
-        record["status"] = "partial"
-        record["status_reason"] = "；".join(hit.detail for hit in hits)
-        record["grade"] = {
-            "grade": "C",
-            "margin_of_safety": None,
-            "unmet_conditions": [hit.code for hit in hits],
-        }
-        record["trial_conclusion"] = {"conclusion": "undetermined", "reason": "数据新鲜度护栏触发"}
-        record["reason_codes"] = [hit.code for hit in hits]
-    quote_ref = None
-    if service.use_live_quotes and price_date:
-        quote_ref = policy_trace.live_quote_reference(str(price_date))
-    if quote_ref is None:
-        quote_ref = policy_trace.batch_price_reference(service.batch)
-        quote_ref["price_date"] = str(price_date or "")
-    record["trace"] = policy_trace.stock_trace(
-        policy_path=POLICY,
-        financial=policy_trace.batch_reference(service.batch),
-        quote=quote_ref,
-    )
-    block = build_policy_conclusion(
-        record, policy=service.policy, analysis_date=service.analysis_date.isoformat()
-    )
-    pools = [
+    result["pools"] = [
         POOL_LABELS[name]
         for name in ("quality", "income", "bank")
         if code in service.pool_sets.get(name, set())
     ]
-    ownership = service.ownership.get(code) or "未标记"
-    family = (record.get("route") or {}).get("family")
-    result = {
-        "record": record,
-        "block": block,
-        "snapshot": snapshot,
-        "price": record.get("price"),
-        "price_date": record.get("price_as_of"),
-        "pools": pools,
-        "ownership": ownership,
-        "family": family,
-        "cycle_label": cycle_text(family),
-        "industry": service.batch.industry_for(code) or (evidence.industry_clue or ""),
-        "name": service.batch.name_for(code),
-        "ledger": None,
-    }
+    result["ownership"] = service.ownership.get(code) or "未标记"
+    result["cycle_label"] = cycle_text(result["family"])
+    result["ledger"] = None
     if write_ledger and service.write_ledger:
-        result["ledger"] = write_conclusion(service, record, code)
-    return result
-
-
-def write_conclusion(service, record: dict[str, Any], code: str) -> dict[str, Any]:
-    from engine.valuation.conclusion import append_evaluation
-
-    try:
-        outcome = append_evaluation(
-            ConclusionLedger(service.write_ledger_path),
-            record,
+        result["ledger"] = record_equity(
+            result["record"],
+            ledger_path=service.write_ledger_path,
             policy=service.policy,
             analysis_date=service.analysis_date.isoformat(),
         )
-    except ConclusionConflict as exc:
-        return {"status": "conflict", "detail": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "detail": f"{type(exc).__name__}: {exc}"}
-    if outcome.get("type") == "reversal":
-        return {
-            "status": "reversal",
-            "detail": "改判为无法判断（旧记录不改）",
-            "added": outcome.get("added") or [],
-            "reversal_of": outcome.get("reversal_of"),
-        }
-    return {
-        "status": "added" if outcome.get("added") else "skipped",
-        "added": outcome.get("added") or [],
-        "skipped": outcome.get("skipped") or [],
-    }
+    return result
 
 
 def stock_reason(service, result: dict[str, Any]) -> str:
@@ -308,27 +233,46 @@ def stock_data(service, result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def stock_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
-    if target is None:
-        return {"markdown": help_card(service, Intent("unrecognized")), "data": {}}
-    result = evaluate_stock(service, target.code)
+def _why_text(service, result: dict[str, Any], *, formal: bool) -> str:
+    """「为什么」一行：正式结论写起约束条件与未满足条件，无法判断写已有原因。"""
+    block = result["block"]
+    grade = block.get("grade") or {}
+    binding = block.get("binding_condition") or {}
+    unmet = list(
+        dict.fromkeys(unmet_plain(name) for name in grade.get("unmet_conditions") or [])
+    )
+    if not formal:
+        extras = [text.rstrip("。") for text in plain_extras(service, result)]
+        return (
+            "；".join(extras) + "。" if extras else "没有更多原因；加 --detail 可看原始原因码与条件。"
+        )
+    binding_label = {
+        "margin_of_safety": "安全边际（现价需低于合理价打折后的价格）",
+        "pessimistic_value": "悲观情景价值",
+    }.get(str(binding.get("name") or ""), str(binding.get("label") or "—"))
+    return (
+        f"起约束条件 {binding_label}：{money((binding.get('price') or {}).get('value'))} 元"
+        f"｜主要未满足条件：{'、'.join(unmet) if unmet else '无'}"
+    )
+
+
+def _stock_card_lines(
+    service, target: Target, result: dict[str, Any], company_type: str
+) -> list[str]:
+    """个股卡片正文（不含详情与免责声明之外的收尾）。"""
     block = result["block"]
     conclusion = block.get("conclusion") or "undetermined"
-    pools = result["pools"]
-    pool_text = "、".join(pools) if pools else "不在任何池中"
+    formal = conclusion in ("candidate_buy_point", "wait", "avoid")
+    pool_text = "、".join(result["pools"]) if result["pools"] else "不在任何池中"
     values = block.get("values") or {}
-    usage = values.get("usage") or {}
     price = block.get("price") or {}
     entry = block.get("candidate_entry_price") or {}
     grade = block.get("grade") or {}
-    grade_value = grade.get("grade") or "—"
-    margin = grade.get("margin_of_safety")
     label = (
         "正式结论（政策 equity-policy-v1.1，已批准）"
-        if conclusion in ("candidate_buy_point", "wait", "avoid")
+        if formal
         else "政策结果（政策 equity-policy-v1.1，已批准）：无法判断"
     )
-    company_type = classify_company_type(target.code, service.pool_sets)
     lines = [
         type_line(company_type),
         hint_line(),
@@ -343,7 +287,6 @@ def stock_card(service, target: Target | None, *, detail: bool = False) -> dict[
     report_note = service.batch.report_note(target.code)
     if report_note:
         lines.append(report_note)
-    formal = conclusion in ("candidate_buy_point", "wait", "avoid")
     if formal and (values.get("pessimistic") or values.get("base") or values.get("optimistic")):
         lines.append(
             "三档价值（元/股）："
@@ -353,39 +296,23 @@ def stock_card(service, target: Target | None, *, detail: bool = False) -> dict[
         )
     else:
         lines.append("三档价值：无（本次不给三档价值）")
-    binding = block.get("binding_condition") or {}
-    unmet_names = grade.get("unmet_conditions") or []
-    unmet = list(dict.fromkeys(unmet_plain(name) for name in unmet_names))
-    binding_name = str(binding.get("name") or "")
-    binding_label = {
-        "margin_of_safety": "安全边际（现价需低于合理价打折后的价格）",
-        "pessimistic_value": "悲观情景价值",
-    }.get(binding_name, str(binding.get("label") or "—"))
-    binding_text = (
-        f"{binding_label}：{money((binding.get('price') or {}).get('value'))} 元"
-        if formal
-        else "不适用（无法判断）"
-    )
-    if formal:
-        why_text = (
-            f"起约束条件 {binding_text}"
-            f"｜主要未满足条件：{'、'.join(unmet) if unmet else '无'}"
-        )
-    else:
-        extras = [text.rstrip("。") for text in plain_extras(service, result)]
-        why_text = (
-            "；".join(extras) + "。"
-            if extras
-            else "没有更多原因；加 --detail 可看原始原因码与条件。"
-        )
     lines += [
-        f"为什么：{why_text}",
+        f"为什么：{_why_text(service, result, formal=formal)}",
         f"它是什么：{pool_text}｜所有制 {result['ownership']}｜周期属性 {result['cycle_label']}"
-        f"｜等级 {grade_value}（{grade.get('meaning') or '数据完整度与模型稳定性，不是公司质量'}）",
+        f"｜等级 {grade.get('grade') or '—'}（{grade.get('meaning') or '数据完整度与模型稳定性，不是公司质量'}）",
         f"局限：本结果只按已批准政策与固定输入计算，不预测股价，也不保证收益。{limitation(service, result)}",
         sources_line(service, result),
         "不构成投资建议。",
     ]
+    return lines
+
+
+def stock_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
+    if target is None:
+        return {"markdown": help_card(service, Intent("unrecognized")), "data": {}}
+    result = evaluate_stock(service, target.code)
+    company_type = classify_company_type(target.code, service.pool_sets)
+    lines = _stock_card_lines(service, target, result, company_type)
     if detail:
         lines = lines[:-1] + stock_detail(service, result) + [lines[-1]]
     return {
@@ -409,5 +336,4 @@ __all__ = [
     "stock_data",
     "stock_detail",
     "stock_reason",
-    "write_conclusion",
 ]

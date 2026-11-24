@@ -465,8 +465,8 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
 
     monkeypatch.setattr(
         conclusions_module,
-        "evaluate_stock",
-        lambda service, code, write_ledger=True: _fake_result("candidate_buy_point"),
+        "evaluate_equity",
+        lambda code, **kwargs: _fake_result("candidate_buy_point"),
     )
     first = refresh_conclusions(
         service=service, store=store, now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ)
@@ -480,8 +480,8 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
 
     monkeypatch.setattr(
         conclusions_module,
-        "evaluate_stock",
-        lambda service, code, write_ledger=True: _fake_result("undetermined"),
+        "evaluate_equity",
+        lambda code, **kwargs: _fake_result("undetermined"),
     )
     second = refresh_conclusions(
         service=service, store=store, now=datetime(2027, 5, 7, 18, 30, tzinfo=TZ)
@@ -514,10 +514,10 @@ def test_m3_missing_report_note_on_card(tmp_path, monkeypatch):
         monitoring=MonitoringStore(tmp_path),
     )
     service._batch = BatchStore(build.directory)
-    import engine.ask.stock_cards as ask_module
+    import engine.valuation.equity as equity_module
 
     monkeypatch.setattr(
-        ask_module.policy_trace,
+        equity_module.policy_trace,
         "batch_reference",
         lambda batch: {
             "kind": "batch_snapshot",
@@ -527,7 +527,7 @@ def test_m3_missing_report_note_on_card(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        ask_module.policy_trace,
+        equity_module.policy_trace,
         "batch_price_reference",
         lambda batch: {
             "kind": "batch_price",

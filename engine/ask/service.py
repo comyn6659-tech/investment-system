@@ -74,6 +74,32 @@ class AskResult:
         }
 
 
+def _unrecognized_card(service, question: str, intent: Intent) -> dict[str, Any]:
+    """识别不了：先按名称找上市公司，找不到再列支持的问法。"""
+    subject = unknown_subject(question)
+    if subject:
+        return {"markdown": not_found_card(service, subject), "data": {}}
+    return {"markdown": help_card(service, intent), "data": {}}
+
+
+# 意图 → 卡片处理函数：参数为（服务、原问题、意图、标的、是否要详情），返回卡片文字与数据。
+CARDS = {
+    "changes": lambda s, q, i, t, d: {"markdown": changes_card(s, detail=d)},
+    "ambiguous": lambda s, q, i, t, d: {"markdown": ambiguous_card(s, q, i, t)},
+    "out_of_scope": lambda s, q, i, t, d: {"markdown": out_of_scope_card(s, q, i)},
+    "status": lambda s, q, i, t, d: {"markdown": status_card(s, detail=d)},
+    "history": lambda s, q, i, t, d: {"markdown": history_card(s, i.target, detail=d)},
+    "ranking": lambda s, q, i, t, d: ranking(s, i, detail=d),
+    "pool_list": lambda s, q, i, t, d: pool_list(s, i, detail=d),
+    "membership": lambda s, q, i, t, d: membership(s, i, detail=d),
+    "bank": lambda s, q, i, t, d: bank_card(s, i.target, detail=d),
+    "index": lambda s, q, i, t, d: index_card(s, i.target, detail=d),
+    "etf": lambda s, q, i, t, d: etf_card(s, i.target, detail=d),
+    "stock": lambda s, q, i, t, d: stock_card(s, i.target, detail=d),
+    "unrecognized": lambda s, q, i, t, d: _unrecognized_card(s, q, i),
+}
+
+
 class AskService:
     SCORECARD_FIELDS = (
         ("roe_average", "平均净资产收益率"),
@@ -341,68 +367,24 @@ class AskService:
             return None
 
 
+    def _intent(self, question: str, target: Target | None) -> Intent:
+        """意图识别，并把银行从「个股」改判为「银行」（银行专用估值）。"""
+        intent = parse(question, target)
+        if intent.name == "stock" and is_bank(self, intent.target):
+            return Intent("bank", target=intent.target)
+        return intent
+
     def ask(self, question: str, *, detail: bool = False) -> AskResult:
         update_note = self._update()
         target = self.target_index.match(question)
-        intent = parse(question, target)
-        if intent.name == "stock" and is_bank(self, intent.target):
-            intent = Intent("bank", target=intent.target)
+        intent = self._intent(question, target)
+        card = CARDS.get(intent.name, CARDS["unrecognized"])(self, question, intent, target, detail)
+        markdown = card["markdown"]
         data: dict[str, Any] = {"update": update_note}
-        if intent.name == "changes":
-            markdown = changes_card(self, detail=detail)
-        elif intent.name == "ambiguous":
-            markdown = ambiguous_card(self, question, intent, target)
-        elif intent.name == "out_of_scope":
-            markdown = out_of_scope_card(self, question, intent)
-        elif intent.name == "status":
-            markdown = status_card(self, detail=detail)
-        elif intent.name == "history":
-            markdown = history_card(self, intent.target, detail=detail)
-        elif intent.name == "ranking":
-            result = ranking(self, intent, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "pool_list":
-            result = pool_list(self, intent, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "membership":
-            result = membership(self, intent, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "bank":
-            result = bank_card(self, intent.target, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "index":
-            result = index_card(self, intent.target, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "etf":
-            result = etf_card(self, intent.target, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        elif intent.name == "stock":
-            if is_bank(self, intent.target):
-                result = bank_card(self, intent.target, detail=detail)
-            else:
-                result = stock_card(self, intent.target, detail=detail)
-            markdown = result["markdown"]
-            data.update(result["data"])
-        else:
-            subject = unknown_subject(question) if intent.name == "unrecognized" else None
-            if subject:
-                markdown = not_found_card(self, subject)
-            else:
-                markdown = help_card(self, intent)
+        data.update(card.get("data") or {})
         notice = self._update_notice(markdown)
         if notice:
-            lines = markdown.splitlines()
-            if lines and lines[-1] == "不构成投资建议。":
-                lines.insert(len(lines) - 1, notice)
-            else:
-                lines.append(notice)
-            markdown = "\n".join(lines)
+            markdown = self._insert_notice(markdown, notice)
         if not detail:
             markdown = "\n".join(self._clip(markdown.splitlines()))
         # 过期提示是卡片外的系统提醒，不占「卡片 ≤25 行」的正文行数
@@ -412,6 +394,15 @@ class AskService:
         data["question"] = question
         return AskResult(markdown=markdown, intent=intent, target=target, data=data)
 
+    @staticmethod
+    def _insert_notice(markdown: str, notice: str) -> str:
+        """更新提示插在免责声明之前；卡片没有免责声明就追加在末尾。"""
+        lines = markdown.splitlines()
+        if lines and lines[-1] == "不构成投资建议。":
+            lines.insert(len(lines) - 1, notice)
+        else:
+            lines.append(notice)
+        return "\n".join(lines)
 
     @staticmethod
     def _clip(lines: list[str]) -> list[str]:

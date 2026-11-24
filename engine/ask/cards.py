@@ -109,48 +109,32 @@ def out_of_scope_card(service, question: str, intent: Intent) -> str:
     return "\n".join(lines)
 
 
-def index_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
-    if target is None:
-        return {"markdown": help_card(service, Intent("unrecognized")), "data": {}}
-    try:
-        line = index_line.position(target.instrument_id, as_of=service.analysis_date)
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "markdown": f"**结论：无法判断** — 指数数据读取失败：{type(exc).__name__}: {exc}",
-            "data": {},
-        }
-    if line.get("status") == "unknown_index":
-        return {
-            "markdown": out_of_scope_card(service, 
-                "",
-                Intent(
-                    "out_of_scope",
-                    target=target,
-                    reason="本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置",
-                ),
-            ),
-            "data": {},
-        }
+def _missing_index_card(target: Target, line: dict[str, Any]) -> dict[str, Any]:
+    """指数没有可用官方估值序列：明说不能给位置，不拿第三方数据补。"""
     name = line["name"]
-    label = line["pe_label"]
-    if line.get("status") == "missing":
-        return {
-            "markdown": "\n".join(
-                [
-                    f"**结论：无法判断** — {name}没有可用的官方估值序列，不能给位置。",
-                    "说明：指数只做估值位置说明，不给买点或仓位建议。",
-                    f"来源与日期：{line.get('note') or '官方估值序列缺失'}。",
-                    "不构成投资建议。",
-                ]
-            ),
-            "data": {
-                "instrument_id": target.instrument_id,
-                "conclusion": "undetermined",
-                "pe": None,
-                "percentile": None,
-                "position": None,
-            },
-        }
+    return {
+        "markdown": "\n".join(
+            [
+                f"**结论：无法判断** — {name}没有可用的官方估值序列，不能给位置。",
+                "说明：指数只做估值位置说明，不给买点或仓位建议。",
+                f"来源与日期：{line.get('note') or '官方估值序列缺失'}。",
+                "不构成投资建议。",
+            ]
+        ),
+        "data": {
+            "instrument_id": target.instrument_id,
+            "conclusion": "undetermined",
+            "pe": None,
+            "percentile": None,
+            "position": None,
+        },
+    }
+
+
+def _position_index_card(
+    target: Target, line: dict[str, Any], *, detail: bool
+) -> dict[str, Any]:
+    """有官方序列的指数：当前市盈率、近 5 年百分位与位置分档。"""
     band = line.get("band")
     pe = f"{float(line['pe']):,.2f}"
     lines = [
@@ -194,6 +178,34 @@ def index_card(service, target: Target | None, *, detail: bool = False) -> dict[
             "position": band["label"] if band else None,
         },
     }
+
+
+def index_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
+    if target is None:
+        return {"markdown": help_card(service, Intent("unrecognized")), "data": {}}
+    try:
+        line = index_line.position(target.instrument_id, as_of=service.analysis_date)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "markdown": f"**结论：无法判断** — 指数数据读取失败：{type(exc).__name__}: {exc}",
+            "data": {},
+        }
+    if line.get("status") == "unknown_index":
+        return {
+            "markdown": out_of_scope_card(
+                service,
+                "",
+                Intent(
+                    "out_of_scope",
+                    target=target,
+                    reason="本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置",
+                ),
+            ),
+            "data": {},
+        }
+    if line.get("status") == "missing":
+        return _missing_index_card(target, line)
+    return _position_index_card(target, line, detail=detail)
 
 
 def etf_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:

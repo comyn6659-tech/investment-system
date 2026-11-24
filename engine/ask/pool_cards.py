@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from engine.ask.bank_ranking import bank_pool_ranking, bank_ranking_rows
 from engine.ask.cards import out_of_scope_card
-from engine.ask.company_type import classify as classify_company_type, ordered_types
-from engine.ask.formatting import POOL_LABELS, conclusion_label, money, pct, pct_number
+from engine.ask.company_type import classify as classify_company_type
+from engine.ask.formatting import POOL_LABELS, money, pct, pct_number
 from engine.ask.intent import Intent
 from engine.ask.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
+from engine.ask.ranking_lines import closest_block, grouped_ranking_lines
 from engine.ask.resolve import Target
 from engine.ask.stock_cards import company_result, evaluate_stock
+
+POOL_TEXT = {"all": "两个池（去重、非银行）", "quality": "好公司池", "income": "稳定收息池"}
 
 
 def pool_codes(service, pool: str | None) -> list[str]:
@@ -22,25 +26,8 @@ def pool_codes(service, pool: str | None) -> list[str]:
     return sorted((service.pool_sets["quality"] | service.pool_sets["income"]) - service.pool_sets["bank"])
 
 
-def grouped_ranking_lines(rows, *, limit, render):
-    """按类型分组显示，组内保持传入顺序（距买点线升序）。"""
-    selected = rows if limit is None else rows[:limit]
-    lines: list[str] = []
-    for company_type in ordered_types([row["type"] for row in selected]):
-        group = [row for row in selected if row["type"] == company_type]
-        lines.append(f"【{company_type}】（{len(group)} 家）")
-        lines.extend(render(row) for row in group)
-    return lines
-
-
-def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
-    # bank_cards 需要本模块的 grouped_ranking_lines，这里反向只在调用时导入，避免循环。
-    from engine.ask.bank_cards import bank_pool_ranking, bank_ranking_rows
-
-    pool = intent.pool or "all"
-    if pool == "bank":
-        return bank_pool_ranking(service, detail=detail)
-    codes = pool_codes(service, pool)
+def _equity_ranking_rows(service, codes: list[str]) -> list[dict[str, Any]]:
+    """逐家重算，只留正式结论且状态完整、等级 A/B 的行，按距买点线升序。"""
     rows = []
     for code in codes:
         result = evaluate_stock(service, code, write_ledger=False)
@@ -74,63 +61,65 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
             }
         )
     rows.sort(key=lambda item: item["distance"])
-    candidates = [row for row in rows if row["conclusion"] == "candidate_buy_point"]
-    pool_text = {"all": "两个池（去重、非银行）", "quality": "好公司池", "income": "稳定收息池"}.get(
-        pool, "两个池（去重、非银行）"
+    return rows
+
+
+def _candidate_lines(candidates: list[dict[str, Any]], *, detail: bool) -> list[str]:
+    if not candidates:
+        return ["当前没有同时满足安全边际与悲观价值约束的标的。"]
+    return ["候选买点（现价不高于买点线，且不高于悲观价值）："] + grouped_ranking_lines(
+        candidates,
+        limit=None if detail else 10,
+        render=lambda row: (
+            f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
+            f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
+            f"｜等级 {row['grade']}"
+        ),
     )
+
+
+def _bank_section(bank_rows: list[dict[str, Any]]) -> list[str]:
+    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排。"""
+    bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
+    lines = ["", "银行部分（银行专用估值）"]
+    if bank_candidates:
+        lines[-1] += f"｜银行候选买点（{len(bank_candidates)} 家）："
+        lines += grouped_ranking_lines(
+            bank_candidates,
+            limit=None,
+            render=lambda row: (
+                f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
+                f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
+                f"｜候选买点"
+            ),
+        )
+    else:
+        lines[-1] += "："
+        lines.append("银行池当前没有候选买点。")
+    return lines
+
+
+def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
+    pool = intent.pool or "all"
+    if pool == "bank":
+        return bank_pool_ranking(service, detail=detail)
+    codes = pool_codes(service, pool)
+    rows = _equity_ranking_rows(service, codes)
+    candidates = [row for row in rows if row["conclusion"] == "candidate_buy_point"]
     price_dates = sorted({row["price_date"] for row in rows if row["price_date"]})
     data_date = price_dates[-1] if price_dates else service.analysis_date.isoformat()
     lines = [
         f"**结论：{'有 ' + str(len(candidates)) + ' 个候选买点' if candidates else '当前没有候选买点'}**"
-        f" — 基于 {data_date} 行情，对{pool_text} {len(codes)} 家重算；只列状态完整、等级 A/B 的正式结论。",
+        f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
+        "只列状态完整、等级 A/B 的正式结论。",
         "",
     ]
-    if candidates:
-        lines.append("候选买点（现价不高于买点线，且不高于悲观价值）：")
-        lines += grouped_ranking_lines(
-            candidates,
-            limit=None if detail else 10,
-            render=lambda row: (
-                f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-                f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-                f"｜等级 {row['grade']}"
-            ),
-        )
-    else:
-        lines.append("当前没有同时满足安全边际与悲观价值约束的标的。")
-    closest = [row for row in rows if row["conclusion"] != "candidate_buy_point"][: (20 if detail else 5)]
-    if closest:
-        lines += ["", "距买点线最近（尚未到买点）："]
-        lines += grouped_ranking_lines(
-            closest,
-            limit=None,
-            render=lambda row: (
-                f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-                f"｜买点线 {money(row['entry'])}｜{pct_number(row['distance'])}"
-                f"｜{conclusion_label(row['conclusion'])}"
-            ),
-        )
+    lines += _candidate_lines(candidates, detail=detail)
+    lines += closest_block(rows, detail=detail)
     bank_rows: list[dict[str, Any]] = []
     if pool == "all":
         bank_rows = bank_ranking_rows(service)
-        bank_candidates = [
-            row for row in bank_rows if row["conclusion"] == "candidate_buy_point"
-        ]
-        lines += ["", "银行部分（银行专用估值）"]
-        if bank_candidates:
-            lines[-1] += f"｜银行候选买点（{len(bank_candidates)} 家）："
-            lines += grouped_ranking_lines(
-                bank_candidates,
-                limit=None,
-                render=lambda row: (
-                    f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-                    f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-                    f"｜候选买点"
-                ),
-            )
-        else:
-            lines[-1] += "："
-            lines.append("银行池当前没有候选买点。")
+        lines += _bank_section(bank_rows)
     lines += [
         "",
         "入池不等于买入：池名单只说明历史公开数据满足规则，不代表现在值得买。",
@@ -152,9 +141,10 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     }
 
 
-def pool_list(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
-    pool = intent.pool or "all"
-    ownership = intent.ownership
+def _pool_sections(
+    service, pool: str, ownership: str | None
+) -> list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]]:
+    """三池名单分节：池名、规则版本、报告原文、筛过的入池行。"""
     quality = json.loads(QUALITY_REPORT.read_text(encoding="utf-8"))
     income = json.loads(INCOME_REPORT.read_text(encoding="utf-8"))
     bank = json.loads(BANK_REPORT.read_text(encoding="utf-8"))
@@ -184,51 +174,66 @@ def pool_list(service, intent: Intent, *, detail: bool = False) -> dict[str, Any
             if str(row.get("code")).zfill(6) in service.pool_sets["bank"]
         ]
         sections.append(("银行池", "bank-pool-v1", bank, rows))
-    total = sum(len(item[3]) for item in sections)
+    return sections
+
+
+def _pool_headline(
+    sections: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]],
+    ownership: str | None,
+    total: int,
+) -> list[str]:
     headline = (
         f"**结论：{sections[0][0]}共 {total} 家**"
         if len(sections) == 1
         else f"**结论：三池名单共 {total} 家**"
     )
-    lines = [
+    return [
         headline
         + f"{'（所有制筛选：' + ownership + '）' if ownership else ''}"
         + " — 名单来自已批准规则与固定快照，不构成买入建议。",
         "",
     ]
-    for name, policy_id, report, rows in sections:
-        meta = report.get("meta") or {}
+
+
+def _pool_section_lines(
+    name: str,
+    policy_id: str,
+    report: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    ownership: str | None,
+    detail: bool,
+) -> list[str]:
+    meta = report.get("meta") or {}
+    lines = [
+        f"{name}：{len(rows)} 家｜规则 {policy_id}（{meta.get('policy_status') or 'approved'}）"
+        f"｜快照 {meta.get('snapshot_id')}（{meta.get('as_of')}）"
+    ]
+    if ownership:
         lines.append(
-            f"{name}：{len(rows)} 家｜规则 {policy_id}（{meta.get('policy_status') or 'approved'}）"
-            f"｜快照 {meta.get('snapshot_id')}（{meta.get('as_of')}）"
+            "  "
+            + (
+                "、".join(f"{row['code']} {row['name']}" for row in rows[:30])
+                or "没有符合条件的公司"
+            )
         )
-        if ownership:
-            lines.append("  " + ("、".join(f"{row['code']} {row['name']}" for row in rows[:30]) or "没有符合条件的公司"))
-        elif name == "银行池":
-            for row in rows:
-                lines.append(
-                    f"  - {row['code']} {row['name']}：ROE {float(row.get('roe_recent_average') or 0):.2f}%"
-                    f"｜不良 {row.get('npl_ratio')}%｜拨备 {row.get('provision_coverage')}%"
-                    f"｜核心一级 {row.get('core_tier1_ratio')}%"
-                )
-        else:
-            sample = rows if detail else rows[:12]
-            lines.append("  " + "、".join(f"{row['code']} {row['name']}" for row in sample))
-            if len(rows) > len(sample):
-                lines.append(f"  ……共 {len(rows)} 家；加 --detail 查看全部名单")
-    if detail:
-        lines += ["", "【详情】完整名单："]
-        for name, _policy_id, _report, rows in sections:
-            lines.append(f"{name}（{len(rows)} 家）：" + "、".join(f"{row['code']} {row['name']}" for row in rows))
-    for name, _policy_id, _report, _rows in sections:
-        if name == "银行池":
+    elif name == "银行池":
+        for row in rows:
             lines.append(
-                "银行池不排行：银行专用估值方法还没启用，只列指标；可问：平安银行怎么样。"
+                f"  - {row['code']} {row['name']}：ROE {float(row.get('roe_recent_average') or 0):.2f}%"
+                f"｜不良 {row.get('npl_ratio')}%｜拨备 {row.get('provision_coverage')}%"
+                f"｜核心一级 {row.get('core_tier1_ratio')}%"
             )
-        else:
-            lines.append(
-                f"想看哪些现在离买点最近，可问：{name}里谁离买点最近"
-            )
+    else:
+        sample = rows if detail else rows[:12]
+        lines.append("  " + "、".join(f"{row['code']} {row['name']}" for row in sample))
+        if len(rows) > len(sample):
+            lines.append(f"  ……共 {len(rows)} 家；加 --detail 查看全部名单")
+    return lines
+
+
+def _excluded_lines(service, pool: str) -> tuple[list[str], int]:
+    """因红线出池的公司提示行与家数（只提示，不改旧记录与名单）。"""
     pool_keys = set()
     if pool in ("quality", "all"):
         pool_keys.add("quality")
@@ -237,27 +242,59 @@ def pool_list(service, intent: Intent, *, detail: bool = False) -> dict[str, Any
     if pool in ("bank", "all"):
         pool_keys.add("bank")
     excluded_names = [
-        item
-        for item in service.exclusions.values()
-        if set(item.get("pools") or []) & pool_keys
+        item for item in service.exclusions.values() if set(item.get("pools") or []) & pool_keys
     ]
-    if excluded_names:
-        lines += [
-            "",
-            f"另有 {len(excluded_names)} 家因红线出池（已从名单移除，旧记录不改）："
-            + "、".join(
-                f"{str(item.get('code')).zfill(6)} {item.get('name')}"
-                for item in excluded_names[:12]
+    if not excluded_names:
+        return [], 0
+    return [
+        "",
+        f"另有 {len(excluded_names)} 家因红线出池（已从名单移除，旧记录不改）："
+        + "、".join(
+            f"{str(item.get('code')).zfill(6)} {item.get('name')}" for item in excluded_names[:12]
+        )
+        + ("……" if len(excluded_names) > 12 else "")
+        + "；问「最近有什么变动」查看事由。",
+    ], len(excluded_names)
+
+
+def pool_list(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
+    pool = intent.pool or "all"
+    ownership = intent.ownership
+    sections = _pool_sections(service, pool, ownership)
+    total = sum(len(item[3]) for item in sections)
+    lines = _pool_headline(sections, ownership, total)
+    for name, policy_id, report, rows in sections:
+        lines += _pool_section_lines(
+            name, policy_id, report, rows, ownership=ownership, detail=detail
+        )
+    if detail:
+        lines += ["", "【详情】完整名单："]
+        for name, _policy_id, _report, rows in sections:
+            lines.append(
+                f"{name}（{len(rows)} 家）："
+                + "、".join(f"{row['code']} {row['name']}" for row in rows)
             )
-            + ("……" if len(excluded_names) > 12 else "")
-            + "；问「最近有什么变动」查看事由。",
-        ]
+    for name, _policy_id, _report, _rows in sections:
+        if name == "银行池":
+            lines.append("银行池不排行：银行专用估值方法还没启用，只列指标；可问：平安银行怎么样。")
+        else:
+            lines.append(f"想看哪些现在离买点最近，可问：{name}里谁离买点最近")
+    excluded_lines, excluded_count = _excluded_lines(service, pool)
+    lines += excluded_lines
     lines += [
         "",
         "入池不等于买入：入池只说明历史公开数据满足规则，不说明现在便宜；名单每年复盘。",
         "不构成投资建议。",
     ]
-    return {"markdown": "\n".join(lines), "data": {"pool": pool, "ownership": ownership, "counts": {item[0]: len(item[3]) for item in sections}, "excluded": len(excluded_names)}}
+    return {
+        "markdown": "\n".join(lines),
+        "data": {
+            "pool": pool,
+            "ownership": ownership,
+            "counts": {item[0]: len(item[3]) for item in sections},
+            "excluded": excluded_count,
+        },
+    }
 
 
 def scorecard_rows(service, pool: str, code: str, result) -> list[tuple[str, str]]:
@@ -354,9 +391,7 @@ def excluded_membership(
     detail: bool = False,
 ) -> dict[str, Any]:
     code = str(target.code).zfill(6)
-    pools = "、".join(
-        POOL_LABELS.get(item, item) for item in exclusion.get("pools") or []
-    )
+    pools = "、".join(POOL_LABELS.get(item, item) for item in exclusion.get("pools") or [])
     lines = [
         f"**结论：已出池（红线）** — {exclusion.get('name') or target.name}（{code}）"
         f"于 {exclusion.get('as_of')} 从{pools or '池'}出池。",
@@ -365,9 +400,7 @@ def excluded_membership(
     ]
     for hit in exclusion.get("red_lines") or []:
         reference = hit.get("doc_no") or hit.get("url") or "文号缺失"
-        lines.append(
-            f"- 红线：{hit.get('label')}（{hit.get('date')}，{reference}）"
-        )
+        lines.append(f"- 红线：{hit.get('label')}（{hit.get('date')}，{reference}）")
     lines += [
         "- 处置：即时剔除，只追加池账本记录；不在年中自动回池，"
         "回池只在年度重跑时按全部条件重新判定。",
@@ -377,12 +410,13 @@ def excluded_membership(
     if result is not None and getattr(result, "status", "") == "in_pool":
         bits = scorecard_rows(service, pool, code, result)
         if bits:
-            lines.append("历史成绩单（出池前的规则结果）：" + "｜".join(
-                f"{name} {text}" for name, text in bits
-            ))
+            lines.append(
+                "历史成绩单（出池前的规则结果）："
+                + "｜".join(f"{name} {text}" for name, text in bits)
+            )
             lines.append("")
     lines += [
-        f"规则：好公司池 quality-pool-v1.2 / 收息池 income-pool-v1 / 银行池 bank-pool-v1；"
+        "规则：好公司池 quality-pool-v1.2 / 收息池 income-pool-v1 / 银行池 bank-pool-v1；"
         "红线监测 pool-monitoring-v1（决策⑤，2026-11-17 批准）。",
         "说明：出池只说明触发红线，不改写旧记录，也不代表对股价的判断。",
         "不构成投资建议。",
@@ -404,7 +438,6 @@ def excluded_membership(
 
 __all__ = [
     "excluded_membership",
-    "grouped_ranking_lines",
     "membership",
     "pool_codes",
     "pool_list",

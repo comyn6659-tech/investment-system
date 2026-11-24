@@ -11,13 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from engine.ask.bank_cards import bank_card
-from engine.ask.stock_cards import evaluate_stock, write_conclusion
 from engine.clock import now as clock_now
-from engine.valuation.bank import valuation_for as bank_valuation_for
+from engine.ledger.conclusions import ConclusionLedger
+from engine.ledger.records import record_bank, record_equity
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.notify import NotifyResult, notify
-from engine.ledger.conclusions import ConclusionLedger
+from engine.valuation.bank import valuation_for as bank_valuation_for
+from engine.valuation.equity import evaluate_equity
 
 LABELS = {
     "candidate_buy_point": "候选买点",
@@ -46,27 +46,39 @@ def formal_latest(ledger_path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+def _quote_for(service: Any, code: str) -> dict[str, Any]:
+    """这家公司当前用的行情（不用实时行情时为空，与问答卡片一致）。"""
+    return (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
+
+
 def _stock_change(service: Any, code: str, old: str) -> dict[str, Any]:
-    result = evaluate_stock(service, code, write_ledger=False)
+    quote = _quote_for(service, code)
+    result = evaluate_equity(
+        code,
+        batch=service.batch,
+        policy=service.policy,
+        macro=service.macro,
+        analysis_date=service.analysis_date,
+        price=quote.get("price"),
+        price_date=quote.get("price_date"),
+        use_live_quotes=service.use_live_quotes,
+    )
     new = str((result.get("block") or {}).get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
-    outcome = write_conclusion(service, result["record"], code)
-    return {
-        "code": code,
-        "changed": True,
-        "old": old,
-        "new": new,
-        "outcome": outcome,
-        "result": result,
-    }
+    outcome = record_equity(
+        result["record"],
+        ledger_path=service.write_ledger_path,
+        policy=service.policy,
+        analysis_date=service.analysis_date.isoformat(),
+    )
+    return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
 
 
 def _bank_change(service: Any, code: str, old: str) -> dict[str, Any]:
-    target = service.target_index.match(code)
-    if target is None:
+    if service.target_index.match(code) is None:
         return {"code": code, "changed": False, "old": old, "new": old, "error": "找不到标的"}
-    quote = (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
+    quote = _quote_for(service, code)
     valuation = bank_valuation_for(
         code, price=quote.get("price"), price_date=quote.get("price_date")
     )
@@ -75,15 +87,16 @@ def _bank_change(service: Any, code: str, old: str) -> dict[str, Any]:
     new = str(valuation.get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
-    card = bank_card(service, target)
-    return {
-        "code": code,
-        "changed": True,
-        "old": old,
-        "new": new,
-        "outcome": (card.get("data") or {}).get("ledger"),
-        "result": card,
-    }
+    outcome = None
+    if service.write_ledger:
+        outcome = record_bank(
+            valuation,
+            ledger_path=service.write_ledger_path,
+            analysis_date=service.analysis_date.isoformat(),
+            price_date=quote.get("price_date") or valuation.get("price_date"),
+            use_live_quotes=service.use_live_quotes,
+        )
+    return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
 
 
 def refresh_conclusions(
