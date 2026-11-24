@@ -1,4 +1,4 @@
-"""个股政策（equity-policy-v1.1 / v1-draft）的加载、校验与参数访问。"""
+"""个股政策（v1 / v1.1 / v1.2 草案）的加载、校验与参数访问。"""
 
 from __future__ import annotations
 
@@ -12,11 +12,15 @@ from engine.data.snapshot import stable_digest
 POLICY_SCHEMA_VERSION = "equity-policy/1.1"
 SUPPORTED_SCHEMA_VERSIONS = ("equity-policy/1", "equity-policy/1.1")
 POLICY_ID = "equity-policy-v1.1"
-DRAFT_POLICY_ID = "equity-policy-v1.1-draft"
-SUPPORTED_POLICY_IDS = ("equity-policy-v1-draft", "equity-policy-v1.1-draft", "equity-policy-v1.1")
+DRAFT_POLICY_IDS = ("equity-policy-v1-draft", "equity-policy-v1.1-draft", "equity-policy-v1.2-draft")
+SUPPORTED_POLICY_IDS = DRAFT_POLICY_IDS + (POLICY_ID,)
+# 从 v1.1 起沿用 R1–R14 规则：v1.1 及其后续草案都要求这些参数
+V1_1_RULE_POLICY_IDS = ("equity-policy-v1.1-draft", "equity-policy-v1.2-draft", POLICY_ID)
 POLICY_STATUS_DRAFT = "draft_unapproved"
 POLICY_STATUS_APPROVED = "approved"
 POLICY_STATUSES = (POLICY_STATUS_DRAFT, POLICY_STATUS_APPROVED)
+# 交叉检查比较口径的允许值（v1.1 没有该参数；v1.2 草案起可指定）
+CROSS_CHECK_BASES = ("ddm_plus_available_cash",)
 
 _VALUE_KEYS = (
     "value", "rule", "values", "grid", "families", "required_evidence", "interest_bearing_debt",
@@ -96,6 +100,13 @@ class EquityPolicy:
                 return node[key]
         raise PolicyError(f"政策参数 {dotted!r} 没有可用的取值字段（{_VALUE_KEYS}）")
 
+    def cross_check_basis(self) -> str | None:
+        """交叉检查的比较口径；v1.1 没有这个参数（按原算法），返回 None。"""
+        try:
+            return str(self.raw("grade.cross_check_basis"))
+        except PolicyError:
+            return None
+
     def basis(self, dotted: str) -> str:
         node = self.node(dotted)
         parts = [str(node[key]) for key in _BASIS_KEYS if node.get(key)]
@@ -117,8 +128,8 @@ class EquityPolicy:
         if status == POLICY_STATUS_DRAFT:
             if self.data.get("approved") is not False:
                 problems.append("approved 必须为 false：草案不得自我批准")
-            if policy_id not in ("equity-policy-v1-draft", DRAFT_POLICY_ID):
-                problems.append(f"草案 policy_id 必须是 'equity-policy-v1-draft' 或 {DRAFT_POLICY_ID!r}")
+            if policy_id not in DRAFT_POLICY_IDS:
+                problems.append(f"草案 policy_id 必须是 {DRAFT_POLICY_IDS} 之一")
         elif status == POLICY_STATUS_APPROVED:
             if self.data.get("approved") is not True:
                 problems.append("status=approved 时 approved 必须为 true")
@@ -144,7 +155,7 @@ class EquityPolicy:
             "grade.C", "conclusion.candidate_buy_point", "conclusion.avoid", "conclusion.wait",
             "conclusion.undetermined", "sensitivity.discount_rate_delta", "sensitivity.terminal_growth_delta",
         )
-        if self.data.get("policy_id") in (DRAFT_POLICY_ID, POLICY_ID):
+        if self.data.get("policy_id") in V1_1_RULE_POLICY_IDS:
             required = required + (
                 "forecast.growth_cap", "forecast.steady_growth", "forecast.interpolation",
                 "terminal.continuity_guardrail", "grade.dividend_coverage", "grade.missing_data",
@@ -166,12 +177,15 @@ class EquityPolicy:
                     problems.append(f"grade.{grade}.margin_of_safety={margin} 不在 (0,1) 内")
             if self.value("forecast.horizon_years") != int(self.value("forecast.horizon_years")):
                 problems.append("forecast.horizon_years 必须是整数")
-            if self.data.get("policy_id") in (DRAFT_POLICY_ID, POLICY_ID) and not 0.0 < self.value("forecast.growth_cap") < 1.0:
+            if self.data.get("policy_id") in V1_1_RULE_POLICY_IDS and not 0.0 < self.value("forecast.growth_cap") < 1.0:
                 problems.append("forecast.growth_cap 不在 (0,1) 内")
             if not 0.0 <= self.value("terminal.growth_base") < 1.0:
                 problems.append("terminal.growth_base 不在 [0,1) 内")
             if self.value("terminal.growth_cap") < self.value("terminal.growth_base"):
                 problems.append("terminal.growth_cap 小于 growth_base：上限设置不成立")
+            basis = self.cross_check_basis()
+            if "cross_check_basis" in self.node("grade") and basis not in CROSS_CHECK_BASES:
+                problems.append(f"grade.cross_check_basis={basis!r}，只允许 {CROSS_CHECK_BASES!r}")
         except PolicyError as exc:
             problems.append(str(exc))
         return problems
@@ -209,6 +223,6 @@ def load_policy(path: str | Path) -> EquityPolicy:
 
 
 __all__ = [
-    "EquityPolicy", "DRAFT_POLICY_ID", "POLICY_ID", "POLICY_SCHEMA_VERSION", "POLICY_STATUSES",
+    "EquityPolicy", "DRAFT_POLICY_IDS", "POLICY_ID", "POLICY_SCHEMA_VERSION", "POLICY_STATUSES",
     "POLICY_STATUS_APPROVED", "POLICY_STATUS_DRAFT", "SUPPORTED_POLICY_IDS", "SUPPORTED_SCHEMA_VERSIONS",
     "PolicyError", "load_policy"]

@@ -24,8 +24,8 @@ from engine.valuation.model import (
     DividendDrivers, EquityBridge, FcffDrivers, annuity_present_value,
     growing_perpetuity_present_value, perpetuity_present_value, present_value,
     project_fcff, terminal_from_last_year, value_dividend, value_fcff)
-from engine.valuation.pipeline import continuity_guardrail_reasons, evaluate_company
-from engine.valuation.policy import EquityPolicy, PolicyError
+from engine.valuation.pipeline import _cross_check, continuity_guardrail_reasons, evaluate_company
+from engine.valuation.policy import EquityPolicy, PolicyError, load_policy
 from engine.valuation.scenarios import value_scenario
 
 VALUES = {"pessimistic": 100.0, "base": 120.0, "optimistic": 150.0}
@@ -236,6 +236,49 @@ def test_changing_policy_changes_behavior(policy):
                   approximation_total_per_share=1.0)
     assert grading.evaluate_grade(changed, **kwargs).margin == pytest.approx(0.30)
     assert grading.evaluate_grade(policy, **kwargs).margin == pytest.approx(0.25)
+@pytest.fixture(scope="session")
+def draft_policy(project_root):
+    """v1.2 草案（未批准、只做影子运行）；与 v1.1 的规则差别只有 grade.cross_check_basis。"""
+    return load_policy(project_root / "data" / "policies" / "equity-policy-v1.2-draft.json")
+def test_v1_2_draft_policy_loads_and_is_not_approved(draft_policy):
+    assert draft_policy.policy_id == "equity-policy-v1.2-draft"
+    assert draft_policy.status == "draft_unapproved" and draft_policy.approved is False
+    assert draft_policy.data["supersedes"] == "equity-policy-v1.1"
+    assert "条目一" in draft_policy.data["revision_note"]
+    node = draft_policy.node("grade.cross_check_basis")
+    assert draft_policy.raw("grade.cross_check_basis") == "ddm_plus_available_cash"
+    assert node["basis"] and node["source"]
+def _cross_check_pair(policy, *, model_id="equity_dcf_fcff"):
+    """夹具公司：主路线与交叉路线的每股价值，以及 _cross_check 返回的分歧。"""
+    inputs = _inputs()
+    discount = build_discount(policy, inputs, risk_free=RISK_FREE)
+    alt_model = "equity_dividend_discount" if model_id == "equity_dcf_fcff" else "equity_dcf_fcff"
+    primary = _scenario(policy, inputs, model_id=model_id, discount=discount).value_per_share
+    alt = _scenario(policy, inputs, model_id=alt_model, discount=discount).value_per_share
+    record, divergence = _cross_check(
+        policy, model_id=model_id, inputs=inputs, discount=discount,
+        base_growth=[0.05] * 5, base_value=primary, risk_free=RISK_FREE)
+    return inputs, primary, alt, record, divergence
+def test_cross_check_keeps_v1_1_algorithm(policy):
+    _, primary, alt, record, divergence = _cross_check_pair(policy)
+    assert "cross_check_basis" not in policy.data["parameters"]["grade"]
+    assert set(record) == {"model_id", "value_per_share", "divergence", "note"}
+    assert divergence == pytest.approx(alt / primary - 1.0)
+    assert record["divergence"] == pytest.approx(divergence)
+    assert record["value_per_share"] == pytest.approx(alt)
+@pytest.mark.parametrize("model_id", ["equity_dcf_fcff", "equity_dividend_discount"])
+def test_v1_2_cross_check_adds_available_cash_to_dividend_route(draft_policy, model_id):
+    inputs, primary, alt, record, divergence = _cross_check_pair(draft_policy, model_id=model_id)
+    cash = inputs.available_cash / inputs.shares
+    ddm = alt if model_id == "equity_dcf_fcff" else primary
+    adjusted = ddm + cash
+    expected = adjusted / primary - 1.0 if model_id == "equity_dcf_fcff" else alt / adjusted - 1.0
+    assert record["comparison_basis"] == "ddm_plus_available_cash"
+    assert record["ddm_value_per_share"] == pytest.approx(ddm)
+    assert record["available_cash_per_share"] == pytest.approx(cash)
+    assert record["ddm_with_cash_per_share"] == pytest.approx(adjusted)
+    assert record["value_per_share"] == pytest.approx(alt)
+    assert divergence == pytest.approx(expected) and record["divergence"] == pytest.approx(divergence)
 def test_discount_rate_and_risk_free_inputs_match_policy(policy):
     inputs = _inputs()
     discount = build_discount(policy, inputs, risk_free=RISK_FREE)

@@ -27,6 +27,7 @@ _ALT_MODEL = {
     'bank_dividend_discount': None,
 }
 _BANK_REQUIRED_FACTS = ('bank.cet1_ratio', 'bank.npl_ratio', 'bank.provision_coverage')
+_DIVIDEND_MODEL = 'equity_dividend_discount'
 
 
 def _usable_number(snapshot: Snapshot | None, fact_id: str) -> float | None:
@@ -279,24 +280,27 @@ def _cross_check(
     policy: EquityPolicy, *, model_id: str, inputs: CompanyInputs, discount: DiscountBuild,
     base_growth: list[float], base_value: float, risk_free: float,
 ) -> tuple[dict[str, Any] | None, float | None]:
+    """另一条路线的基准情景价值与分歧；v1.2 草案按政策口径把现金加回股息折现。"""
     alt_model = _ALT_MODEL.get(model_id)
     if alt_model is None:
         return None, None
     try:
-        alt = value_scenario(
-            policy, model_id=alt_model, inputs=inputs, discount=discount, scenario='base',
-            growth=base_growth, risk_free=risk_free,
-        )
-        divergence = alt.value_per_share / base_value - 1.0
-        return {
-            'model_id': alt_model, 'value_per_share': alt.value_per_share,
-            'divergence': divergence, 'note': '两条路线共用同一份财务事实与同一政策折现率；差异来自现金流与分配口径',
-        }, divergence
+        alt = value_scenario(policy, model_id=alt_model, inputs=inputs, discount=discount,
+                             scenario='base', growth=base_growth, risk_free=risk_free)
     except PolicyModelError as exc:
-        return {
-            'model_id': alt_model, 'value_per_share': None, 'divergence': None,
-            'note': f'交叉检查无法计算：{exc}',
-        }, None
+        return {'model_id': alt_model, 'value_per_share': None, 'divergence': None, 'note': f'交叉检查无法计算：{exc}'}, None
+    basis = policy.cross_check_basis()
+    if basis is None:
+        divergence = alt.value_per_share / base_value - 1.0
+        return {'model_id': alt_model, 'value_per_share': alt.value_per_share, 'divergence': divergence,
+                'note': '两条路线共用同一份财务事实与同一政策折现率；差异来自现金流与分配口径'}, divergence
+    cash = inputs.available_cash / inputs.shares
+    ddm = alt.value_per_share if alt_model == _DIVIDEND_MODEL else base_value
+    adjusted = ddm + cash
+    divergence = adjusted / base_value - 1.0 if alt_model == _DIVIDEND_MODEL else alt.value_per_share / adjusted - 1.0
+    return {'model_id': alt_model, 'value_per_share': alt.value_per_share, 'divergence': divergence,
+            'comparison_basis': basis, 'ddm_value_per_share': ddm, 'available_cash_per_share': cash,
+            'ddm_with_cash_per_share': adjusted, 'note': '股息折现每股加回每股可抵扣现金后再比较；分歧仍按比较路线 ÷ 主路线算'}, divergence
 
 
 def _apply_guardrails(
