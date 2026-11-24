@@ -54,6 +54,24 @@
         "reference_date": "2026-11-20",
         "tolerance": 0.01
       }
+    },
+    {
+      "file": "quotes-2026-11-23.json",
+      "price_date": "2026-11-23",
+      "rows": 5225,
+      "content_hash": "cf081af4d89c7139",
+      "fetched_at": "2026-11-23T18:30:00+08:00",
+      "source": "live",
+      "source_url": "https://qt.gtimg.cn/"
+    },
+    {
+      "file": "quotes-2026-11-24.json",
+      "price_date": "2026-11-24",
+      "rows": 5225,
+      "content_hash": "7e83b02aa22c8179",
+      "fetched_at": "2026-11-24T21:42:03+08:00",
+      "source": "live",
+      "source_url": "https://qt.gtimg.cn/"
     }
   ]
 }
