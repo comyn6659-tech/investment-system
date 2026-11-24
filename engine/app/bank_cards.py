@@ -212,9 +212,10 @@ def _market_bet_line(reverse: ImpliedImpairment) -> str:
     )
     if reverse.status == "no_impairment":
         return f"{MARKET_BET_PREFIX}现价不低于模型合理价，市场没有要求减值；{returns}。"
+    impairment = round(reverse.impairment * 100)
     return (
-        f"{MARKET_BET_PREFIX}按现价，账面净资产要打约 {1 - reverse.impairment:.1%} 折才值这个价"
-        f"（市场隐含减值 {reverse.impairment:.1%}）；{returns}。"
+        f"{MARKET_BET_PREFIX}按现价，账面净资产只按约 {100 - impairment}% 算才值这个价"
+        f"（市场隐含减值 {impairment}%）；{returns}。"
     )
 
 

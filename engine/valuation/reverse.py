@@ -216,7 +216,7 @@ def equity_reverse(
 ) -> ImpliedCap:
     """非银行：从估值记录与快照凑齐 CAP 公式要的数，再按现价反推 N。
 
-    in_pool 指在好公司池或稳定收息池（M 只在池内显示，池外写「—」）；
+    in_pool 指在好公司池或稳定收息池（M 只在池内显示，池外只说明没有连续达标记录）；
     roe_threshold 是规则文件里的单年 ROE 门槛（15%），只在池内使用。
     """
     history = load_annual_history(snapshot) if snapshot is not None else None

@@ -308,7 +308,8 @@ def test_stock_card_market_bet_line_and_pool_streak(card):
     assert "（近 10 年平均 ROE " in inside and "，股权成本 " in inside
     assert "它已连续 10 年 ROE ≥ 15%" in inside  # 好公司池：池子已有的连续达标年数
     outside = card("比亚迪怎么样").markdown
-    assert "它已连续 — 年 ROE ≥ 15%" in outside  # 池外写「—」
+    assert "（池外公司，没有连续达标记录）" in outside  # 池外不写「— 年」
+    assert "它已连续" not in outside
     boundary = card("京东方A怎么样").markdown
     assert "市场在赌什么：近 10 年回报不高于股权成本，增长不创造价值，不计算。" in boundary
     detail = card("茅台怎么样", detail=True).markdown
@@ -325,10 +326,13 @@ def test_market_bet_line_sits_right_below_conclusion(card):
 
 def test_bank_card_market_bet_line_and_detail(card):
     text = card("招商银行怎么样").markdown
-    assert "市场在赌什么：按现价，账面净资产要打约 " in text
-    assert "（市场隐含减值 " in text and "按现价隐含回报 " in text and "模型资金成本 " in text
+    assert "市场在赌什么：按现价，账面净资产只按约 " in text
+    match = re.search(r"只按约 (\d+)% 算才值这个价（市场隐含减值 (\d+)%）", text)
+    assert match, text
+    assert int(match.group(1)) + int(match.group(2)) == 100  # 整数百分比，两者相加 100%
+    assert "按现价隐含回报 " in text and "模型资金成本 " in text
     outside = card("平安银行怎么样").markdown
-    assert "市场在赌什么：按现价，账面净资产要打约 " in outside
+    assert "只按约 " in outside and " 算才值这个价（市场隐含减值 " in outside
     detail = card("招商银行怎么样", detail=True).markdown
     for label in ("隐含减值 h＝1 − 现价 ÷（每股净资产 × 合理市净率）", "基准情景合理市净率"):
         assert label in detail, label

@@ -292,11 +292,15 @@ def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = 
             if reverse.status == "over_cap"
             else f"约 {reverse.years:.1f} 年"
         )
-        qualified = "—" if reverse.qualified_years is None else str(reverse.qualified_years)
+        streak = (
+            f"；它已连续 {reverse.qualified_years} 年 ROE ≥ 15%。"
+            if reverse.qualified_years is not None
+            else "（池外公司，没有连续达标记录）。"
+        )
         return (
             f"{MARKET_BET_PREFIX}按现价，相当于假设公司还能保持{years}高回报"
-            f"（近 10 年平均 ROE {pct(reverse.roe)}，股权成本 {pct(reverse.cost_of_equity)}）；"
-            f"它已连续 {qualified} 年 ROE ≥ 15%。"
+            f"（近 10 年平均 ROE {pct(reverse.roe)}，股权成本 {pct(reverse.cost_of_equity)}）"
+            f"{streak}"
         )
     if reverse.status == "below_zero_growth":
         return f"{MARKET_BET_PREFIX}现价低于零增长价值：市场没为任何增长付钱。"
