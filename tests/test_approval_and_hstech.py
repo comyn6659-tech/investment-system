@@ -98,7 +98,8 @@ def test_hstech_name_resolution():
 def test_hstech_index_card_is_new_position_format():
     card = _service().ask("恒生科技")
     assert card.intent.name == "index"
-    assert "当前市盈率 25.43（2026-10-30）" in card.markdown
+    assert card.markdown.splitlines()[0] == "估值位置：历史不足，暂不给位置"
+    assert "- 当前市盈率：25.43（2026-10-30）" in card.markdown
     assert "历史不足，暂不给位置" in card.markdown
     assert "不构成投资建议" in card.markdown
 

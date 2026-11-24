@@ -8,7 +8,13 @@ from typing import Any
 from engine.app.bank_ranking import bank_pool_ranking, bank_ranking_rows
 from engine.app.cards import out_of_scope_card
 from engine.app.company_type import classify as classify_company_type
-from engine.app.formatting import POOL_LABELS, money, pct, pct_number
+from engine.app.formatting import (
+    BANK_VALUATION_REVIEW_NOTE,
+    POOL_LABELS,
+    money,
+    pct,
+    pct_number,
+)
 from engine.app.intent import Intent
 from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
 from engine.app.ranking_lines import closest_block, grouped_ranking_lines
@@ -90,7 +96,7 @@ def _bank_section(bank_rows: list[dict[str, Any]]) -> list[str]:
             render=lambda row: (
                 f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
                 f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-                f"｜候选买点"
+                f"｜候选买点｜{BANK_VALUATION_REVIEW_NOTE}"
             ),
         )
     else:

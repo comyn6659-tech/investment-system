@@ -6,7 +6,13 @@ from typing import Any
 
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
-from engine.app.formatting import POOL_LABELS, conclusion_label, money, pct_number
+from engine.app.formatting import (
+    AVOID_REVIEW_NOTE,
+    POOL_LABELS,
+    conclusion_label,
+    money,
+    pct_number,
+)
 from engine.app.intent import Intent
 from engine.app.plain import (
     condition_labels,
@@ -279,6 +285,10 @@ def _stock_card_lines(
         "",
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
         f"{label}",
+    ]
+    if conclusion == "avoid":
+        lines.append(f"提示：{AVOID_REVIEW_NOTE}。")
+    lines += [
         "",
         f"现价 {money(price.get('value'))} 元（{block.get('price_date') or '日期未知'}）"
         f"｜买点线 {money(entry.get('value'))} 元"

@@ -82,6 +82,8 @@ def test_every_question_matches_expected(service, question_set):
         if result.intent.name in ("stock", "bank"):
             assert first.startswith("类型："), f"{item['id']} 第一行不是类型"
             assert "提示：系统不判断护城河是否仍然存在" in markdown, f"{item['id']} 缺护城河提示"
+        elif result.intent.name == "index":
+            assert first.startswith("估值位置："), f"{item['id']} 第一行不是估值位置"
         else:
             assert first.startswith("**结论："), f"{item['id']} 第一行不是结论"
         assert "不构成投资建议" in markdown, f"{item['id']} 缺免责声明"
@@ -120,7 +122,8 @@ def test_research_never_has_formal_conclusion(service):
     for question in ("沪深300 现在什么位置", "恒生科技"):
         text = service.ask(question).markdown
         assert "正式结论" not in text
-        assert "**结论：无法判断**" in text
+        assert text.splitlines()[0].startswith("估值位置：")
+        assert "**结论：无法判断**" not in text
     assert service.ask("510300 能买吗").markdown == ETF_REPLY
 
 

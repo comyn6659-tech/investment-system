@@ -137,7 +137,11 @@ def test_non_stock_cards_keep_conclusion_first(service):
         "茅台以前的结论",
     ):
         text = service.ask(question).markdown
-        assert text.splitlines()[0].startswith("**结论："), question
+        first = text.splitlines()[0]
+        if question in ("沪深300 现在什么位置", "恒生科技"):
+            assert first.startswith("估值位置："), question
+        else:
+            assert first.startswith("**结论："), question
         assert "类型：" not in text, question
         assert f"提示：{MOAT_HINT}" not in text, question
     # ETF 支持已删除：只回一句范围说明

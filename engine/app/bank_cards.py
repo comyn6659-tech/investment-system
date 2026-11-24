@@ -13,7 +13,13 @@ from engine.app.company_type import (
     hint_line,
     type_line,
 )
-from engine.app.formatting import money, pct, pct_number, plain_condition_label
+from engine.app.formatting import (
+    BANK_VALUATION_REVIEW_NOTE,
+    money,
+    pct,
+    pct_number,
+    plain_condition_label,
+)
 from engine.app.intent import Intent
 from engine.app.paths import (
     BANK_INDICATORS,
@@ -234,6 +240,7 @@ def _bank_formal_lines(
         f"｜距买点线 {pct_number(distance)}",
         *([service.market.batch.report_note(code)] if service.market.batch.report_note(code) else []),
         "正式结论（银行专用估值政策，已批准 2026-11-14）",
+        f"提示：{BANK_VALUATION_REVIEW_NOTE}。",
         "关键指标："
         f"市净率 {pb_text}｜"
         f"股息率 {pct(basics['dividend_yield'])}｜"
@@ -364,6 +371,7 @@ def _bank_value_only_lines(service, code: str, basics: dict[str, Any]) -> list[s
         hint_line(),
         "",
         f"**结论：无法判断** — {conclusion_text}",
+        *([f"提示：{BANK_VALUATION_REVIEW_NOTE}。"] if in_pool else []),
         "",
         f"是否在银行池：{'是' if in_pool else '否'}（银行池共 {len(service.pool_sets['bank'])} 家）"
         f"｜现价 {money(basics['price'])} 元（{basics['price_date'] or '日期未知'}）",

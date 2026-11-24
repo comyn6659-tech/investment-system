@@ -258,7 +258,7 @@ def test_x6_hstech_card_plain(service):
     text = service.ask("恒生科技").markdown
     assert "恒生指数有限公司官方指数单张（月度市盈率" in text
     assert "历史不足，暂不给位置" in text
-    assert "当前市盈率 25.43（2026-10-30）" in text
+    assert "- 当前市盈率：25.43（2026-10-30）" in text
     for term in ("entry", "exit", "研究画像", "候选 A", "研究信号"):
         assert term not in text, term
 
@@ -288,10 +288,9 @@ def test_x7_index_position_bands():
 def test_x7_index_conclusion_has_position_summary(service):
     for question in ("沪深300 现在什么位置", "中证500 贵不贵", "中证1000 什么位置"):
         first = service.ask(question).markdown.splitlines()[0]
-        assert first.startswith("**结论：无法判断** — ")
-        assert "当前滚动市盈率" in first
-        assert "近 5 年百分位" in first
-        assert "位置：" in first
+        assert first.startswith("估值位置：")
+        assert "滚动市盈率" in first
+        assert "近 5 年第" in first and "百分位）" in first
 
 
 def test_x7_bands_config_is_versioned():
@@ -554,3 +553,34 @@ def test_b5_bank_question_set_terms_and_limits(service):
         for term in banned:
             assert term not in text, (question, term)
         assert "局限：净资产收益率仍在下滑；报表坏账可能低估；只能前向验证。" in text
+
+
+def test_t5b_review_notes_and_launchd_status(service):
+    """T5b：银行/回避临时提示、买点总览银行行提示与定时任务实际状态。"""
+    from engine.app.formatting import AVOID_REVIEW_NOTE, BANK_VALUATION_REVIEW_NOTE
+    from engine.data import launchd
+
+    bank = service.ask("招商银行怎么样").markdown
+    assert f"提示：{BANK_VALUATION_REVIEW_NOTE}。" in bank
+    for question in ("平安银行怎么样", "兰州银行怎么样"):
+        assert BANK_VALUATION_REVIEW_NOTE not in service.ask(question).markdown
+    overview = service.ask("现在有哪些候选买点").markdown
+    bank_lines = [line for line in overview.splitlines() if line.startswith("- 600036 招商银行")]
+    assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
+
+    avoid = service.ask("杰克科技怎么样").markdown
+    assert "**结论：回避**" in avoid
+    assert f"提示：{AVOID_REVIEW_NOTE}。" in avoid
+    for question in ("贵州茅台怎么样", "招商银行怎么样"):
+        assert AVOID_REVIEW_NOTE not in service.ask(question).markdown
+
+    status = service.ask("数据状态").markdown
+    assert "每日定时任务需股东手动安装一次" not in status
+    state = launchd.check_launchd(ROOT)["status"]
+    expected = {
+        "ok": "已安装且路径正确",
+        "missing": "未安装",
+        "mismatch": "路径不对",
+        "invalid": "路径不对",
+    }[state]
+    assert f"每日定时任务：{expected}" in status

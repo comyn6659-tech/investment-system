@@ -7,6 +7,10 @@ from typing import Any
 
 ETF_REPLY = "系统不分析 ETF，可以问它跟踪的指数，例如沪深300。"
 
+# 《大修目标.md》A1/A2 修好前的临时提示（batch10b §4）；批准切换新版估值后整段删除。
+BANK_VALUATION_REVIEW_NOTE = "银行估值复核中，候选仅供参考，不要直接据此买入"
+AVOID_REVIEW_NOTE = "估值规则复核中，'回避'不作为卖出依据"
+
 CONCLUSION_LABELS = {
     "candidate_buy_point": "候选买点",
     "wait": "等待",
@@ -57,6 +61,8 @@ def plain_condition_label(text: str) -> str:
 
 
 __all__ = [
+    "AVOID_REVIEW_NOTE",
+    "BANK_VALUATION_REVIEW_NOTE",
     "CONCLUSION_LABELS",
     "ETF_REPLY",
     "POOL_LABELS",

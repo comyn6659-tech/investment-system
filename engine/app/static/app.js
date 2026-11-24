@@ -798,6 +798,7 @@ function renderStatus(payload) {
     ['三池规则', '批准 ' + status.pool_rules.approved_at + '；下次复核 ' + status.pool_rules.next_review_date],
     ['银行专用估值', '批准 ' + status.bank_valuation.approved_at + '；复核 ' + status.bank_valuation.review_date],
     ['上次自动更新', (status.update.run_at || '尚未运行') + '（' + (status.update.status || '—') + '）'],
+    ['每日定时任务', (status.launchd && status.launchd.text) || '状态未知'],
   );
   const monitoring = status.monitoring || {};
   const scan = monitoring.last_scan || {};
@@ -834,8 +835,7 @@ function renderStatus(payload) {
     '<h3 class="changes-title">最近变动（最近 365 天，共 ' + changes.length + ' 条）</h3>' +
     changeHtml +
     '<p class="review-line">下一次复核日期：<strong>' + esc(payload.next_review_date || '—') + '</strong></p>' +
-    '<p class="hint">每日自动更新需股东手动安装一次：<code>scripts/install-daily-update.sh</code>；' +
-    '更新只追加、重复跳过、冲突不覆盖。页面不访问外网，也不改任何规则与账本旧记录。</p>';
+    '<p class="hint">更新只追加、重复跳过、冲突不覆盖。页面不访问外网，也不改任何规则与账本旧记录。</p>';
 }
 
 /* ---------- 启动 ---------- */

@@ -138,7 +138,7 @@ def _position_index_card(
     band = line.get("band")
     pe = f"{float(line['pe']):,.2f}"
     lines = [
-        f"**结论：无法判断** — {index_line.describe(line)}",
+        index_line.describe(line),
         "说明：指数只做估值位置说明，不给买点或仓位建议。",
         f"- 当前市盈率{('（' + str(line['pe_scope']) + '）') if line.get('pe_scope') else ''}：{pe}（{line['pe_date']}）",
     ]

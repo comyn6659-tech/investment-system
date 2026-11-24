@@ -86,7 +86,7 @@ def test_csi_index_card_has_sentence_and_three_numbers():
     assert card.intent.name == "index"
     assert card.data["conclusion"] == "undetermined"
     lines = card.markdown.splitlines()
-    assert lines[0].startswith("**结论：无法判断** — 沪深300 当前滚动市盈率")
+    assert lines[0] == "估值位置：较高（沪深300 滚动市盈率 13.09，近 5 年第 68 百分位）"
     assert "近 5 年百分位" in card.markdown
     assert "位置：" in card.markdown
     assert "买点" in card.markdown  # 说明行明确不给买点
@@ -97,7 +97,8 @@ def test_csi_index_card_has_sentence_and_three_numbers():
 def test_hstech_card_says_history_insufficient():
     card = _service().ask("恒生科技")
     assert card.intent.name == "index"
-    assert "当前市盈率 25.43（2026-10-30）" in card.markdown
+    assert card.markdown.splitlines()[0] == "估值位置：历史不足，暂不给位置"
+    assert "- 当前市盈率：25.43（2026-10-30）" in card.markdown
     assert "历史不足，暂不给位置" in card.markdown
     assert card.data["percentile"] is None
     assert card.data["position"] is None

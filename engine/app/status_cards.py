@@ -17,7 +17,7 @@ from engine.app.paths import (
 )
 from engine.app.resolve import Target
 from engine.clock import now as clock_now
-from engine.data import daily_update, quotes
+from engine.data import daily_update, launchd, quotes
 from engine.monitor.changes import changes_data
 from engine.valuation.market import POLICY_PATH
 
@@ -108,6 +108,24 @@ def _monitoring_state(service) -> dict[str, Any]:
     }
 
 
+def _launchd_state() -> dict[str, Any]:
+    """每日定时任务的实际状态：已安装且路径正确／未安装／路径不对。"""
+    check = launchd.check_launchd(ROOT)
+    status = str(check.get("status") or "")
+    if status == "ok":
+        text = "已安装且路径正确"
+    elif status == "missing":
+        text = "未安装（scripts/install-daily-update.sh）"
+    else:
+        text = "路径不对（重新运行 scripts/install-daily-update.sh）"
+    return {
+        "status": status,
+        "text": text,
+        "plist": check.get("plist"),
+        "problems": list(check.get("problems") or []),
+    }
+
+
 def _remaining_gaps(state: dict[str, Any]) -> list[dict[str, Any]]:
     """只保留仍在前向更新里的缺口类别；已退役的类别（候选 A 信号、官方当日估值）
     不再进入状态卡片，旧更新日志本身不改。"""
@@ -146,6 +164,7 @@ def status_data(service) -> dict[str, Any]:
             "gap_counts": state.get("gap_counts") or {},
         },
         "remaining_gaps": _remaining_gaps(state),
+        "launchd": _launchd_state(),
         "monitoring": _monitoring_state(service),
     }
 
@@ -175,7 +194,7 @@ def status_card(service, *, detail: bool = False) -> str:
         f"- 池规则：好公司池 quality-pool-v1.2 / 收息池 income-pool-v1 / 银行池 bank-pool-v1"
         f"（批准 {pool_rules['approved_at']}；下次复核 {pool_rules['next_review_date']}）",
         f"- 前向更新：{state['run_at'] or '尚未运行'}（{state['status'] or '—'}）；"
-        "每日定时任务需股东手动安装一次（scripts/install-daily-update.sh）",
+        f"每日定时任务：{data['launchd']['text']}",
     ]
     monitoring = data.get("monitoring") or {}
     scan = monitoring.get("last_scan") or {}

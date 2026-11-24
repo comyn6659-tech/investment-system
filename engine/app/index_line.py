@@ -199,22 +199,19 @@ def position(
 
 
 def describe(result: dict[str, Any]) -> str:
-    """一句话：当前市盈率（日期）、近 5 年百分位、位置。"""
+    """指数回答首行：估值位置；历史不足时照实写「暂不给位置」。"""
     if result.get("status") == "missing":
         return f"{result.get('name') or '该指数'}没有可用的官方估值序列，不能给位置。"
     if result.get("status") == "unknown_index":
         return "该指数不在本版指数范围（只做沪深300、中证500、中证1000、恒生科技）。"
-    pe = f"{float(result['pe']):,.2f}"
+    band = result.get("band")
+    if result.get("status") == "insufficient" or band is None:
+        return "估值位置：历史不足，暂不给位置"
     label = result.get("pe_label") or "市盈率"
-    if result.get("status") == "insufficient":
-        return (
-            f"{result['name']} 当前{label} {pe}（{result['pe_date']}），"
-            "官方历史不足 5 年，暂不给位置。"
-        )
-    band = result["band"]
     return (
-        f"{result['name']} 当前{label} {pe}（{result['pe_date']}），"
-        f"近 5 年百分位 {result['percentile']:.0f}%，位置：{band['label']}。"
+        f"估值位置：{band['label']}（{result['name']} {label} "
+        f"{float(result['pe']):,.2f}，近 {result['window_years']} 年第 "
+        f"{result['percentile']:.0f} 百分位）"
     )
 
 
