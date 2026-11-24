@@ -22,6 +22,33 @@ def policy(project_root):
     return load_policy(project_root / "data" / "policies" / "equity-policy-v1.1.json")
 
 
+# --- 问答服务：每个测试文件共用一个（232 家口径，重建一次约 1 秒） -----------
+@pytest.fixture(scope="module")
+def service():
+    from datetime import date
+
+    from engine.app.service import AskService
+
+    return AskService(
+        allow_update=False, write_ledger=False, use_live_quotes=False,
+        analysis_date=date(2026, 11, 14),
+    )
+
+
+@pytest.fixture(scope="module")
+def card(service):
+    """问题 → 卡片；同一问题只算一次（排行逐家重算最慢）。"""
+    cache = {}
+
+    def _card(question: str, *, detail: bool = False):
+        key = (question, detail)
+        if key not in cache:
+            cache[key] = service.ask(question, detail=detail)
+        return cache[key]
+
+    return _card
+
+
 # --- 第五阶段收尾 D1/D2：测试隔离与日期无关 ---------------------------------
 import os
 

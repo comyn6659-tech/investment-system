@@ -80,7 +80,6 @@
 
 ## 参考
 
-- 交付入口：`DELIVERY.md`
 - 使用说明：`docs/使用说明.md`；规则：`docs/规则说明.md`；维护：`docs/维护说明.md`
-- 问题集：`data/ask/questions.json`；已批准政策：`data/policies/*.json`
+- 问法别名：`data/ask/aliases.json`；已批准政策：`data/policies/*.json`
 - 每日自动更新（可选，需股东手动安装一次）：`scripts/install-daily-update.sh`，卸载 `scripts/uninstall-daily-update.sh`

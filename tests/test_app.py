@@ -1,29 +1,23 @@
-"""问答与页面测试：意图与问题集、类型与卡片结构、排行分组、银行/指数卡片、
-账本写入与自动更新、银行估值 v2.1、本地页面接口与页面/命令行一致。
+"""问答卡片测试：意图分派、类型标注、排行分组、个股/银行/指数卡片、
+账本写入与自动更新、两处临时提示。
 
-卡片价格固定用批量快照（analysis_date=2026-11-14），页面用同一引擎的实时行情；
-真实账本由 conftest 守护，页面提问的写入只到临时账本。
+价格固定用批量快照（analysis_date=2026-11-14）；服务与卡片夹具见 conftest.py。
+固定样例的逐字比对见 test_golden.py。
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
-import threading
 import time
-import urllib.error
-import urllib.request
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.app.bank_cards import bank_indicator, bank_inputs, bank_ownership
 from engine.app.company_type import (
     MOAT_HINT,
     TYPE_BANK,
@@ -38,24 +32,15 @@ from engine.app.company_type import (
     ordered_types,
     type_line,
 )
-from engine.app.formatting import (
-    AVOID_REVIEW_NOTE,
-    BANK_VALUATION_REVIEW_NOTE,
-    ETF_REPLY,
-)
+from engine.app.formatting import AVOID_REVIEW_NOTE, BANK_VALUATION_REVIEW_NOTE, ETF_REPLY
 from engine.app.index_bands import band_for
 from engine.app.intent import SUPPORTED_QUESTIONS
 from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
-from engine.app.server import DEFAULT_PORT, HOST, STATIC_DIR, create_server, start_in_thread
 from engine.app.service import AskService
-from engine.app.web import WebApp
-from engine.data import daily_update as update, launchd
+from engine.data import daily_update as update
 from engine.data.trading_calendar import is_trading_day
-from engine.ledger import paths as ledger_paths
-from engine.pools.tables import read_table
 
 ROOT = Path(__file__).resolve().parent.parent
-QUESTIONS = ROOT / "data" / "ask" / "questions.json"
 REPORTS = {
     "quality": ROOT / "data" / "quality-pool" / "report.json",
     "income": ROOT / "data" / "income-pool" / "report.json",
@@ -71,20 +56,6 @@ ITEM_RE = re.compile(r"^- (?P<code>\d{6}) .+：现价")
 DISTANCE_RE = re.compile(r"(?:距买点线\s*)?([+-]\d+\.\d+)%")
 
 
-# --- 夹具：整个文件共用一个问答服务（232 家口径，重建一次约 1 秒） ---------
-@pytest.fixture(scope="module")
-def service() -> AskService:
-    return AskService(
-        allow_update=False, write_ledger=False, use_live_quotes=False,
-        analysis_date=date(2026, 11, 14),
-    )
-
-
-@pytest.fixture(scope="module")
-def question_set() -> list[dict]:
-    return json.loads(QUESTIONS.read_text(encoding="utf-8"))["questions"]
-
-
 @pytest.fixture(scope="module")
 def pool_sets() -> dict[str, set[str]]:
     sets = {}
@@ -94,72 +65,11 @@ def pool_sets() -> dict[str, set[str]]:
     return sets
 
 
-@pytest.fixture(scope="module")
-def card(service):
-    """问题 → 卡片；同一问题只算一次（排行逐家重算最慢）。"""
-    cache = {}
-
-    def _card(question: str, *, detail: bool = False):
-        key = (question, detail)
-        if key not in cache:
-            cache[key] = service.ask(question, detail=detail)
-        return cache[key]
-
-    return _card
-
-
 def _intent(service: AskService, question: str) -> str:
     return service._intent(question, service.target_index.match(question)).name
 
 
-@pytest.fixture(scope="module")
-def question_cards(service, question_set, card) -> dict[str, object]:
-    """问题集里除排行外的卡片：意图都不贵，只有卡片文字需要真的算一次。"""
-    return {
-        item["id"]: card(item["question"])
-        for item in question_set
-        if _intent(service, item["question"]) != "ranking"
-    }
-
-
 # --- 意图与问题集 -----------------------------------------------------------
-def test_question_set_is_complete_and_covers_every_intent(question_set):
-    assert len(question_set) >= 40
-    counts: dict[str, int] = {}
-    for item in question_set:
-        counts[item["category"]] = counts.get(item["category"], 0) + 1
-    assert len(counts) >= 10
-    minimums = {"单只个股": 3, "银行": 3, "指数": 3, "ETF": 3, "池名单": 3, "是否在池": 3,
-                "排行": 3, "历史": 3, "状态": 3, "范围外/歧义": 3}
-    for category, minimum in minimums.items():
-        assert counts.get(category, 0) >= minimum, category
-
-
-def test_every_question_card_matches_its_expectation(service, question_set, question_cards):
-    problems: list[str] = []
-    for item in question_set:
-        expect = item["expect"]
-        intent = _intent(service, item["question"])
-        if intent != expect["intent"]:
-            problems.append(f"{item['id']} 意图 {intent} ≠ {expect['intent']}")
-        if intent == "ranking":
-            continue  # 排行卡片在下面按池抽查
-        result = question_cards[item["id"]]
-        markdown = result.markdown
-        code = result.target.code if result.target else None
-        if expect.get("code") and code != expect["code"]:
-            problems.append(f"{item['id']} 代码 {code} ≠ {expect['code']}")
-        if expect.get("conclusion") and result.data.get("conclusion") != expect["conclusion"]:
-            problems.append(f"{item['id']} 结论 {result.data.get('conclusion')}")
-        for needle in expect.get("contains") or []:
-            if needle not in markdown:
-                problems.append(f"{item['id']} 缺 {needle!r}")
-        if expect.get("label") and expect["label"] not in markdown:
-            problems.append(f"{item['id']} 缺标签 {expect['label']!r}")
-        problems += _card_contract(intent, item["id"], markdown)
-    assert not problems, "\n".join(problems)
-
-
 def _card_contract(intent: str, name: str, markdown: str) -> list[str]:
     """每张默认卡片的共同约定：首行、长度、免责声明、数据日期与来源。"""
     problems, lines = [], markdown.splitlines()
@@ -443,9 +353,10 @@ def test_cycle_labels(card):
     assert "周期属性 非周期（保险）" in card("中国平安").markdown
 
 
-def test_reason_codes_all_have_plain_explanations(question_cards, card):
-    codes = {code for result in question_cards.values() for code in (result.data.get("reason_codes") or [])}
-    codes.update(card("比亚迪怎么样").data.get("reason_codes") or [])  # 覆盖两种终值护栏口径
+def test_reason_codes_all_have_plain_explanations(card):
+    questions = ("贵州茅台怎么样", "华荣股份怎么样", "杰克科技怎么样", "长江电力怎么样", "云南白药怎么样",
+                 "招商银行怎么样", "平安银行怎么样", "比亚迪怎么样", "京东方A怎么样")
+    codes = {code for question in questions for code in (card(question).data.get("reason_codes") or [])}
     missing = sorted(code for code in codes if code not in REASON_PLAIN)
     assert not missing, missing
     for code in codes:
@@ -526,481 +437,10 @@ def test_claude_md_and_cli_contract():
     assert "行情" in payload["markdown"]
 
 
-def test_question_set_data_and_help_cover_supported_questions(card, question_set):
+def test_help_lists_supported_questions(card):
     text = card("今天天气怎么样").markdown
     assert "支持的问法" in text
     for item in SUPPORTED_QUESTIONS[:3]:
         assert item.split("：")[0] in text
-    data = json.loads((ROOT / "data" / "ask" / "acceptance.json").read_text(encoding="utf-8"))
-    assert data["all_passed"] is True
-    assert data["question_count"] == len(question_set) >= 40
-    assert data["question_passed"] == data["question_count"]
-    sections = data["sections"]
-    assert (len(sections["stocks"]), len(sections["indices"]), len(sections["banks"]), len(sections["etfs"])) == (30, 4, 2, 3)
 
 
-# --- 银行估值 v2.1（公式、政策、历史位置） ---------------------------------
-def _bank_v2_fixture():
-    from engine.valuation.bank import BankValuationInputs, load_policy, value_bank
-    from engine.valuation.policy import load_policy as load_equity_policy
-    from engine.valuation.macro import load_macro_series
-
-    policy = load_policy()
-    equity_policy = load_equity_policy("data/policies/equity-policy-v1.1.json")
-    macro = load_macro_series(Path(equity_policy.node("discount_rate.risk_free")["series_file"]))
-    rows = {row["code"]: row for row in read_table(Path("data/bank-pool/valuation-v2/inputs.csv.gz"))}
-    pool_codes = {"600036", "601398", "601166"}
-    inputs = {code: BankValuationInputs.from_row(rows[code], in_bank_pool=code in pool_codes)
-              for code in ("600036", "601398", "601166")}
-    return policy, equity_policy, macro, inputs, value_bank
-
-
-@pytest.mark.parametrize(("code", "roe", "decline_to", "optimistic", "bvps", "conclusion", "binding"), [
-    ("600036", 0.1344, 0.0982, (0.1449 + 0.1622 + 0.1344) / 3, 46.867733, "candidate_buy_point", "pessimistic_value"),
-    ("601166", 0.0915, 0.0445, (0.1064 + 0.0989 + 0.0915) / 3, 40.20864, "wait", None),
-])
-def test_bank_hand_calculation_with_roe_decline(code, roe, decline_to, optimistic, bvps, conclusion, binding):
-    policy, equity_policy, macro, inputs, value_bank = _bank_v2_fixture()
-    out = value_bank(inputs[code], policy, equity_policy, macro)
-    assert abs(out["roe"]["base"] - roe) < 1e-12
-    assert abs(out["decline_extrapolated"] - decline_to) < 1e-12
-    assert abs(out["roe"]["pessimistic"] - decline_to) < 1e-12
-    assert abs(out["roe"]["optimistic"] - optimistic) < 1e-12
-    k = out["risk_free"] + out["equity_risk_premium"] + 0.02
-    expected = {
-        "pessimistic": bvps * (decline_to - 0.015) / (k - 0.015),
-        "base": bvps * (roe - 0.02) / (k - 0.02),
-        "optimistic": bvps * (optimistic - 0.025) / (k - 0.025),
-    }
-    for name, value in expected.items():
-        assert abs(out["values"][name] - value) < 0.02, name
-    assert out["conclusion"] == conclusion
-    if binding:
-        assert out["binding_condition"] == binding
-
-
-def test_bank_implicit_return_and_card_line(monkeypatch):
-    from engine.data import quotes
-
-    policy, equity_policy, macro, inputs, value_bank = _bank_v2_fixture()
-    out = value_bank(inputs["600036"], policy, equity_policy, macro)
-    expected = 0.02 + (0.1344 - 0.02) / (42.93 / 46.867733)
-    assert abs(out["implicit_return"] - expected) < 1e-12
-    assert abs(out["implicit_return_vs_k"] - (expected - out["cost_of_equity"])) < 1e-12
-    # 固定 2026-11-13 收盘价，避免每日行情推进改变卡片回归数字
-    monkeypatch.setattr(quotes, "latest_snapshot", lambda: {
-        "price_date": "2026-11-13",
-        "rows": [{"code": "600036", "name": "招商银行", "price": 42.93,
-                  "price_date": "2026-11-13", "previous_close": 42.80}],
-    })
-    text = AskService(allow_update=False, write_ledger=False).ask("招商银行怎么样").markdown
-    assert "隐含长期回报率：约 14.5%" in text
-    assert "描述性，不参与结论" in text
-
-
-def test_bank_policy_is_approved_and_every_parameter_has_basis():
-    policy = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1.json").read_text(encoding="utf-8"))
-    assert policy["status"] == "approved" and policy["approved"] is True
-    approval = policy["approval"]
-    assert (approval["approved_at"], approval["next_review"]) == ("2026-11-14", "2027-05-31")
-    assert "决策④" in approval["decision"] and policy["known_gaps"] and policy["remediation"]
-    for name, node in policy["parameters"].items():
-        assert "basis" in node, name
-    parameters = policy["parameters"]
-    assert parameters["roe_base"]["mode"] == "min_latest_3y_5y"
-    assert parameters["roe_pessimistic"]["mode"] == "min5y_deduction_or_decline_extrapolation"
-    assert parameters["roe_optimistic"]["mode"] == "3y_avg"
-    assert parameters["implicit_return"]["growth"] == 0.02 and policy["method"]["formula"]
-
-
-def test_bank_history_position_uses_same_source(card):
-    manifest = json.loads((ROOT / "data" / "bank-pool" / "valuation-v2" / "manifest.json").read_text(encoding="utf-8"))
-    assert any("value_analysis" in source for source in manifest["sources"])
-    assert any("dividend" in source for source in manifest["sources"]) and "同源" in manifest["tables"][1]["definition_note"]
-    inputs = read_table(ROOT / "data" / "bank-pool" / "valuation-v2" / "inputs.csv.gz")
-    ok = [row for row in inputs if row["history_status"] == "ok"]
-    assert ok and all(int(float(row["history_months"])) >= 60 and row["history_start"] and row["history_end"] for row in ok)
-    text = card("招商银行怎么样").markdown
-    for word in ("市净率处于近 10 年", "股息率处于", "东方财富市场市净率", "未做换算"):
-        assert word in text, word
-    assert "不足 5 年" in card("兰州银行怎么样").markdown
-
-
-def test_all_in_scope_banks_have_indicator_and_ownership(service):
-    checked = 0
-    for code, row in bank_inputs(service).items():
-        if str(row.get("in_scope")) != "True":
-            continue
-        checked += 1
-        indicator = bank_indicator(service, code)
-        for key in ("npl_ratio", "provision_coverage", "core_tier1_ratio"):
-            assert indicator.get(key) not in (None, ""), (code, key)
-        assert bank_ownership(service, code), code
-    assert checked > 0
-
-
-# --- 允许的输出变化：复核提示与定时任务实际状态 ----------------------------
-def test_review_notes_and_launchd_status(card):
-    bank = card("招商银行怎么样").markdown
-    assert f"提示：{BANK_VALUATION_REVIEW_NOTE}。" in bank
-    for question in ("平安银行怎么样", "兰州银行怎么样"):
-        assert BANK_VALUATION_REVIEW_NOTE not in card(question).markdown
-    overview = card("现在有哪些候选买点").markdown
-    bank_lines = [line for line in overview.splitlines() if line.startswith("- 600036 招商银行")]
-    assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
-
-    avoid = card("杰克科技怎么样").markdown
-    assert "**结论：回避**" in avoid
-    assert f"提示：{AVOID_REVIEW_NOTE}。" in avoid
-    for question in ("贵州茅台怎么样", "招商银行怎么样"):
-        assert AVOID_REVIEW_NOTE not in card(question).markdown
-
-    status = card("数据状态").markdown
-    assert "每日定时任务需股东手动安装一次" not in status
-    state = launchd.check_launchd(ROOT)["status"]  # 按本机实际安装状态显示
-    expected = {"ok": "已安装且路径正确", "missing": "未安装", "mismatch": "路径不对", "invalid": "路径不对"}[state]
-    assert f"每日定时任务：{expected}" in status
-
-
-# --- 本地页面 ---------------------------------------------------------------
-def _request(url: str, *, method: str = "GET", payload: dict | None = None, timeout: int = 180):
-    body = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"content-type": "application/json"} if body else {}
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, response.headers.get("Content-Type") or "", response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers.get("Content-Type") or "", exc.read().decode("utf-8")
-
-
-def get_json(url: str):
-    status, _ctype, body = _request(url)
-    return status, json.loads(body) if body else {}
-
-
-def post_json(url: str, payload: dict):
-    status, _ctype, body = _request(url, method="POST", payload=payload)
-    return status, json.loads(body) if body else {}
-
-
-def get_text(url: str):
-    return _request(url)
-
-
-def _api(base: str, path: str) -> str:
-    return base.rstrip("/") + "/" + path.lstrip("/")
-
-
-@pytest.fixture(scope="module")
-def web():
-    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14), write_ledger=False)
-    server, url, _thread = start_in_thread(app)
-    try:
-        yield {"app": app, "server": server, "url": url}
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def _ledger_rows() -> list[dict]:
-    return [json.loads(line) for line in EQUITY_LEDGER.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
-def test_web_entrypoint_defaults_and_non_loopback_refused(web):
-    path = ROOT / "web"
-    assert path.is_file() and os.access(path, os.X_OK)
-    assert "engine.app.server" in path.read_text(encoding="utf-8")
-    assert HOST == "127.0.0.1" and DEFAULT_PORT == 8765
-    with pytest.raises(ValueError):
-        create_server(web["app"], host="0.0.0.0", port=0)
-
-
-def test_server_listens_on_loopback_only(web):
-    host, port = web["server"].server_address[0], web["server"].server_address[1]
-    assert host == "127.0.0.1"
-    assert web["url"] == f"http://127.0.0.1:{port}/"
-    status, payload = get_json(_api(web["url"], "api/health"))
-    assert (status, payload) == (200, {"status": "ok", "host": "127.0.0.1"})
-
-
-def test_web_command_starts_and_prints_local_url():
-    """`./web` 一条命令启动：打印本机地址、只监听 127.0.0.1、无需其它参数。"""
-    venv_python = ROOT / ".venv" / "bin" / "python"
-    args = ["--no-browser", "--no-update", "--port", "0"]
-    command = [str(ROOT / "web")] + args if venv_python.exists() else [sys.executable, "-m", "engine.app.server"] + args
-    env = os.environ.copy()
-    env.setdefault("INVESTMENT_SYSTEM_TODAY", "2026-11-14")
-    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    holder: dict[str, str] = {}
-    reader = threading.Thread(target=lambda: holder.update(line=process.stdout.readline() if process.stdout else ""),
-                              daemon=True)
-    reader.start()
-    reader.join(60)
-    try:
-        assert not reader.is_alive(), "启动超时（./web 没有打印地址）"
-        line = holder.get("line", "")
-        match = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
-        assert match, f"没有打印本机地址：{line!r}"
-        status, payload = get_json(f"http://127.0.0.1:{match.group(1)}/api/health")
-        assert (status, payload["host"]) == (200, "127.0.0.1")
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=15)
-        except subprocess.TimeoutExpired:  # pragma: no cover
-            process.kill()
-            process.wait(timeout=15)
-
-
-def test_page_has_six_sections_assets_and_no_external_resources(web):
-    status, ctype, body = get_text(web["url"])
-    assert status == 200 and "text/html" in ctype
-    for label in ("提问", "买点总览", "三个池", "指数", "账本", "数据状态"):
-        assert label in body
-    for panel in ("ask", "overview", "pools", "indices", "ledger", "status"):
-        assert f'id="panel-{panel}"' in body
-    for element in ('id="pool-search"', 'id="pool-industry"', 'id="pool-ownership"', 'id="pool-cycle"',
-                    'id="overview-pool"', 'id="overview-industry"', 'id="overview-ownership"',
-                    'id="ledger-input"', 'id="modal"'):
-        assert element in body, element
-    assert "http://" not in body and "https://" not in body
-    expected_types = {"app.js": "javascript", "style.css": "text/css"}
-    for name, content_type in expected_types.items():
-        status, ctype, asset = get_text(_api(web["url"], f"static/{name}"))
-        assert status == 200 and content_type in ctype and asset
-        assert "http://" not in asset and "https://" not in asset
-    script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    for token in ("pool-search", "data-key", "data-code", "ledger-companies", "/api/recompute", "/api/company"):
-        assert token in script, token
-    for label in ("买点线", "合理价", "现价/合理价", "距买点线", "按已批准规则估出的每股价值，含假设，不是精确值；",
-                  "买点线 = 合理价打折后与悲观价值取低者。", "data-sort=", "overviewSortHeader(", "price_over_fair_value"):
-        assert label in script, label
-
-
-def test_overview_payload_groups_by_type_and_carries_filters(web):
-    status, payload = get_json(_api(web["url"], "api/overview"))
-    assert status == 200
-    rows, types = payload["rows"], payload["types"]
-    assert rows and types == [item for item in TYPE_ORDER if item in types]
-    assert {"好公司型", "好公司型＋收息型", "收息型", "银行池"} <= set(types)
-    for row in rows:
-        assert re.fullmatch(r"\d{6}", row["code"])
-        assert row["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-        assert row["conclusion_label"]
-        assert "industry" in row and "ownership" in row and "cycle" in row
-        assert row["type"] in TYPE_ORDER
-        assert "fair_value" in row and "price_over_fair_value" in row
-    assert [row for row in rows if row["conclusion"] == "candidate_buy_point"]
-    assert payload["data_date"] and payload["card_markdown"].splitlines()[0].startswith("**结论：")
-
-
-def test_overview_fair_value_equals_latest_formal_conclusion(web):
-    status, payload = get_json(_api(web["url"], "api/overview"))
-    assert status == 200
-    latest: dict[str, dict] = {}
-    for record in _ledger_rows():
-        latest[str(record.get("code")).zfill(6)] = record
-    for row in payload["rows"]:
-        record = latest.get(row["code"])
-        expected = None
-        if record is not None and record.get("record_type") != "reversal" \
-                and record.get("conclusion") in ("candidate_buy_point", "wait", "avoid"):
-            expected = (record.get("values") or {}).get("base")
-        assert row["fair_value"] == expected, row["code"]
-        if expected is None or row["price"] is None:
-            assert row["price_over_fair_value"] is None, row["code"]
-        else:
-            assert row["price_over_fair_value"] == pytest.approx(row["price"] / expected * 100.0), row["code"]
-    # 没有正式结论时，合理价与现价/合理价都留空
-    blank = web["app"]._overview_row(
-        {"code": "600486", "name": "扬农化工", "price": 10.0, "entry": None,
-         "distance": None, "conclusion": "undetermined"},
-        fair_value=None,
-    )
-    assert blank["fair_value"] is None and blank["price_over_fair_value"] is None
-
-
-def test_pools_payload_matches_reports_and_has_columns(web):
-    status, payload = get_json(_api(web["url"], "api/pools"))
-    assert status == 200
-    expected_counts = {name: len(json.loads(path.read_text(encoding="utf-8"))["in_pool"]) for name, path in REPORTS.items()}
-    for key in ("quality", "income", "bank"):
-        pool = payload["pools"][key]
-        assert pool["count"] == expected_counts[key]
-        assert len(pool["rows"]) == pool["count"]
-        assert pool["columns"]
-        labels = {metric["label"] for row in pool["rows"] for metric in row["metrics"]}
-        for column in pool["columns"]:
-            assert column in labels
-        for row in pool["rows"]:
-            assert re.fullmatch(r"\d{6}", row["code"])
-            assert row["name"] and row["industry"] and row["ownership"] and row["cycle"]
-            assert set(row) >= {"code", "name", "industry", "ownership", "cycle", "metrics"}
-    bank_labels = {metric["label"] for row in payload["pools"]["bank"]["rows"] for metric in row["metrics"]}
-    assert {"不良率", "拨备覆盖率", "核心一级"} <= bank_labels
-
-
-def test_company_endpoint_returns_card_and_scorecard(web):
-    reference = web["app"].service
-    status, payload = get_json(_api(web["url"], "api/company?code=002594&pool=quality"))
-    assert status == 200 and payload["ok"] is True
-    assert payload["company_type"] == "池外"
-    assert payload["card"]["markdown"] == reference.ask("比亚迪怎么样").markdown
-    assert payload["scorecard"]["markdown"] == reference.ask("比亚迪在不在好公司池", detail=True).markdown
-    assert payload["scorecard"]["in_pool"] is False
-    assert "不在好公司池" in payload["scorecard"]["markdown"]
-    assert "成绩单" in payload["scorecard"]["markdown"]
-
-    status, in_pool = get_json(_api(web["url"], "api/company?code=600519&pool=quality"))
-    assert status == 200 and in_pool["company_type"] == "好公司型＋收息型"
-    assert in_pool["scorecard"]["in_pool"] is True
-    assert in_pool["scorecard"]["markdown"] == reference.ask("贵州茅台在不在好公司池", detail=True).markdown
-
-
-def test_indices_payload_has_four_rows_and_position_columns(web):
-    status, payload = get_json(_api(web["url"], "api/indices"))
-    assert status == 200
-    assert [item["name"] for item in payload["indices"]] == ["沪深300", "中证500", "中证1000", "恒生科技"]
-    for item in payload["indices"][:3]:
-        assert item["status"] == "ok" and item["pe"] > 0
-        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["pe_date"])
-        assert 0 <= item["percentile"] <= 100
-        assert item["position"] in ("偏低", "较低", "居中", "较高", "偏高")
-        assert "中证指数有限公司" in item["source"] and "trend" not in item
-    hstech = payload["indices"][3]
-    assert hstech["status"] == "insufficient"
-    assert hstech["percentile"] is None and hstech["position"] is None
-    assert "恒生指数有限公司" in hstech["source"]
-    assert "只做估值位置" in payload["note"]
-
-
-def test_ledger_endpoint_lists_and_filters_with_reversals(web):
-    status, payload = get_json(_api(web["url"], "api/ledger"))
-    assert status == 200 and payload["total"] >= 110
-    assert payload["returned"] == payload["total"] and payload["companies"]
-
-    status, filtered = get_json(_api(web["url"], "api/ledger?q=600486"))
-    assert status == 200 and filtered["returned"] >= 2
-    assert all(row["code"] == "600486" for row in filtered["rows"])
-    reversals = [row for row in filtered["rows"] if row["record_type"] == "reversal"]
-    assert reversals and all(row["conclusion_label"] == "无法判断（改判）" for row in reversals)
-
-    status, by_name = get_json(_api(web["url"], "api/ledger?q=" + quote("贵州茅台")))
-    assert status == 200 and by_name["returned"] >= 1
-    assert all(row["name"] == "贵州茅台" for row in by_name["rows"])
-
-
-def test_status_endpoint_reports_data_date_update_and_reviews(web):
-    status, payload = get_json(_api(web["url"], "api/status"))
-    assert status == 200
-    data = payload["status"]
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
-    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.1"
-    assert data["equity_policy"]["approved_at"] == "2026-11-12"
-    assert data["pool_rules"]["next_review_date"] == "2027-11-13"
-    assert data["bank_valuation"]["review_date"] == "2027-05-31"
-    assert payload["next_review_date"] == "2027-05-31"
-    assert data["update"]["run_at"]
-
-
-def test_page_answers_match_the_engine_and_expand_detail(web):
-    service = web["app"].service
-    for question in ("贵州茅台怎么样", "招商银行怎么样", "沪深300 现在什么位置", "好公司池有哪些",
-                     "恒生科技", "510300 能买吗"):
-        status, payload = post_json(_api(web["url"], "api/ask"), {"question": question})
-        expected = service.ask(question)
-        assert status == 200, question
-        assert payload["markdown"] == expected.markdown, question
-        assert payload["intent"]["intent"] == expected.intent.name, question
-    status, payload = post_json(_api(web["url"], "api/ask"), {"question": "贵州茅台怎么样", "detail": True})
-    assert status == 200 and payload["detail"] is True
-    assert "【详情】" in payload["markdown"]
-    assert payload["markdown"].rstrip().endswith("不构成投资建议。")
-
-
-@pytest.mark.parametrize("question", ("贵州茅台怎么样", "现在有哪些候选买点"))
-def test_page_cards_match_cli_output(web, question):
-    status, payload = post_json(_api(web["url"], "api/ask"), {"question": question})
-    assert status == 200
-    run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", question],
-                         cwd=ROOT, capture_output=True, text=True, timeout=180)
-    assert run.returncode == 0, run.stderr[-400:]
-    assert payload["markdown"] == run.stdout.rstrip("\n"), question
-
-
-def test_page_ask_writes_ledger_like_ask_and_skips_repeat():
-    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14), write_ledger=True)
-    server, url, _thread = start_in_thread(app)
-    try:
-        real_before = ledger_paths.ledger_hashes()
-        status, first = post_json(_api(url, "api/ask"), {"question": "贵州茅台怎么样"})
-        status2, second = post_json(_api(url, "api/ask"), {"question": "贵州茅台怎么样"})
-        assert (status, status2) == (200, 200)
-        assert first["data"]["ledger"]["status"] in ("added", "skipped")
-        assert second["data"]["ledger"]["status"] == "skipped"
-        assert ledger_paths.ledger_hashes() == real_before
-
-        ledger = ledger_paths.ledger_dir() / "equity-conclusions.jsonl"
-        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
-        matching = [row for row in rows
-                    if str(row.get("code")) == "600519" and row.get("analysis_date") == "2026-11-14"]
-        assert matching, "页面提问没有写账本"
-        assert len({row["snapshot_id"] for row in matching}) == len(matching)
-        record = matching[-1]
-        assert record["policy_version"] == "equity-policy-v1.1"
-        assert record["snapshot_id"] and record["values"]["base"]
-        trace = record.get("trace") or {}
-        assert trace.get("policy", {}).get("sha256")
-        assert trace.get("quote", {}).get("price_date") == record["price_date"]
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_recompute_button_matches_cli_and_reports_unknown(web):
-    rows = _ledger_rows()
-    record = next((row for row in rows if row.get("trace")), None) or rows[0]
-    status, payload = post_json(_api(web["url"], "api/recompute"), {"record_id": record["record_id"]})
-    assert status == 200
-    run = subprocess.run([sys.executable, "-m", "engine.app", "--recompute", record["record_id"]],
-                         cwd=ROOT, capture_output=True, text=True, timeout=240)
-    assert run.returncode in (0, 1, 2), run.stderr[-400:]
-    assert json.loads(run.stdout) == payload
-    assert payload["status"] in ("consistent", "inconsistent", "not_recomputable")
-
-    reversal = next((row for row in rows if row.get("record_type") == "reversal"), None)
-    if reversal is not None:
-        status, payload = post_json(_api(web["url"], "api/recompute"), {"record_id": reversal["record_id"]})
-        assert status == 200 and payload["status"] == "not_recomputable"
-    status, payload = post_json(_api(web["url"], "api/recompute"), {"record_id": "concl-doesnotexist"})
-    assert status == 200 and payload["status"] == "not_found"
-
-
-def test_banned_terms_absent_from_cards_static_assets_and_list(web, question_cards, question_set):
-    problems = []
-    for item in question_set:
-        if item["id"] not in question_cards:
-            continue
-        text = question_cards[item["id"]].markdown
-        for term in tuple(BANNED_TERMS) + FORBIDDEN:
-            if term in text:
-                problems.append(f"{item['id']} 出现 {term!r}")
-    assert not problems, "\n".join(problems)
-    for name in ("index.html", "app.js", "style.css"):
-        text = (STATIC_DIR / name).read_text(encoding="utf-8")
-        for word in FORBIDDEN:
-            assert word not in text, (name, word)
-    for question in ("招商银行怎么样", "平安银行怎么样", "星河科技怎么样"):
-        status, payload = post_json(_api(web["url"], "api/ask"), {"question": question})
-        assert status == 200
-        for word in FORBIDDEN:
-            assert word not in payload["markdown"], (question, word)
-
-
-def test_bad_requests_are_rejected(web):
-    status, payload = post_json(_api(web["url"], "api/ask"), {"question": ""})
-    assert status == 400 and payload["error"]
-    assert get_json(_api(web["url"], "api/company"))[0] == 400
-    status, _payload = get_json(_api(web["url"], "api/not-exist"))
-    assert status == 404

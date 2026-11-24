@@ -293,7 +293,7 @@ def test_update_log_tracks_gaps_and_daily_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(update.index_series, "refresh_official_series", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
-    payload = update.run(now=SATURDAY)
+    payload = update.run(now=SATURDAY, commit_data=False)
     quote_step = next(item for item in payload["steps"] if item["step"] == "quotes")
     assert (quote_step["gaps_found"], quote_step["gaps_filled"], quote_step["gaps_unfilled"]) == (1, 0, 1)
     assert "发现缺口 1 个、补上 0 个、无法补 1 个" in quote_step["gap_summary"]
@@ -548,7 +548,7 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
         "data/policies/equity-policy-v1.1.json", "data/policies/cyclical-industries-v1.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
         "data/ledger/hstech-monthly-valuation.jsonl", "data/ledger/update-log.jsonl",
-        "data/pool-valuation/live/manifest.json", "data/ask/questions.json", "data/ask/acceptance.json")]
+        "data/pool-valuation/live/manifest.json", "data/ask/aliases.json")]
     for path in required:
         assert path.exists(), path
         if (project_root / ".git").exists():

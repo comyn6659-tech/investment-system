@@ -1,44 +1,28 @@
 """监测层测试：红线周扫（政策口径、五种情形、证据、通知）、质押与公告取数口径、
-财报季刷新（新快照、结论变化、银行输入、到期季度）。
+最近变动与通知。
 
 全部写入临时账本/临时目录；真实 `data/ledger` 与 `data/policies` 由 conftest 守护。
+财报季刷新见 test_earnings.py。
 """
 
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from engine.app.service import AskService
-from engine.app.stock_cards import stock_card
 from engine.app.web import WebApp
-from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord
 from engine.monitor import scanner, sources
-from engine.monitor.bank_inputs import refresh_inputs
-from engine.monitor.batch import (
-    BALANCE_COLUMNS,
-    CASHFLOW_COLUMNS,
-    INCOME_COLUMNS,
-    annual_periods,
-    build_earnings_snapshot,
-)
 from engine.monitor.classify import classify_event, info_disclosure
-from engine.monitor.conclusions import refresh_conclusions
-from engine.monitor.earnings import applied_seasons, run_due_earnings
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.models import GovernanceFacts, Member, PenaltyEvent
 from engine.monitor.policy import load_policy
 from engine.monitor.redline import audit_years, evaluate_member
 from engine.monitor.sources import EastmoneySource, SourceIncomplete
-from engine.pools.snapshot import build_snapshot_dir
-from engine.pools.tables import read_table, write_table
-from engine.valuation.bank import BankValuationInputs, current_inputs
-from engine.valuation.batch import BatchStore, build_snapshot
-from engine.valuation.market import MarketContext
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Singapore")
@@ -58,16 +42,6 @@ class FakeSource:
 
     def fetch(self, code: str, name: str = "") -> GovernanceFacts:
         return self.facts[code]
-
-
-class FakeEarningsSource:
-    def __init__(self, codes: list[str]):
-        self.codes = codes
-
-    def fetch_statement(self, statement: str, period: str) -> list[dict]:
-        field = {"balance": ("TOTAL_PARENT_EQUITY", 1100), "income": ("PARENT_NETPROFIT", 110)}
-        key, value = field.get(statement, ("NETCASH_OPERATE", 150))
-        return [{"SECURITY_CODE": code, key: value, "REPORT_DATE": period} for code in self.codes]
 
 
 def _run_scan(store, facts, *, members=None, now=TODAY, notifier=None):
@@ -589,205 +563,3 @@ def test_notifier_sends_exclusion_and_tolerates_failures():
     assert build_command("t", 'a"b')[2].count('\\"') == 1
 
 
-# --- 财报季：新快照、旧快照保留、估值切换、缺报表注明、结论变化 -------------
-def _write_table(tables: Path, name: str, kind: str, period: str, columns, rows) -> Path:
-    path = tables / (f"{name}.csv.gz" if name in ("universe", "price", "shares", "industry") else f"{name}-{period}.csv.gz")
-    write_table(path, rows, columns, metadata={
-        "kind": kind, "report_date": period, "source_id": "test", "publisher": "test",
-        "interface": "test", "url": "test", "retrieved_at": "2026-11-13T00:00:00+08:00",
-        "definition_note": "fixture",
-    })
-    return path
-
-
-def _make_pool(tmp_path: Path, codes: list[str]) -> tuple[Path, str]:
-    """最小批量快照：资产负债表/利润表/现金流量表两年、行情、股本、行业。"""
-    pool, tables = tmp_path / "pool-valuation", tmp_path / "cache"
-    pool.mkdir()
-    tables.mkdir()
-    paths = [_write_table(tables, "universe", "universe", "", ["code", "name", "exchange"],
-                          [{"code": c, "name": c, "exchange": "SH"} for c in codes])]
-    for period in ("2024-12-31", "2025-12-31"):
-        last = period.startswith("2025")
-        paths.append(_write_table(tables, "balance", "balance_full", period, BALANCE_COLUMNS,
-                                  [{"SECURITY_CODE": c, "TOTAL_PARENT_EQUITY": 1000 if last else 900, "REPORT_DATE": period} for c in codes]))
-        paths.append(_write_table(tables, "income", "income_full", period, INCOME_COLUMNS,
-                                  [{"SECURITY_CODE": c, "PARENT_NETPROFIT": 100 if last else 90, "REPORT_DATE": period} for c in codes]))
-        paths.append(_write_table(tables, "cashflow", "cashflow_full", period, CASHFLOW_COLUMNS,
-                                  [{"SECURITY_CODE": c, "NETCASH_OPERATE": 120, "REPORT_DATE": period} for c in codes]))
-    paths.append(_write_table(tables, "price", "price", "2026-11-13", ["code", "name", "price", "price_date"],
-                              [{"code": c, "name": c, "price": 10.0, "price_date": "2026-11-13"} for c in codes]))
-    paths.append(_write_table(tables, "shares", "shares", "2025-12-31", ["code", "name", "end_date", "total_shares"],
-                              [{"code": c, "name": c, "end_date": "2025-12-31", "total_shares": 100.0} for c in codes]))
-    paths.append(_write_table(tables, "industry", "industry", "2025-12-31", ["code", "industry"],
-                              [{"code": c, "industry": "测试"} for c in codes]))
-    directory, manifest = build_snapshot_dir(
-        paths, parent=pool, as_of="2026-11-13",
-        window={"start_fy": 2016, "end_fy": 2025, "min_years": 7},
-        scope={}, sources=[], untested_conditions=[], build_stats={},
-    )
-    (pool / "manifest.json").write_text(json.dumps({
-        "current": directory.name, "snapshot_id": manifest["snapshot_id"],
-        "content_hash": manifest["content_hash"], "as_of": "2026-11-13",
-        "tables": len(manifest["tables"]), "total_bytes": manifest["total_bytes"],
-    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return pool, manifest["snapshot_id"]
-
-
-def _build_annual(pool: Path, cache: Path, codes: list[str], *, period: str = "2026-12-31"):
-    return build_earnings_snapshot(
-        season="2027-annual", period=period, kind="annual", source=FakeEarningsSource(codes),
-        pool_dir=pool, cache_tables=cache, now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
-    )
-
-
-def test_earnings_builds_new_snapshot_keeps_old_and_notes_missing_report(tmp_path, monkeypatch):
-    pool, old_id = _make_pool(tmp_path, ["600519", "000333", "600036"])
-    old_dir = pool / json.loads((pool / "manifest.json").read_text(encoding="utf-8"))["current"]
-    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
-    pointer = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))
-    assert build.snapshot_id != old_id
-    assert old_dir.exists() and build.directory.exists()
-    assert pointer["current"] == build.directory.name and pointer["snapshot_id"] == build.snapshot_id
-    assert pointer["earnings_latest_period"] == "2026-12-31"
-    assert pointer["earnings_applied"][-1]["period"] == "2026-12-31"
-    assert build.missing_companies == 1
-
-    store = BatchStore(build.directory)
-    assert store.has_period("600519", "2026-12-31")
-    assert not store.has_period("000333", "2026-12-31")
-    assert "财报未更新" in (store.report_note("000333") or "")
-    assert "2026 年报" in (store.report_note("000333") or "")
-    assert store.report_note("600519") is None
-
-    facts = {fact.metric: fact.value for fact in build_snapshot(store, "600519").facts}
-    assert (facts["net_profit_parent"], facts["equity_parent"]) == (110, 1100)
-    import engine.ledger.trace as trace_module
-
-    monkeypatch.setattr(trace_module, "ROOT", tmp_path)
-    assert trace_module.batch_reference(store)["snapshot_id"] == build.snapshot_id
-    monkeypatch.undo()
-
-    # 缺报表的公司在卡片上注明「财报未更新」
-    service = AskService(allow_update=False, use_live_quotes=False, write_ledger=False,
-                         analysis_date=date(2027, 5, 6), now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
-                         monitoring=MonitoringStore(tmp_path / "monitor"), batch=store)
-    import engine.valuation.equity as equity_module
-
-    monkeypatch.setattr(equity_module.policy_trace, "batch_reference", lambda batch: {
-        "kind": "batch_snapshot", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
-        "path": "data/pool-valuation/test", "manifest_sha256": "0" * 64})
-    monkeypatch.setattr(equity_module.policy_trace, "batch_price_reference", lambda batch: {
-        "kind": "batch_price", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
-        "price_date": "2026-11-13", "path": "data/pool-valuation/price.csv.gz", "sha256": "0" * 64})
-    assert "财报未更新" in stock_card(service, service.target_index.match("000333"))["markdown"]
-
-
-def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
-    pool, _previous = _make_pool(tmp_path, ["600519", "000333", "600036"])
-    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
-    ledger_path = tmp_path / "equity-conclusions.jsonl"
-    ledger = ConclusionLedger(ledger_path)
-    ledger.append([ConclusionRecord(
-        instrument_id="EQUITY:600519.SH", code="600519", analysis_date="2026-11-14",
-        policy_version="equity-policy-v1.1", policy_digest="digest", snapshot_id="snap-old",
-        price=100.0, price_date="2026-11-13",
-        values={"pessimistic": 80.0, "base": 100.0, "optimistic": 120.0},
-        grade="A", margin_of_safety=0.2, conclusion="wait", binding_condition="安全边际",
-        recorded_at="2026-11-14T12:00:00+08:00",
-    )])
-    store = MonitoringStore(tmp_path)
-    market = MarketContext(use_live_quotes=False, batch=BatchStore(build.directory))
-    import engine.monitor.conclusions as conclusions_module
-
-    def fake(conclusion: str) -> dict:
-        return {
-            "record": {
-                "instrument_id": "EQUITY:600519.SH", "code": "600519", "snapshot_id": "snap-new",
-                "price": 90.0, "price_as_of": "2026-11-17",
-                "values": {"pessimistic": 85.0, "base": 110.0, "optimistic": 130.0},
-                "grade": {"grade": "A", "margin_of_safety": 0.2}, "status": "complete",
-                "trial_conclusion": {"conclusion": conclusion, "thresholds": {"binding_condition_text": "安全边际"}},
-                "reason_codes": [],
-            },
-            "block": {"conclusion": conclusion},
-        }
-
-    def refresh(day: int) -> dict:
-        return refresh_conclusions(market=market, analysis_date=date(2027, 5, day), ledger_path=ledger_path,
-                                   store=store, now=datetime(2027, 5, day, 18, 30, tzinfo=TZ))
-
-    monkeypatch.setattr(conclusions_module, "evaluate_equity", lambda code, **kwargs: fake("candidate_buy_point"))
-    assert refresh(6)["changed"] == 1
-    rows = ledger.load()
-    assert len(rows) == 2
-    assert (rows[-1]["conclusion"], rows[-1]["snapshot_id"]) == ("candidate_buy_point", "snap-new")
-    assert any(item["type"] == "结论变化" for item in store.changes())
-
-    monkeypatch.setattr(conclusions_module, "evaluate_equity", lambda code, **kwargs: fake("undetermined"))
-    assert refresh(7)["changed"] == 1
-    rows = ledger.load()
-    assert len(rows) == 3
-    assert rows[-1]["record_type"] == "reversal"
-    assert rows[-1]["reversal_of"] == rows[1]["record_id"]
-    assert any("无法判断（改判）" in item["detail"] for item in store.changes())
-
-
-def test_bank_inputs_refresh_uses_new_report(tmp_path):
-    pool, _previous = _make_pool(tmp_path, ["600519", "000333", "600036"])
-    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
-    valuation = tmp_path / "bank-pool" / "valuation-v2"
-    valuation.mkdir(parents=True)
-    columns = [
-        "code", "name", "in_scope", "report_date", "parent_equity", "other_equity_tool",
-        "bvps", "shares", "price", "price_date", "roe_2021", "roe_2022", "roe_2023",
-        "roe_2024", "roe_2025", "roe_3y_avg", "roe_5y_avg", "roe_5y_min", "npl_latest",
-        "npl_5y_ago", "npl_change_5y", "provision_coverage", "loss_years_7",
-        "data_complete", "pb_current",
-    ]
-    old_path = valuation / "inputs.csv.gz"
-    write_table(old_path, [{
-        "code": "600036", "name": "招商银行", "in_scope": "True", "report_date": "2025-12-31",
-        "parent_equity": "1000", "other_equity_tool": "0", "bvps": "10", "shares": "100",
-        "price": "9", "price_date": "2026-11-13", "roe_2021": "0.1", "roe_2022": "0.1",
-        "roe_2023": "0.1", "roe_2024": "0.1", "roe_2025": "0.1", "roe_3y_avg": "0.1",
-        "roe_5y_avg": "0.1", "roe_5y_min": "0.1", "npl_latest": "1.0", "npl_5y_ago": "1.0",
-        "npl_change_5y": "0", "provision_coverage": "300", "loss_years_7": "0",
-        "data_complete": "True", "pb_current": "0.9",
-    }], columns, metadata={"table_id": "inputs", "kind": "bank_valuation_inputs"})
-    old_bytes = old_path.read_bytes()
-    (valuation / "manifest.json").write_text(
-        json.dumps({"current_inputs": "inputs.csv.gz", "current_history": "history.csv.gz"}) + "\n", encoding="utf-8")
-    result = refresh_inputs(batch=BatchStore(build.directory), bank_dir=valuation.parent,
-                            now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ))
-    assert (result.period, result.rows_updated) == ("2026-12-31", 1)
-    assert old_path.read_bytes() == old_bytes
-    new_path = current_inputs(valuation)
-    assert new_path.name == "inputs-2026-12-31.csv.gz"
-    row = read_table(new_path)[0]
-    assert row["report_date"] == "2026-12-31" and float(row["parent_equity"]) == 1100.0
-    expected_roe = 110 / ((1000 + 1100) / 2)
-    assert float(row["roe_latest"]) == pytest.approx(expected_roe)
-    assert BankValuationInputs.from_row(row, in_bank_pool=True).roe_latest == pytest.approx(expected_roe)
-
-
-def test_applied_seasons_reads_current_snapshot_manifest(tmp_path):
-    pool, _previous = _make_pool(tmp_path, ["600519", "000333"])
-    pointer = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))
-    assert isinstance(pointer["tables"], int)
-    with pytest.raises(TypeError, match="tables"):
-        annual_periods(pointer)
-
-    applied = applied_seasons(pointer, day=date(2026, 11, 17), pool_dir=pool)
-    assert "2026-annual" in applied
-    assert "2026-interim" not in applied and "2026-q3" not in applied
-
-    result = run_due_earnings(pool_dir=pool, source=FakeEarningsSource(["600519", "000333"]),
-                              now=TODAY, dry_run=True)
-    assert result["status"] == "applied"
-    # 夹具只有年报、没有 2025 半年报/三季报，所以 2025 两个季度也算到期；
-    # 关键是顶层指针的 int 不再被迭代，2026 半年报/三季报能正常进入刷新。
-    seasons = [item["season"] for item in result["seasons"]]
-    assert "2026-interim" in seasons and "2026-q3" in seasons
-    assert seasons == sorted(seasons, key=lambda value: (value[:4], {"interim": 0, "q3": 1}[value[5:]]))
-    assert all(item["snapshot_id"] == "(dry-run)" for item in result["snapshots"])

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -241,11 +242,12 @@ def run(
     skip_network: bool = False,
     dry_run: bool = False,
     light: bool = False,
+    commit_data: bool = True,
 ) -> dict[str, Any]:
     """执行一次前向更新。
 
     light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
-    恒生科技月度估值；完整刷新由每日定时任务执行。
+    恒生科技月度估值；完整刷新由每日定时任务执行，成功后把 data/ 的改动本地提交一次。
     """
     clock = clock_now(default=now)
     before_gaps = scan_gaps(clock)
@@ -271,7 +273,36 @@ def run(
         with LOG.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
             handle.write("\n")
+        if commit_data and not light and not skip_network and payload["status"] == "ok":
+            payload["data_commit"] = commit_daily_data(clock)
     return payload
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=120)
+
+
+def commit_daily_data(clock: datetime) -> dict[str, Any]:
+    """每日更新成功后把 data/ 的改动做一次本地 git 提交。
+
+    只 add/commit `data/`，不碰其他路径、不推送；git 出错只返回原因，不影响更新结果。
+    """
+    try:
+        changed = _git("status", "--porcelain", "--", "data")
+        if changed.returncode != 0:
+            return {"status": "failed", "reason": changed.stderr.strip() or "git status 失败"}
+        if not changed.stdout.strip():
+            return {"status": "skipped", "reason": "data/ 没有改动"}
+        staged = _git("add", "--", "data")
+        if staged.returncode != 0:
+            return {"status": "failed", "reason": staged.stderr.strip() or "git add 失败"}
+        message = f"每日数据 {clock.date().isoformat()}"
+        committed = _git("commit", "-m", message, "--", "data")
+        if committed.returncode != 0:
+            return {"status": "failed", "reason": committed.stderr.strip() or committed.stdout.strip()}
+        return {"status": "committed", "message": message}
+    except Exception as exc:  # noqa: BLE001 - 入账失败只记原因，不影响更新
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
 
 
 def summary_text(payload: dict[str, Any]) -> str:
@@ -315,6 +346,10 @@ def summary_text(payload: dict[str, Any]) -> str:
             else:
                 detail = item.get("reason") or ""
         lines.append(f"- {label}：{item['status']} {detail}".rstrip())
+    commit = payload.get("data_commit")
+    if commit:
+        detail = commit.get("message") or commit.get("reason") or ""
+        lines.append(f"- 每日数据入账：{commit['status']} {detail}".rstrip())
     return "\n".join(lines)
 
 
