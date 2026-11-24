@@ -6,7 +6,7 @@ from typing import Any
 
 from engine.app.bank_cards import bank_ownership
 from engine.app.company_type import TYPE_BANK
-from engine.app.formatting import money, pct_number
+from engine.app.formatting import BANK_VALUATION_REVIEW_NOTE, money, pct_number
 from engine.app.plain import cycle_text
 from engine.app.ranking_lines import closest_block, grouped_ranking_lines
 from engine.valuation.bank import valuation_for as bank_valuation_for
@@ -61,6 +61,7 @@ def _candidate_lines(candidates: list[dict[str, Any]]) -> list[str]:
         render=lambda row: (
             f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
             f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
+            f"｜{BANK_VALUATION_REVIEW_NOTE}"
         ),
     )
 

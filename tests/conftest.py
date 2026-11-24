@@ -14,6 +14,14 @@ def project_root() -> Path:
     return ROOT
 
 
+@pytest.fixture(scope="session")
+def policy(project_root):
+    """已批准个股政策（equity-policy-v1.1），估值与账本测试共用。"""
+    from engine.valuation.policy import load_policy
+
+    return load_policy(project_root / "data" / "policies" / "equity-policy-v1.1.json")
+
+
 # --- 第五阶段收尾 D1/D2：测试隔离与日期无关 ---------------------------------
 import os
 

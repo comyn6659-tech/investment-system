@@ -1,0 +1,382 @@
+"""账本测试：只追加、改判、追溯复算、新鲜度与测试隔离。"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from engine import clock
+from engine.app.service import AskService
+from engine.ledger import paths as ledger_paths
+from engine.ledger.conclusions import (
+    ConclusionConflict,
+    ConclusionLedger,
+    ConclusionLedgerError,
+    ConclusionRecord,
+)
+from engine.ledger.recompute import recompute
+from engine.valuation import reason_codes as rc
+from engine.valuation.batch import BatchStore, build_snapshot
+from engine.valuation.conclusion import append_evaluation
+from engine.valuation.freshness import check_freshness
+
+ROOT = Path(__file__).resolve().parent.parent
+REAL_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
+APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
+BATCH = BatchStore()
+POLICY = SimpleNamespace(policy_id="equity-policy-v1.1", policy_digest="pol-test")
+FORMAL = ("candidate_buy_point", "wait", "avoid")
+
+
+# --- 公共构造 ---------------------------------------------------------------
+def _formal(
+    conclusion: str = "wait", *, code: str = "600519", price: float = 1402.3,
+    snapshot: str = "snap-test",
+) -> ConclusionRecord:
+    return ConclusionRecord(
+        instrument_id=f"EQUITY:{code}.SH",
+        code=code,
+        analysis_date="2026-11-12",
+        policy_version="equity-policy-v1.1",
+        policy_digest="pol-test",
+        snapshot_id=snapshot,
+        price=price,
+        price_date="2026-11-11",
+        values={"pessimistic": 1038.2, "base": 1144.66, "optimistic": 1558.7},
+        grade="B",
+        margin_of_safety=0.4,
+        conclusion=conclusion,
+        binding_condition="安全边际",
+        recorded_at="2026-11-12T12:00:00+08:00",
+    )
+
+
+def _reversal(reversal_of: str, **overrides) -> ConclusionRecord:
+    fields = dict(
+        instrument_id="EQUITY:601216.SH",
+        code="601216",
+        analysis_date="2026-11-13",
+        policy_version="equity-policy-v1.1",
+        policy_digest="pol-test",
+        snapshot_id="snap-b",
+        price=None,
+        price_date="",
+        values={},
+        grade="",
+        margin_of_safety=None,
+        conclusion="undetermined",
+        binding_condition="",
+        record_type="reversal",
+        reason_codes=("MODEL_FAMILY_NOT_IMPLEMENTED",),
+        reason="测试原因",
+        reversal_of=reversal_of,
+    )
+    fields.update(overrides)
+    return ConclusionRecord(**fields)
+
+
+def _undetermined() -> dict:
+    return {
+        "instrument_id": "EQUITY:601216.SH",
+        "code": "601216",
+        "status": "unsupported",
+        "status_reason": "企业族 cyclical 首版未实现路线",
+        "snapshot_id": "snap-b",
+        "price": None,
+        "price_as_of": None,
+        "values": {},
+        "grade": {"grade": "C"},
+        "trial_conclusion": {"conclusion": "undetermined"},
+        "route": {
+            "family": "cyclical",
+            "status": "family_not_implemented",
+            "applicable_model_category": "周期位置判断 + 正常化现金流折现",
+            "reasons": [{"observed": {"cyclical_list": {"group": "基础化工"}}}],
+        },
+        "reason_codes": [],
+    }
+
+
+def _tampered_base(row: dict, value: float) -> dict:
+    """复制记录并改写基准价值，record_id 按新内容重算。"""
+    data = json.loads(json.dumps(row))
+    data["values"]["base"] = value
+    data["record_id"] = ConclusionRecord.from_dict(data).record_id
+    return data
+
+
+def _legacy(row: dict) -> dict:
+    data = json.loads(json.dumps(row))
+    data.pop("trace", None)
+    data["snapshot_id"] = "snap-missing-legacy"
+    data["record_id"] = ConclusionRecord.from_dict(data).record_id
+    return data
+
+
+@pytest.fixture(scope="module")
+def new_records(tmp_path_factory) -> list[dict]:
+    """离线生成两条新结论：一条银行、一条个股，均带完整追溯字段。"""
+    ledger_path = tmp_path_factory.mktemp("new-conclusions") / "equity-conclusions.jsonl"
+    service = AskService(
+        allow_update=False, write_ledger=True, ledger_path=ledger_path,
+        use_live_quotes=True, analysis_date=date(2026, 11, 15),
+    )
+    service.ask("招商银行怎么样")
+    service.ask("600519 怎么样")
+    return ConclusionLedger(ledger_path).load()
+
+
+@pytest.fixture(scope="module")
+def snapshot():
+    return build_snapshot(BATCH, "600519")
+
+
+# --- 追溯与复算 -------------------------------------------------------------
+def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
+    rows = new_records
+    assert {row["code"] for row in rows} >= {"600036", "600519"}
+    for row in rows:
+        trace = row["trace"]
+        assert trace["schema_version"] == "conclusion-trace/1"
+        policy = trace["policy"]
+        assert policy["policy_id"] == row["policy_version"]
+        assert policy["sha256"] == ledger_paths.file_sha256(ROOT / policy["path"])
+        financial = trace["financial"]
+        assert financial["kind"] in ("batch_snapshot", "bank_valuation_inputs")
+        assert (ROOT / financial["path"]).exists()
+        for item in financial.get("files") or []:
+            assert (ROOT / item["path"]).exists()
+        quote = trace["quote"]
+        assert quote["sha256"] and quote["price_date"] == row["price_date"]
+        assert (ROOT / quote["path"]).exists()
+        result = recompute(row)
+        assert result["status"] == "consistent", result
+        assert result["mismatched_fields"] == []
+        for item in result["fields"]:
+            assert item["ok"]
+            if item["relative_difference"] is not None:
+                assert item["relative_difference"] <= 1e-9
+
+
+def test_tampered_and_legacy_records_cannot_be_consistent(new_records):
+    rows = new_records
+    tampered = _tampered_base(rows[0], float(rows[0]["values"]["base"]) * 1.01)
+    result = recompute(tampered)
+    assert result["status"] == "inconsistent"
+    assert "values.base" in result["mismatched_fields"]
+
+    result = recompute(_legacy(rows[1]))
+    assert result["status"] == "not_recomputable"
+    assert "未记录批量财务快照 ID" in result["reason"]
+    assert "无法证明" in result["reason"]
+
+
+def test_recompute_command_exit_codes(tmp_path, new_records):
+    rows = new_records
+    consistent = rows[1]
+    inconsistent = _tampered_base(rows[0], 1.0)
+    legacy = _legacy(rows[1])
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        "".join(
+            json.dumps(row, ensure_ascii=False) + "\n"
+            for row in (consistent, inconsistent, legacy)
+        ),
+        encoding="utf-8",
+    )
+
+    def run(record_id: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "engine.app", "--recompute", record_id, "--ledger", str(ledger)],
+            cwd=ROOT, capture_output=True, text=True, timeout=180,
+        )
+
+    ok = run(consistent["record_id"])
+    assert ok.returncode == 0, ok.stderr[-500:]
+    assert json.loads(ok.stdout)["status"] == "consistent"
+    bad = run(inconsistent["record_id"])
+    assert bad.returncode == 1, bad.stderr[-500:]
+    assert json.loads(bad.stdout)["status"] == "inconsistent"
+    old = run(legacy["record_id"])
+    assert old.returncode == 2, old.stderr[-500:]
+    payload = json.loads(old.stdout)
+    assert payload["status"] == "not_recomputable"
+    assert "无法证明" in payload["reason"]
+
+
+# --- 只追加与篡改检测 -------------------------------------------------------
+def test_ledger_is_append_only_and_detects_tampering(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    added = ledger.append([_formal()])
+    assert len(added["added"]) == 1 and added["skipped"] == []
+
+    duplicate = ledger.append([_formal()])
+    assert duplicate["added"] == [] and duplicate["skipped"] == added["added"]
+    with pytest.raises(ConclusionConflict):
+        ledger.append([_formal(price=1.0)])
+    with pytest.raises(ConclusionLedgerError):
+        ledger.append([_formal("undetermined")])
+    assert ledger.check() == []
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["price"] = 1.0
+    path.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+    problems = ledger.check()
+    assert problems and "改写" in problems[0]
+
+
+def test_repository_ledger_is_structurally_valid():
+    rows = ConclusionLedger(REAL_LEDGER).load()
+    assert {row["code"] for row in rows} >= {"600519", "600036"}
+    assert all(row.get("record_id") for row in rows)
+    assert ConclusionLedger(REAL_LEDGER).check() == []
+
+    by_id = {row["record_id"]: row for row in rows}
+    reversals = [row for row in rows if row.get("record_type") == "reversal"]
+    assert {row["code"] for row in reversals} >= {"601216", "600486"}
+    for row in reversals:
+        assert row["conclusion"] == "undetermined"
+        assert row["reason_codes"] and row["reason"]
+        target = by_id[row["reversal_of"]]
+        assert target.get("record_type", "formal") == "formal"
+        assert target["conclusion"] in FORMAL
+
+
+# --- 改判 -------------------------------------------------------------------
+def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
+    ledger = ConclusionLedger(tmp_path / "ledger.jsonl")
+    older = _formal(code="601216", snapshot="snap-a", conclusion="candidate_buy_point")
+    latest = _formal(code="601216", snapshot="snap-a2")
+    ledger.append([older, latest])
+
+    outcome = append_evaluation(ledger, _undetermined(), policy=POLICY, analysis_date="2026-11-13")
+    assert outcome["type"] == "reversal" and outcome["status"] == "added"
+    rows = ledger.load()
+    assert len(rows) == 3
+    reversal = rows[-1]
+    assert reversal["record_type"] == "reversal"
+    assert reversal["conclusion"] == "undetermined"
+    assert reversal["reversal_of"] == latest.record_id
+    assert reversal["analysis_date"] == "2026-11-13"
+    assert reversal["snapshot_id"] == "snap-b"
+    assert reversal["policy_version"] == "equity-policy-v1.1"
+    assert reversal["reason_codes"] == [
+        "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
+    ]
+    assert "明显周期" in reversal["reason"]
+    assert ledger.check() == []
+
+    again = append_evaluation(ledger, _undetermined(), policy=POLICY, analysis_date="2026-11-13")
+    assert again["type"] == "none"
+    assert len(ledger.load()) == 3
+
+
+def test_reversal_without_prior_formal_writes_nothing(tmp_path):
+    ledger = ConclusionLedger(tmp_path / "ledger.jsonl")
+    outcome = append_evaluation(ledger, _undetermined(), policy=POLICY, analysis_date="2026-11-13")
+    assert outcome["type"] == "none"
+    assert ledger.load() == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"reason_codes": (), "reason": ""}, "必须带原因码"),
+        ({"reversal_of": "concl-not-exist"}, "找不到被改判记录"),
+    ],
+)
+def test_reversal_record_requires_reason_and_existing_target(tmp_path, overrides, message):
+    ledger = ConclusionLedger(tmp_path / "ledger.jsonl")
+    formal = _formal(code="601216", snapshot="snap-a", conclusion="candidate_buy_point")
+    ledger.append([formal])
+    overrides = {"reversal_of": formal.record_id, **overrides}
+    with pytest.raises(ConclusionLedgerError, match=message):
+        ledger.append([_reversal(**overrides)])
+
+
+@pytest.mark.parametrize(
+    ("question", "code"),
+    [("君正集团以前的结论", "601216"), ("扬农化工以前的结论", "600486")],
+)
+def test_history_question_renders_reversal_and_reason(question, code):
+    assert code in {row["code"] for row in ConclusionLedger(REAL_LEDGER).load()}
+    service = AskService(
+        allow_update=False, write_ledger=False, use_live_quotes=False,
+        analysis_date=date(2026, 11, 14),
+    )
+    text = service.ask(question).markdown
+    assert "账本记录共 " in text
+    assert "无法判断（改判）" in text
+    assert "改判原因：" in text
+
+
+# --- 新鲜度护栏 -------------------------------------------------------------
+def test_freshness_guard_reports_stale_and_missing_inputs(policy):
+    quote = BATCH.price.get("600519") or {}
+    stale = build_snapshot(
+        BATCH, "600519", price_override=quote.get("price"), price_date_override="2026-11-04",
+    )
+    facts = [
+        fact for fact in stale.facts
+        if not (fact.period or "").startswith("2025-")
+        and fact.fact_id != "fin.2024-12-31.eps_basic"
+    ]
+    hits = check_freshness(
+        policy, replace(stale, facts=facts), analysis_date=date(2026, 11, 12),
+    )
+    assert {hit.code for hit in hits} >= {
+        rc.STALE_PRICE, rc.STALE_FINANCIALS, rc.MISSING_POLICY_FIELD,
+    }
+
+
+def test_freshness_guard_passes_fresh_snapshot(policy, snapshot):
+    assert check_freshness(policy, snapshot, analysis_date=date(2026, 11, 12)) == []
+
+
+# --- 测试隔离守护 -----------------------------------------------------------
+def test_ledger_writes_are_redirected_to_test_environment():
+    directory = Path(os.environ[ledger_paths.LEDGER_DIR_ENV])
+    write_path = directory / "equity-conclusions.jsonl"
+    assert directory.is_dir()
+    assert not str(directory.resolve()).startswith(str(ROOT.resolve()))
+    assert ledger_paths.ledger_dir() == directory
+    assert ledger_paths.write_path("equity-conclusions.jsonl") == write_path
+    assert ledger_paths.read_path("equity-conclusions.jsonl") == REAL_LEDGER
+    service = AskService(allow_update=False, write_ledger=False)
+    assert service.ledger_path == REAL_LEDGER
+    assert service.write_ledger_path == write_path
+
+
+def test_clock_injection_changes_default_analysis_date(monkeypatch):
+    monkeypatch.setenv(clock.TODAY_ENV, "2027-06-01")
+    assert clock.today() == date(2027, 6, 1)
+    assert clock.now().hour == 12
+    service = AskService(allow_update=False, write_ledger=False)
+    assert service.analysis_date == date(2027, 6, 1)
+
+
+def test_ask_write_keeps_real_ledger_and_policy_unchanged():
+    ledger_before = ledger_paths.ledger_hashes()
+    policy_before = ledger_paths.file_sha256(APPROVED_POLICY)
+    service = AskService(
+        allow_update=False, write_ledger=True, use_live_quotes=False,
+        analysis_date=date(2026, 11, 14),
+    )
+    service.ask("600519 怎么样")
+    assert ledger_paths.ledger_hashes() == ledger_before
+    assert ledger_paths.file_sha256(APPROVED_POLICY) == policy_before
+    rows = [
+        json.loads(line)
+        for line in service.write_ledger_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(row.get("code") == "600519" for row in rows)
