@@ -23,9 +23,6 @@ def _register(code: str, category: str, description: str, blocks_candidate: bool
     return code
 
 
-INDEX_NOT_IN_FIRST_BATCH = _register(
-    "INDEX_NOT_IN_FIRST_BATCH", "scope",
-    "宽基指数已识别，但不在首批三只样本内；恒生科技等已接入指数按各自数据能力单独处理")
 STALE_PRICE = _register(
     "STALE_PRICE", "data",
     "价格日期距分析日超过政策允许的交易日数，不得用旧价格给正式结论")
@@ -93,7 +90,7 @@ def describe(code: str) -> str:
 
 __all__ = [
     "BASE_YEAR_ANOMALY", "BRIDGE_RECONCILIATION_GAP", "CYCLICAL_INDUSTRY_LIST_MATCH",
-    "INDEX_NOT_IN_FIRST_BATCH", "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE",
+    "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE",
     "MISSING_POLICY_FIELD", "MODEL_CROSS_CHECK_ONLY", "MODEL_FAMILY_NOT_IMPLEMENTED",
     "MODEL_NOT_APPLICABLE_TO_BANK", "PESSIMISTIC_VALUE_NONPOSITIVE", "POLICY_GRADE_C",
     "POLICY_STATUS_PARTIAL", "ReasonCode", "STALE_FINANCIALS", "STALE_PRICE",

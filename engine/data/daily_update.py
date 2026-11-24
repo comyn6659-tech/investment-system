@@ -1,7 +1,7 @@
-"""前向记录更新命令：官方市盈率序列、行情快照、恒生科技月度估值与监测。
+"""前向记录更新命令：行情快照与监测。
 
 设计约束：
-- 每一步都只追加、重复跳过；同一日期/周/月份内容不同时报冲突，不覆盖；
+- 每一步都只追加、重复跳过；同一日期/周内容不同时报冲突，不覆盖；
 - 单步失败不阻断其他步骤，结果如实记录；网络失败不抛出到调用方（除非全部失败）；
 - 每次运行写一条只追加的运行日志 `data/ledger/update-log.jsonl`；
 - 不自动安装定时任务；安装脚本在 `scripts/`，需股东手动执行。
@@ -16,17 +16,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.clock import now as clock_now
-from engine.data import hstech, index_series, quotes
+from engine.data import quotes
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LOG = ROOT / "data" / "ledger" / "update-log.jsonl"
 SCHEMA_VERSION = "forward-update/1"
 
-GAP_KIND_BY_STEP = {
-    "official_series": "official_series",
-    "quotes": "quotes",
-    "hstech_monthly": "hstech_monthly",
-}
+GAP_KIND_BY_STEP = {"quotes": "quotes"}
 SHADOW_STEP = "shadow_equity"
 
 
@@ -71,11 +67,7 @@ def scan_gaps(now: datetime | None = None) -> list[dict[str, Any]]:
     """只读扫描各前向数据的缺口；单项失败不阻断其他项。"""
     clock = clock_now(default=now)
     output: list[dict[str, Any]] = []
-    scanners = (
-        ("official_series", index_series.gaps),
-        ("quotes", quotes.gaps),
-        ("hstech_monthly", hstech.gaps),
-    )
+    scanners = (("quotes", quotes.gaps),)
     for _kind, func in scanners:
         try:
             output.extend(func(now=clock) or [])
@@ -197,24 +189,8 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
 def _run_steps(
     clock: datetime, *, skip_network: bool, dry_run: bool, light: bool
 ) -> list[dict[str, Any]]:
-    """本次要跑的步骤：完整刷新含官方序列与监测，轻量只做行情与恒生科技。"""
-    steps = []
-    if not light:
-        steps.append(
-            _step(
-                "official_series",
-                lambda: index_series.refresh_official_series(now=clock, skip_network=skip_network),
-            )
-        )
-    steps.extend(
-        [
-            _step("quotes", lambda: quotes.refresh(now=clock, skip_network=skip_network)),
-            _step(
-                "hstech_monthly",
-                lambda: hstech.run(now=clock, skip_network=skip_network, dry_run=dry_run),
-            ),
-        ]
-    )
+    """本次要跑的步骤：完整刷新含监测，轻量只做行情。"""
+    steps = [_step("quotes", lambda: quotes.refresh(now=clock, skip_network=skip_network))]
     if not light and not skip_network:
         steps.extend(run_monitoring(clock, dry_run=dry_run))
     return steps
@@ -247,7 +223,7 @@ def _remaining_gaps(
                     "reason": gap.get("reason"),
                 }
             )
-    # 轻量更新会跳过官方长序列；本次没跑的类别也要把仍未补的缺口列出来。
+    # 本次没跑的类别（例如轻量更新跳过监测）也要把仍未补的缺口列出来。
     for gap in after_gaps:
         key = (str(gap.get("kind")), str(gap.get("key")))
         if key in seen:
@@ -273,8 +249,8 @@ def run(
 ) -> dict[str, Any]:
     """执行一次前向更新。
 
-    light=True 供「每次提问前」使用：跳过耗时的官方长序列刷新，只做行情与
-    恒生科技月度估值；完整刷新由每日定时任务执行，成功后把 data/ 的改动本地提交一次。
+    light=True 供「每次提问前」使用：跳过耗时的监测，只做行情；
+    完整刷新由每日定时任务执行，成功后把 data/ 的改动本地提交一次。
     """
     clock = clock_now(default=now)
     before_gaps = scan_gaps(clock)
@@ -344,9 +320,7 @@ def _shadow_detail(item: dict[str, Any]) -> str:
 
 def summary_text(payload: dict[str, Any]) -> str:
     labels = {
-        "official_series": "官方市盈率序列",
         "quotes": "全市场行情",
-        "hstech_monthly": "恒生科技月度估值",
         "earnings_update": "财报季批量快照",
         "monitoring_scan": "红线周度扫描",
         "conclusion_changes": "结论变化",
@@ -358,8 +332,6 @@ def summary_text(payload: dict[str, Any]) -> str:
         detail = item.get("reason") or item.get("error") or ""
         if item["step"] == "quotes" and item.get("price_date"):
             detail = f"价格日期 {item['price_date']}，{item.get('rows')} 行"
-        if item["step"] == "hstech_monthly":
-            detail = f"{item.get('status')} {item.get('date') or ''}".strip()
         if item.get("gap_summary"):
             detail = item["gap_summary"] + (f"；{detail}" if detail else "")
         if item["step"] == "earnings_update":

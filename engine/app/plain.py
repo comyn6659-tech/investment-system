@@ -74,11 +74,6 @@ REASON_PLAIN = {
     "RESEARCH_PARAMETERS_UNAPPROVED": "研究参数还没有批准，不能作为买点依据。",
     "MODEL_NOT_IMPLEMENTED_EQUITY": "个股估值方法还没有实现。",
     "MODEL_SELECTION_NOT_IMPLEMENTED": "还没有实现模型适用性判断。",
-    "MODEL_NOT_IMPLEMENTED_INDEX": "指数估值方法还没有实现。",
-    "MODEL_NOT_IMPLEMENTED_ETF": "ETF 产品检查还没有实现。",
-    "INDEX_NOT_IN_FIRST_BATCH": "这只指数不在最早接入的样本里，按它自己的数据能力单独处理。",
-    "INDEX_REMOVED_OFFICIAL_HISTORY_UNAVAILABLE": "官方历史估值拿不到，已移出研究范围。",
-    "ETF_TRACKING_INDEX_REMOVED": "跟踪的指数已移出研究范围。",
     "BANK_CAPITAL_CONSTRAINT": "资本充足率或分红路径触及约束。",
 }
 

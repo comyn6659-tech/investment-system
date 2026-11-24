@@ -15,7 +15,6 @@ from typing import Any
 from engine.ledger import paths as ledger_paths
 from engine.app.company_type import classify as classify_company_type
 from engine.app.company_type import ordered_types
-from engine.app import index_line
 from engine.app.intent import Intent
 from engine.app.plain import cycle_text
 from engine.app import bank_cards, pool_cards, status_cards, stock_cards
@@ -34,16 +33,6 @@ from engine.ledger.recompute import recompute
 POOL_TITLES = {"quality": "好公司池", "income": "稳定收息池", "bank": "银行池"}
 POOL_ORDER = ("quality", "income", "bank")
 REPORT_PATHS = {"quality": QUALITY_REPORT, "income": INCOME_REPORT, "bank": BANK_REPORT}
-
-# 指数页只有这 4 行；口径与 `./ask` 的指数卡片同一份 index_line 取数
-INDICES = tuple(
-    {
-        "instrument_id": item["instrument_id"],
-        "name": item["name"],
-        "question": f"{item['name']} 现在什么位置",
-    }
-    for item in index_line.INDEXES
-)
 
 
 def _label(conclusion: Any) -> str:
@@ -85,7 +74,6 @@ class WebApp:
         self._stock_cache: dict[str, dict[str, Any]] = {}
         self._overview_cache: dict[str, Any] | None = None
         self._pools_cache: dict[str, Any] | None = None
-        self._indices_cache: dict[str, Any] | None = None
         self._signature = self._cache_signature()
 
     # --- 缓存失效（H6）--------------------------------------------------
@@ -124,7 +112,6 @@ class WebApp:
         self._stock_cache.clear()
         self._overview_cache = None
         self._pools_cache = None
-        self._indices_cache = None
         self.service.reset_market_caches()
         return True
 
@@ -365,42 +352,6 @@ class WebApp:
                 }
         return payload
 
-    # --- 指数 -----------------------------------------------------------
-    def indices(self) -> dict[str, Any]:
-        """指数页：4 行，只有当前市盈率、近 5 年百分位、位置；不画走势、不给买卖判断。"""
-        with self._lock:
-            self._refresh_if_stale()
-            if self._indices_cache is not None:
-                return self._indices_cache
-            rows: list[dict[str, Any]] = []
-            for meta in INDICES:
-                line = index_line.position(
-                    meta["instrument_id"], as_of=self.service.analysis_date
-                )
-                band = line.get("band") or {}
-                rows.append(
-                    {
-                        "name": meta["name"],
-                        "instrument_id": meta["instrument_id"],
-                        "pe_label": line.get("pe_label"),
-                        "pe": line.get("pe"),
-                        "pe_date": line.get("pe_date"),
-                        "percentile": line.get("percentile"),
-                        "position": band.get("label"),
-                        "position_summary": band.get("summary"),
-                        "status": line.get("status"),
-                        "source": line.get("source"),
-                    }
-                )
-            self._indices_cache = {
-                "indices": rows,
-                "note": (
-                    "指数只做估值位置：当前市盈率、近 5 年百分位、位置（分档沿用 "
-                    "index-position-bands-v1）；不给买点或仓位建议，也不画走势。"
-                ),
-            }
-            return self._indices_cache
-
     # --- 账本 -----------------------------------------------------------
     def _ledger_rows(self) -> list[dict[str, Any]]:
         path = ledger_paths.read_path("equity-conclusions.jsonl")
@@ -523,4 +474,4 @@ class WebApp:
         }
 
 
-__all__ = ["INDICES", "POOL_ORDER", "POOL_TITLES", "REPORT_PATHS", "WebApp"]
+__all__ = ["POOL_ORDER", "POOL_TITLES", "REPORT_PATHS", "WebApp"]

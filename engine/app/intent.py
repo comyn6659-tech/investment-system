@@ -16,11 +16,12 @@ from typing import Any
 
 from engine.app.resolve import Target, board_only, overseas
 
+# 指数与 ETF 已停做（2026-11-24 股东决定）；问到这类标的只回这一句，不另写一套卡片。
+INDEX_ETF_REMOVED = "系统不做指数与 ETF（股东 11-24 决定），只分析池内与池外的 A 股个股"
+
 INTENT_LABELS = {
     "stock": "单只个股",
     "bank": "银行",
-    "index": "指数",
-    "etf": "ETF",
     "pool_list": "池名单",
     "membership": "是否在池",
     "ranking": "排行",
@@ -35,8 +36,6 @@ INTENT_LABELS = {
 SUPPORTED_QUESTIONS = [
     "单只个股：「茅台怎么样」「600519 贵不贵」「美的能买吗」",
     "银行：「招商银行怎么样」（银行池 11 家给候选买点/等待/回避；非银行池只给价值数字与无法判断）",
-    "指数：「沪深300 现在什么位置」「恒生科技」",
-    "ETF：「510300 能买吗」（系统不分析 ETF，会提示改问它跟踪的指数）",
     "池名单：「好公司池有哪些」「收息池里的国企」「银行池」",
     "是否在池：「格力在不在好公司池」「为什么比亚迪不是好公司」「比亚迪算不算好公司」",
     "排行：「好公司里谁离买点最近」「银行池里谁离买点最近」「现在有哪些候选买点」「推荐几只股票」「A股有哪些值得投资的公司」",
@@ -188,12 +187,12 @@ def _ownership(text: str) -> str | None:
 
 
 def _target_intent(text: str, target: Target) -> Intent:
-    """已识别标的：先看歧义/ETF/范围，再看状态、历史、排行、是否在池，最后按类型。"""
+    """已识别标的：先看歧义/指数与 ETF，再看状态、历史、排行、是否在池，最后按类型。"""
     if target.ambiguous:
         return Intent("ambiguous", target=target, reason="同一名称或代码对应多个标的")
-    # ETF 支持已删除：任何 ETF 都只回一句范围说明，先于范围判断
-    if target.kind == "etf":
-        return Intent("etf", target=target)
+    # 指数与 ETF 已停做：名称仍可识别，但只回一句范围说明
+    if target.kind in ("index", "etf"):
+        return Intent("out_of_scope", target=target, reason=INDEX_ETF_REMOVED)
     scope = target.scope or {}
     if scope.get("status") == "out_of_scope":
         return Intent(
@@ -211,8 +210,6 @@ def _target_intent(text: str, target: Target) -> Intent:
         _pool(text) is not None and re.search(r"[在属]", text) and "吗" in text
     ):
         return Intent("membership", target=target, pool=_pool(text) or "quality")
-    if target.kind == "index":
-        return Intent("index", target=target)
     return Intent("stock", target=target)
 
 
@@ -231,23 +228,12 @@ def _no_target_intent(text: str) -> Intent:
     if _pool(text) is not None and _has(_POOL_LIST_PATTERNS, text):
         return Intent("pool_list", pool=_pool(text), ownership=_ownership(text))
     if any(marker in text for marker in ("创业板50", "创业板100", "创业板200", "创业板300", "创业板综", "创业板R")):
-        return Intent(
-            "out_of_scope",
-            reason="该创业板指数不在已接入范围；创业板指（399006）已于 2026-11-13 移出（官方历史估值不可得）。",
-        )
+        return Intent("out_of_scope", reason=INDEX_ETF_REMOVED)
     if overseas(text):
-        return Intent("out_of_scope", reason="境外市场个股/基金：本版只覆盖境内 A 股、境内宽基指数与境内普通被动 ETF")
+        return Intent("out_of_scope", reason=f"境外市场个股/基金不在分析范围；{INDEX_ETF_REMOVED}")
     board = board_only(text)
     if board is not None:
-        if board == "创业板":
-            return Intent(
-                "ambiguous",
-                reason=(
-                    "「创业板」是交易板块，不是指数；创业板指（399006）已移出：官方历史估值不可得"
-                    "（2026-11-13 股东决定）。创业板50 等其他创业板指数也在范围外。"
-                ),
-            )
-        return Intent("out_of_scope", reason=f"「{board}」是交易板块，不是本版接入的宽基指数")
+        return Intent("out_of_scope", reason=f"「{board}」是交易板块，不是个股；{INDEX_ETF_REMOVED}")
     if _has(_HISTORY_PATTERNS, text):
         return Intent("unrecognized", reason="想查历史结论时，请带上标的名称或代码")
     if _pool(text) is not None:
@@ -277,4 +263,4 @@ def parse(question: str, target: Target | None) -> Intent:
     return _no_target_intent(text)
 
 
-__all__ = ["INTENT_LABELS", "SUPPORTED_QUESTIONS", "Intent", "parse"]
+__all__ = ["INDEX_ETF_REMOVED", "INTENT_LABELS", "SUPPORTED_QUESTIONS", "Intent", "parse"]

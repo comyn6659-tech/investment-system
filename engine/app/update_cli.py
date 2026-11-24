@@ -1,7 +1,7 @@
 """`update` 命令入口：日常前向更新、年度重跑三池、红线扫描与账本自检。
 
 用法：
-    ./update                             # 刷新前向记录（官方市盈率序列、行情、恒生科技、监测）
+    ./update                             # 刷新前向记录（行情、监测）
     ./update --skip-network              # 只做本地可完成的部分
     ./update --dry-run                   # 不写账本与运行日志
     ./update --annual [--dry-run]        # 年度重跑三池；--dry-run 只列出步骤
@@ -19,7 +19,7 @@ import json
 import time
 from pathlib import Path
 
-from engine.data import hstech, launchd, quotes
+from engine.data import launchd, quotes
 from engine.data.daily_update import run, summary_text
 from engine.ledger import paths as ledger_paths
 from engine.monitor.ledger import MonitoringStore
@@ -63,8 +63,6 @@ def monitoring_problems(store: MonitoringStore) -> list[str]:
 
 def check() -> int:
     problems: list[str] = []
-    hstech_count, hstech_problems = hstech.check()
-    problems.extend(hstech_problems)
     quote_manifest = quotes.load_manifest()
     monitoring = MonitoringStore(ledger_paths.ledger_dir())
     task = launchd.check_launchd(ROOT)
@@ -74,7 +72,6 @@ def check() -> int:
     print(
         json.dumps(
             {
-                "hstech_monthly_valuation": hstech_count,
                 "quote_snapshots": len(quote_manifest.get("snapshots") or []),
                 "monitoring": {
                     "scans": len(monitoring.scans()),

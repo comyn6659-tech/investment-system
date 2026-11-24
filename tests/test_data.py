@@ -1,4 +1,4 @@
-"""数据层测试：数据事实、行情快照与日更补缺、恒生科技月度估值、定时任务、指数序列口径与只读快照。"""
+"""数据层测试：数据事实、行情快照与日更补缺、定时任务与只读快照。"""
 
 from __future__ import annotations
 
@@ -8,26 +8,22 @@ import plistlib
 import re
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 import pytest
 import engine.app.web as web_app
-from engine.app import index_line, pool_cards
-from engine.app.index_bands import band_for
+from engine.app import pool_cards
 from engine.app.service import AskService
 from engine.app.status_cards import status_card, status_data
 from engine.app.web import WebApp
-from engine.data import daily_update as update, hstech, index_series as series, launchd, quotes
+from engine.data import daily_update as update, launchd, quotes
 from engine.data import http as net
 from engine.data.facts import DataStatus, Fact, FactError
 from engine.data.numeric import NumericError, require_finite, sanitize_for_json
-from engine.data.series_store import FREQ_DAILY, METRIC_OFFICIAL_PE_ROLLING, SeriesStore
 from engine.data.snapshot import Snapshot, stable_digest
 
 TZ = ZoneInfo("Asia/Singapore")
-HSTECH = "INDEX:HSTECH.HKEX"
 CACHE_MARKERS = ("data/cache", 'data" / "cache', '"cache" /', "CACHE_DIR", "CACHE =")
 IGNORED_STATE_MARKERS = ("update-state.json", ".last_series_attempt.json")
 RUNTIME_GLOBS = ("engine/**/*.py", "tests/*.py")
@@ -83,9 +79,6 @@ def _write_plist(path: Path, project: Path, *, entry: str | None = None, working
                "StartCalendarInterval": {"Hour": 18, "Minute": 30}}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(plistlib.dumps(payload))
-
-def _is_month_end(day: str) -> bool:
-    return (date.fromisoformat(day) + timedelta(days=2)).month != date.fromisoformat(day).month
 
 def _runtime_files(root: Path):
     for pattern in RUNTIME_GLOBS:
@@ -228,17 +221,6 @@ def test_backfill_mismatch_aborts_without_writing(tmp_path, monkeypatch):
     assert "误差" in result["error"]
     assert not (tmp_path / "quotes-2026-11-20.json").exists()
 
-def test_official_series_gaps_count_three_indices():
-    class Store:
-        def find(self, instrument_id, metric, *, frequency):
-            assert frequency == FREQ_DAILY
-            return SimpleNamespace(observations=tuple(
-                (day.isoformat(), 1.0) for day in (date(2026, 11, 16), date(2026, 11, 19), date(2026, 11, 20))))
-
-    gaps = series.gaps(now=SATURDAY, store=Store())
-    assert len(gaps) == 6
-    assert {item["key"].split("/")[-1] for item in gaps} == {"2026-11-17", "2026-11-18"}
-
 def test_retry_three_attempts_then_success_and_four_failures():
     calls = []
 
@@ -260,39 +242,34 @@ def test_retry_three_attempts_then_success_and_four_failures():
         net.retry_call(broken, sleep=lambda _seconds: None)
     assert len(calls) == 4
 
-def test_update_light_skips_heavy_series_and_logs(tmp_path, monkeypatch):
+def test_update_light_skips_monitoring_and_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
-    monkeypatch.setattr(update.index_series, "refresh_official_series", lambda **kwargs: {"status": "ok", "indices": []})
     monkeypatch.setattr(update.quotes, "refresh",
                         lambda **kwargs: {"status": "appended", "price_date": "2026-11-13", "rows": 10})
-    monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
     payload = update.run(now=datetime(2026, 11, 13, 18, 30, tzinfo=TZ), light=True)
-    assert "official_series" not in [item["step"] for item in payload["steps"]]
+    assert [item["step"] for item in payload["steps"]] == ["quotes"]
     assert payload["status"] == "ok"
     assert (tmp_path / "update-log.jsonl").exists()
     last = update.last_run()
     assert last["status"] == "ok" and last["run_at"].startswith("2026-11-13")
 
-def test_update_failure_does_not_block_other_steps(tmp_path, monkeypatch):
+def test_update_records_failed_step_and_still_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
     monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
-    monkeypatch.setattr(update.index_series, "refresh_official_series",
+    monkeypatch.setattr(update.quotes, "refresh",
                         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("network down")))
-    monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {"status": "skipped", "reason": "today"})
-    monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
     payload = update.run(now=datetime(2026, 11, 13, 18, 30, tzinfo=TZ))
     assert payload["status"] == "failed"
-    assert any(item["status"] == "failed" for item in payload["steps"])
-    assert any(item["step"] == "quotes" for item in payload["steps"])
+    failed = [item for item in payload["steps"] if item["status"] == "failed"]
+    assert failed and "network down" in failed[0]["error"]
+    assert (tmp_path / "update-log.jsonl").exists()
 
 def test_update_log_tracks_gaps_and_daily_attempts(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
     gap = {"kind": "quotes", "key": "2026-11-20", "label": "全市场行情", "detail": "缺"}
     monkeypatch.setattr(update, "scan_gaps", lambda now=None: [gap])
     monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
-    monkeypatch.setattr(update.index_series, "refresh_official_series", lambda **kwargs: {"status": "ok"})
     monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {"status": "ok"})
-    monkeypatch.setattr(update.hstech, "run", lambda **kwargs: {"status": "skipped"})
     payload = update.run(now=SATURDAY, commit_data=False)
     quote_step = next(item for item in payload["steps"] if item["step"] == "quotes")
     assert (quote_step["gaps_found"], quote_step["gaps_filled"], quote_step["gaps_unfilled"]) == (1, 0, 1)
@@ -305,33 +282,6 @@ def test_update_log_tracks_gaps_and_daily_attempts(tmp_path, monkeypatch):
                                       ensure_ascii=False) + "\n", encoding="utf-8")
     assert update.should_attempt(datetime(2026, 11, 13, 19, 0, tzinfo=TZ)) is False
     assert update.should_attempt(datetime(2026, 11, 14, 9, 0, tzinfo=TZ)) is True
-
-# --- 恒生科技官方月度估值 ---
-def test_hstech_parse_and_append(tmp_path):
-    parsed = hstech.parse_factsheet_text("恒生科技指数 1.23 25.43\nAll data as at 30 Oct 2026\n")
-    assert {key: parsed[key] for key in ("as_of", "pe_ratio", "dividend_yield_pct")} == {
-        "as_of": "2026-10-30", "pe_ratio": 25.43, "dividend_yield_pct": 1.23}
-    record = {"schema_version": "hstech-monthly-valuation/1", "date": "2026-10-30", "frequency": "monthly",
-              "index_code": "HSTECH", "index_name": "恒生科技指数", "pe": 25.43, "dividend_yield_pct": 1.23,
-              "pb": None, "recorded_at": "2026-11-13T18:00:00+08:00"}
-    record["record_id"] = hstech.record_id(record)
-    path = tmp_path / "hstech.jsonl"
-    assert hstech.append_record(record, path=path)["status"] == "appended"
-    assert hstech.append_record(record, path=path)["status"] == "skipped"
-    changed = dict(record, pe=99.0)
-    changed["record_id"] = hstech.record_id(changed)
-    assert hstech.append_record(changed, path=path)["status"] == "conflict"
-
-def test_hstech_monthly_valuation_is_official_and_insufficient(project_root):
-    ledger = project_root / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
-    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
-    count, problems = hstech.check(ledger)
-    assert count >= 1 and problems == [] and rows and all(row["frequency"] == "monthly" for row in rows)
-    assert all(row["index_code"] == "HSTECH" and row["source_id"] == "hsi.factsheet" for row in rows)
-    assert all(row["pb"] is None and row["pe"] > 0 and _is_month_end(row["date"]) for row in rows)
-    result = index_line.position(HSTECH, as_of=date(2026, 11, 22))
-    assert (result["status"], result["percentile"]) == ("insufficient", None)
-    assert result["pe"] > 0 and _is_month_end(result["pe_date"])
 
 # --- 定时任务与手动脚本 ---
 @pytest.mark.skipif(sys.platform != "darwin", reason="定时任务只支持 macOS（launchd）")
@@ -462,44 +412,6 @@ def test_web_cache_invalidates_on_quote_and_ledger_change(tmp_path, monkeypatch)
     app.overview()
     assert (service.calls, service.resets) == (3, 2)
 
-# --- 指数序列口径 ---
-def test_three_csi_indices_have_official_pe_series(project_root):
-    store = SeriesStore(project_root / "data" / "series")
-    for meta in index_line.INDEXES[:3]:
-        found = store.find(meta["instrument_id"], METRIC_OFFICIAL_PE_ROLLING, frequency=FREQ_DAILY)
-        assert found is not None
-        assert found.source.source_id == "csindex.indicators"
-        days = [day for day, _ in found.observations]
-        assert days and days == sorted(days)
-        assert all(len(day) == 10 and day[4] == "-" and day[7] == "-" for day in days)
-        assert all(value > 0 for _, value in found.observations)
-        assert (found.start_date, found.end_date) == (days[0], days[-1])
-
-def test_position_uses_five_year_daily_window_and_band():
-    result = index_line.position("INDEX:000300.SH", as_of=date(2026, 11, 22))
-    assert result["status"] == "ok" and result["pe"] > 0
-    pe_day = date.fromisoformat(result["pe_date"])
-    assert result["pe_date"] == pe_day.isoformat()
-    assert result["window_years"] == index_line.WINDOW_YEARS == 5
-    assert result["window_start"] == pe_day.replace(year=pe_day.year - index_line.WINDOW_YEARS).isoformat()
-    assert result["covered_from"] <= result["window_start"] and result["window_count"] > 1000
-    assert 0 <= result["percentile"] <= 100
-    band = band_for(result["percentile"])
-    assert result["band"]["label"] == band["label"]
-    assert result["band"]["band_id"] == "index-position-bands-v1"
-
-def test_percentile_formula_counts_less_and_half_equal():
-    # 100 ×（小于 + 0.5 × 等于）/ 观测数：10 比 20 小，两个 20 相等
-    assert index_line._percentile([10.0, 20.0, 20.0], 20.0) == pytest.approx(100 * 2 / 3)
-
-def test_short_series_is_insufficient_and_unknown_index_reported():
-    observations = [("2022-01-03", 10.0), ("2023-01-03", 20.0), ("2024-01-03", 20.0)]
-    result = index_line._series_result(index_line.INDEXES[0], observations, source="test")
-    # 5 年窗口要求序列覆盖到 2019 年以前；这里从 2022 才开始，判历史不足
-    assert (result["status"], result["percentile"]) == ("insufficient", None)
-    assert result["pe"] == pytest.approx(20.0)
-    assert index_line.position("INDEX:399006.SZ")["status"] == "unknown_index"
-
 # --- 已批准规则与名称识别 ---
 def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     from engine.pools import runner
@@ -518,15 +430,13 @@ def test_bank_valuation_v21_enabled(project_root):
     payload = json.loads(run.stdout)
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
 
-def test_hstech_name_resolution():
+def test_index_and_etf_names_resolve_to_out_of_scope():
     service = _service()
-    for text in ("恒生科技", "恒生科技指数", "HSTECH"):
+    for text in ("沪深300", "中证500", "恒生科技", "HSTECH", "510300"):
         target = service.target_index.match(text)
-        assert target is not None and not target.ambiguous
-        assert target.instrument_id == HSTECH
-    other = service.target_index.match("恒生指数")
-    assert other is not None and (other.scope or {}).get("status") == "out_of_scope"
-    assert service.ask("恒生指数 现在什么位置").intent.name == "out_of_scope"
+        assert target is not None and not target.ambiguous, text
+        assert target.kind in ("index", "etf"), text
+        assert service.ask(f"{text} 现在什么位置").intent.name == "out_of_scope", text
 
 # --- 只读已提交快照 ---
 @pytest.mark.parametrize("markers", [CACHE_MARKERS, IGNORED_STATE_MARKERS], ids=["cache", "ignored-state"])
@@ -547,7 +457,7 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
     required = [ASK_OWNERSHIP] + [project_root / relative for relative in (
         "data/policies/equity-policy-v1.1.json", "data/policies/cyclical-industries-v1.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
-        "data/ledger/hstech-monthly-valuation.jsonl", "data/ledger/update-log.jsonl",
+        "data/ledger/update-log.jsonl",
         "data/pool-valuation/live/manifest.json", "data/ask/aliases.json")]
     for path in required:
         assert path.exists(), path

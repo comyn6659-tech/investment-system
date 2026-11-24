@@ -1,4 +1,4 @@
-"""问答卡片测试：意图分派、类型标注、排行分组、个股/银行/指数卡片、
+"""问答卡片测试：意图分派、类型标注、排行分组、个股/银行/范围外卡片、
 账本写入与自动更新、两处临时提示。
 
 价格固定用批量快照（analysis_date=2026-11-14）；服务与卡片夹具见 conftest.py。
@@ -32,9 +32,8 @@ from engine.app.company_type import (
     ordered_types,
     type_line,
 )
-from engine.app.formatting import AVOID_REVIEW_NOTE, BANK_VALUATION_REVIEW_NOTE, ETF_REPLY
-from engine.app.index_bands import band_for
-from engine.app.intent import SUPPORTED_QUESTIONS
+from engine.app.formatting import AVOID_REVIEW_NOTE, BANK_VALUATION_REVIEW_NOTE
+from engine.app.intent import INDEX_ETF_REMOVED, SUPPORTED_QUESTIONS
 from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
 from engine.app.service import AskService
 from engine.data import daily_update as update
@@ -74,9 +73,7 @@ def _card_contract(intent: str, name: str, markdown: str) -> list[str]:
     """每张默认卡片的共同约定：首行、长度、免责声明、数据日期与来源。"""
     problems, lines = [], markdown.splitlines()
     first = lines[0] if lines else ""
-    if intent == "etf":  # ETF 不分析：只有一句范围说明，没有日期/来源/免责声明
-        return [] if markdown == ETF_REPLY else [f"{name} ETF 不是一句范围说明"]
-    prefix = {"index": "估值位置："}.get(intent, "类型：" if intent in ("stock", "bank") else "**结论：")
+    prefix = "类型：" if intent in ("stock", "bank") else "**结论："
     if not first.startswith(prefix):
         problems.append(f"{name} 首行不是「{prefix}」：{first!r}")
     if intent in ("stock", "bank") and (len(lines) < 2 or lines[1] != hint_line()):
@@ -207,17 +204,13 @@ def test_stock_and_bank_cards_start_with_type(card, name, expected_type):
 
 
 def test_non_stock_cards_keep_conclusion_first(card):
-    for question in ("沪深300 现在什么位置", "恒生科技", "好公司池有哪些",
-                     "数据是哪天的", "茅台以前的结论"):
+    for question in ("好公司池有哪些", "数据是哪天的", "茅台以前的结论",
+                     "沪深300 现在什么位置", "510300 能买吗"):
         text = card(question).markdown
         first = text.splitlines()[0]
-        if question in ("沪深300 现在什么位置", "恒生科技"):
-            assert first.startswith("估值位置："), question
-        else:
-            assert first.startswith("**结论："), question
+        assert first.startswith("**结论："), question
         assert "类型：" not in text, question
         assert f"提示：{MOAT_HINT}" not in text, question
-    assert card("510300 能买吗").markdown == ETF_REPLY
     assert "可问：好公司池里谁离买点最近" in card("好公司池有哪些").markdown
     assert "可问：稳定收息池里谁离买点最近" in card("收息池有哪些公司").markdown
 
@@ -291,38 +284,22 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     assert sum(1 for value in expected.values() if value == "candidate_buy_point") == 3
 
 
-def test_index_cards_positions_bands_and_etf_reply(card):
-    csi = card("沪深300 现在什么位置")
-    assert csi.intent.name == "index"
-    assert csi.data["conclusion"] == "undetermined"
-    first = csi.markdown.splitlines()[0]
-    assert first.startswith(f"估值位置：{csi.data['position']}（沪深300 滚动市盈率 ")
-    assert f"{csi.data['pe']:,.2f}" in first
-    assert f"近 5 年第 {csi.data['percentile']:.0f} 百分位）" in first
-    for word in ("当前市盈率", "近 5 年百分位", "有效观测", "位置：", "不给买点", "不构成投资建议"):
-        assert word in csi.markdown, word
-    assert "中证指数有限公司官方历史行情" in csi.markdown
-    for term in ("正式结论", "entry", "研究画像", "候选 A", "研究信号"):
-        assert term not in csi.markdown, term
-
-    hstech = card("恒生科技")
-    assert hstech.markdown.splitlines()[0] == "估值位置：历史不足，暂不给位置"
-    assert f"- 当前市盈率：{hstech.data['pe']:,.2f}（{hstech.data['pe_date']}）" in hstech.markdown
-    assert "恒生指数有限公司官方指数单张（月度市盈率" in hstech.markdown and "正式结论" not in hstech.markdown
-    assert hstech.data["percentile"] is None and hstech.data["position"] is None
-
-    out_of_scope = card("创业板指")
-    assert out_of_scope.intent.name == "out_of_scope"
-    assert "不在本版已接入的研究范围" in out_of_scope.markdown
-
-    for percentile, label in {0: "偏低", 19.9: "偏低", 20: "较低", 39.9: "较低", 40: "居中",
-                              59.9: "居中", 60: "较高", 79.9: "较高", 80: "偏高", 100: "偏高"}.items():
-        band = band_for(percentile)
-        assert band is not None and band["label"] == label, percentile
-        assert "目前估值处于近 5 年" in band["summary"]
-    bands = json.loads((ROOT / "data" / "policies" / "index-position-bands-v1.json").read_text(encoding="utf-8"))
-    assert bands["schema_version"] == "index-position-bands/1"
-    assert [b["label"] for b in bands["bands"]] == ["偏低", "较低", "居中", "较高", "偏高"]
+def test_index_and_etf_questions_get_one_scope_sentence(card):
+    for question, name in (
+        ("沪深300 现在什么位置", "沪深300"),
+        ("中证500 贵不贵", "中证500"),
+        ("中证1000 什么位置", "中证1000"),
+        ("恒生科技", "恒生科技指数"),
+        ("510300 能买吗", "沪深300ETF华泰柏瑞"),
+    ):
+        result = card(question)
+        assert result.intent.name == "out_of_scope", question
+        assert result.markdown.splitlines()[0].startswith("**结论：无法判断**"), question
+        assert f"标的：{name}（" in result.markdown, question
+        assert f"原因：{INDEX_ETF_REMOVED}" in result.markdown, question
+        assert "本版覆盖：境内 A 股个股（池内与池外）；不做指数与 ETF。" in result.markdown
+        for term in ("估值位置", "百分位", "估值序列", "跟踪的指数"):
+            assert term not in result.markdown, (question, term)
 
 
 def test_byd_reason_text_is_explained_once(service, card):

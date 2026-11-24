@@ -17,9 +17,7 @@ from typing import Any
 from engine.app.bank_cards import bank_card, is_bank
 from engine.app.cards import (
     ambiguous_card,
-    etf_card,
     help_card,
-    index_card,
     not_found_card,
     out_of_scope_card,
 )
@@ -54,7 +52,7 @@ from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
 from engine.valuation.policy import load_policy
 
 
-PRICE_INTENTS = {"stock", "bank", "index", "ranking", "pool_list", "status"}
+PRICE_INTENTS = {"stock", "bank", "ranking", "pool_list", "status"}
 
 
 @dataclass
@@ -84,16 +82,14 @@ def _unrecognized_card(service, question: str, intent: Intent) -> dict[str, Any]
 # 意图 → 卡片处理函数：参数为（服务、原问题、意图、标的、是否要详情），返回卡片文字与数据。
 CARDS = {
     "changes": lambda s, q, i, t, d: {"markdown": changes_card(s, detail=d)},
-    "ambiguous": lambda s, q, i, t, d: {"markdown": ambiguous_card(s, q, i, t)},
-    "out_of_scope": lambda s, q, i, t, d: {"markdown": out_of_scope_card(s, q, i)},
+    "ambiguous": lambda s, q, i, t, d: {"markdown": ambiguous_card(i, t)},
+    "out_of_scope": lambda s, q, i, t, d: {"markdown": out_of_scope_card(i)},
     "status": lambda s, q, i, t, d: {"markdown": status_card(s, detail=d)},
     "history": lambda s, q, i, t, d: {"markdown": history_card(s, i.target, detail=d)},
     "ranking": lambda s, q, i, t, d: ranking(s, i, detail=d),
     "pool_list": lambda s, q, i, t, d: pool_list(s, i, detail=d),
     "membership": lambda s, q, i, t, d: membership(s, i, detail=d),
     "bank": lambda s, q, i, t, d: bank_card(s, i.target, detail=d),
-    "index": lambda s, q, i, t, d: index_card(s, i.target, detail=d),
-    "etf": lambda s, q, i, t, d: etf_card(s, i.target, detail=d),
     "stock": lambda s, q, i, t, d: stock_card(s, i.target, detail=d),
     "unrecognized": lambda s, q, i, t, d: _unrecognized_card(s, q, i),
 }

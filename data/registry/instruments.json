@@ -1,6 +1,6 @@
 {
   "schema_version": "instrument-lookup/1",
-  "description": "标的精简查找表：只用代码、简称与常用别名识别股票/指数/ETF；不参与估值。研究范围写在 scope，已批准规则见 data/policies。",
+  "description": "标的精简查找表：只用代码、简称与常用别名识别股票、指数与 ETF 的名称，不参与估值；指数与 ETF 只用于认出后给范围说明。已批准规则见 data/policies。",
   "verified_at": "2026-11-11T02:30:00+08:00",
   "instruments": [
     {
@@ -13,11 +13,7 @@
         "CSI 300"
       ],
       "asset_class": "index",
-      "code": "000300",
-      "scope": {
-        "status": "in_scope",
-        "detail": "首批研究样本：境内A股宽基指数"
-      }
+      "code": "000300"
     },
     {
       "instrument_id": "INDEX:000905.SH",
@@ -29,11 +25,7 @@
         "CSI 500"
       ],
       "asset_class": "index",
-      "code": "000905",
-      "scope": {
-        "status": "in_scope",
-        "detail": "首批研究样本：境内A股宽基指数"
-      }
+      "code": "000905"
     },
     {
       "instrument_id": "INDEX:000852.SH",
@@ -44,11 +36,7 @@
         "CSI 1000"
       ],
       "asset_class": "index",
-      "code": "000852",
-      "scope": {
-        "status": "in_scope",
-        "detail": "首批研究样本：境内A股宽基指数"
-      }
+      "code": "000852"
     },
     {
       "instrument_id": "INDEX:000001.SH",
@@ -58,11 +46,7 @@
         "上证综合指数"
       ],
       "asset_class": "index",
-      "code": "000001",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "000001"
     },
     {
       "instrument_id": "INDEX:000510.SH",
@@ -71,11 +55,7 @@
         "中证A500指数"
       ],
       "asset_class": "index",
-      "code": "000510",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "000510"
     },
     {
       "instrument_id": "INDEX:399001.SZ",
@@ -85,11 +65,7 @@
         "深成指"
       ],
       "asset_class": "index",
-      "code": "399001",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "399001"
     },
     {
       "instrument_id": "INDEX:399006.SZ",
@@ -101,11 +77,7 @@
         "399006"
       ],
       "asset_class": "index",
-      "code": "399006",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "已移出：官方历史估值不可得（2026-11-13 股东决定）。名称仍可识别，但本版指数线只做估值位置，不再记录研究信号与官方当日估值。"
-      }
+      "code": "399006"
     },
     {
       "instrument_id": "INDEX:000015.SH",
@@ -115,11 +87,7 @@
         "红利指数"
       ],
       "asset_class": "index",
-      "code": "000015",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "000015"
     },
     {
       "instrument_id": "INDEX:000922.CSI",
@@ -128,11 +96,7 @@
         "中证红利指数"
       ],
       "asset_class": "index",
-      "code": "000922",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "000922"
     },
     {
       "instrument_id": "INDEX:NDX.NASDAQ",
@@ -143,11 +107,7 @@
         "NDX"
       ],
       "asset_class": "index",
-      "code": "NDX",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "NDX"
     },
     {
       "instrument_id": "INDEX:HSI.HKEX",
@@ -157,11 +117,7 @@
         "HSI"
       ],
       "asset_class": "index",
-      "code": "HSI",
-      "scope": {
-        "status": "out_of_scope",
-        "detail": "本版指数线只做沪深300、中证500、中证1000、恒生科技的估值位置（2026-11-22 股东决定）"
-      }
+      "code": "HSI"
     },
     {
       "instrument_id": "ETF:510300.SH",
@@ -271,11 +227,7 @@
         "Hang Seng TECH"
       ],
       "asset_class": "index",
-      "code": "HSTECH",
-      "scope": {
-        "status": "in_scope",
-        "detail": "第四阶段第九批研究样本：恒生科技指数（HSTECH）；官方收盘/全收益与月度当前估值已接入，官方历史估值未取得，不做信号与回测"
-      }
+      "code": "HSTECH"
     }
   ]
 }

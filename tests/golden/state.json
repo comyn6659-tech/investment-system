@@ -4,13 +4,6 @@
     "quote_rows": 5225,
     "stale": null,
     "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
-    "index_pe_series_date": "2026-11-23",
-    "hstech": {
-      "date": "2026-10-30",
-      "pe": 25.43,
-      "dividend_yield_pct": 1.23,
-      "records": 1
-    },
     "equity_policy": {
       "policy_id": "equity-policy-v1.1",
       "status": "approved",

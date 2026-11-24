@@ -9,7 +9,6 @@ const state = {
   pools: null,
   activePool: 'quality',
   poolSort: { key: null, dir: 1 },
-  indices: null,
   ledger: null,
   status: null,
   modal: null,
@@ -165,7 +164,6 @@ const loaders = {
   ask: () => {},
   overview: loadOverview,
   pools: loadPools,
-  indices: loadIndices,
   ledger: loadLedger,
   status: loadStatus,
 };
@@ -571,45 +569,6 @@ function initModal() {
   });
 }
 
-/* ---------- 指数 ---------- */
-
-async function loadIndices() {
-  if (state.indices) {
-    renderIndices();
-    return;
-  }
-  $('indices-body').innerHTML = '<p class="hint">正在读取四只指数的位置与已提交序列…</p>';
-  try {
-    state.indices = await api('/api/indices');
-    renderIndices();
-  } catch (error) {
-    $('indices-body').innerHTML = '<div class="error">加载失败：' + esc(error.message) + '</div>';
-  }
-}
-
-function renderIndices() {
-  const payload = state.indices;
-  const rows = payload.indices
-    .map((item) => {
-      const pe = item.pe == null ? '—' : Number(item.pe).toFixed(2);
-      const pct = item.percentile == null ? '—' : Math.round(item.percentile) + '%';
-      const position = item.position || (item.status === 'insufficient' ? '历史不足，暂不给位置' : '—');
-      return (
-        '<tr><td>' + esc(item.name) + '</td>' +
-        '<td>' + esc(pe) + '</td>' +
-        '<td>' + esc(item.pe_date || '—') + '</td>' +
-        '<td>' + esc(pct) + '</td>' +
-        '<td>' + esc(position) + '</td></tr>'
-      );
-    })
-    .join('');
-  $('indices-body').innerHTML =
-    '<table class="grid"><thead><tr>' +
-    '<th>指数</th><th>当前市盈率</th><th>市盈率日期</th><th>近 5 年百分位</th><th>位置</th>' +
-    '</tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p class="hint">' + esc(payload.note) + '</p>';
-}
-
 /* ---------- 账本 ---------- */
 
 async function loadLedger() {
@@ -762,7 +721,6 @@ async function loadStatus() {
 
 function renderStatus(payload) {
   const status = payload.status;
-  const hstech = status.hstech;
   const rows = [
     ['行情日期', status.quote_date || '未取得（腾讯财经全市场快照）'],
   ];
@@ -770,11 +728,6 @@ function renderStatus(payload) {
   rows.push(
     ['行情快照行数', String(status.quote_rows)],
     ['财务数据', status.financial],
-    ['指数官方估值序列（沪深300）', status.index_pe_series_date || '—'],
-    [
-      '恒生科技官方月度估值',
-      hstech.date ? hstech.date + '（PE ' + hstech.pe + '，股息率 ' + hstech.dividend_yield_pct + '%）' : '—',
-    ],
   );
   const gaps = status.remaining_gaps || [];
   const gapCounts = (status.update && status.update.gap_counts) || {};

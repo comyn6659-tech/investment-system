@@ -1,4 +1,4 @@
-"""本地页面测试：入口与只读接口、总览/三池/指数/账本/数据状态、页面与命令行一致、
+"""本地页面测试：入口与只读接口、总览/三池/账本/数据状态、页面与命令行一致、
 页面写账本规则、禁用词与错误请求。
 
 页面用与终端相同的引擎；价格固定用批量快照（analysis_date=2026-11-14）。
@@ -127,13 +127,14 @@ def test_web_command_starts_and_prints_local_url():
             process.wait(timeout=15)
 
 
-def test_page_has_six_sections_assets_and_no_external_resources(web):
+def test_page_has_five_sections_assets_and_no_external_resources(web):
     status, ctype, body = get_text(web["url"])
     assert status == 200 and "text/html" in ctype
-    for label in ("提问", "买点总览", "三个池", "指数", "账本", "数据状态"):
+    for label in ("提问", "买点总览", "三个池", "账本", "数据状态"):
         assert label in body
-    for panel in ("ask", "overview", "pools", "indices", "ledger", "status"):
+    for panel in ("ask", "overview", "pools", "ledger", "status"):
         assert f'id="panel-{panel}"' in body
+    assert "指数" not in body
     for element in ('id="pool-search"', 'id="pool-industry"', 'id="pool-ownership"', 'id="pool-cycle"',
                     'id="overview-pool"', 'id="overview-industry"', 'id="overview-ownership"',
                     'id="ledger-input"', 'id="modal"'):
@@ -232,21 +233,12 @@ def test_company_endpoint_returns_card_and_scorecard(web):
     assert in_pool["scorecard"]["markdown"] == reference.ask("贵州茅台在不在好公司池", detail=True).markdown
 
 
-def test_indices_payload_has_four_rows_and_position_columns(web):
-    status, payload = get_json(_api(web["url"], "api/indices"))
+def test_index_endpoint_and_status_fields_are_gone(web):
+    status, _payload = get_json(_api(web["url"], "api/indices"))
+    assert status == 404
+    status, payload = get_json(_api(web["url"], "api/status"))
     assert status == 200
-    assert [item["name"] for item in payload["indices"]] == ["沪深300", "中证500", "中证1000", "恒生科技"]
-    for item in payload["indices"][:3]:
-        assert item["status"] == "ok" and item["pe"] > 0
-        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["pe_date"])
-        assert 0 <= item["percentile"] <= 100
-        assert item["position"] in ("偏低", "较低", "居中", "较高", "偏高")
-        assert "中证指数有限公司" in item["source"] and "trend" not in item
-    hstech = payload["indices"][3]
-    assert hstech["status"] == "insufficient"
-    assert hstech["percentile"] is None and hstech["position"] is None
-    assert "恒生指数有限公司" in hstech["source"]
-    assert "只做估值位置" in payload["note"]
+    assert "hstech" not in payload["status"] and "index_pe_series_date" not in payload["status"]
 
 
 def test_ledger_endpoint_lists_and_filters_with_reversals(web):
@@ -353,8 +345,7 @@ def test_recompute_button_matches_cli_and_reports_unknown(web):
 
 def test_banned_terms_absent_from_cards_static_assets_and_list(web, card):
     questions = ("贵州茅台怎么样", "华荣股份怎么样", "杰克科技怎么样", "长江电力怎么样", "云南白药怎么样",
-                 "招商银行怎么样", "平安银行怎么样", "比亚迪怎么样", "京东方A怎么样", "沪深300 现在什么位置",
-                 "中证500 现在什么位置", "中证1000 现在什么位置", "恒生科技", "哪些到了买点",
+                 "招商银行怎么样", "平安银行怎么样", "比亚迪怎么样", "京东方A怎么样", "哪些到了买点",
                  "好公司池有哪些", "银行池里谁离买点最近", "数据状态")
     problems = [
         f"{question} 出现 {term!r}"

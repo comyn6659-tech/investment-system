@@ -113,8 +113,6 @@ class PageHandler(BaseHTTPRequestHandler):
                     return self._send_error_json("缺少 code", 400)
                 payload = self.app.company(code, pool=pool, detail=detail)
                 return self._send_json(payload, 200 if payload.get("ok") else 404)
-            if path == "/api/indices":
-                return self._send_json(self.app.indices())
             if path == "/api/ledger":
                 return self._send_json(self.app.ledger((query.get("q") or [None])[0]))
             if path == "/api/status":

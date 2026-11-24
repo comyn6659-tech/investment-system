@@ -10,7 +10,6 @@ from engine.app.formatting import conclusion_label, money
 from engine.app.intent import Intent
 from engine.app.paths import (
     BANK_VALUATION_POLICY,
-    HSTECH_LEDGER,
     LEDGER,
     QUALITY_POLICY,
     ROOT,
@@ -37,23 +36,6 @@ def _quote_state() -> dict[str, Any]:
         "quote_date": payload["price_date"] if payload else None,
         "quote_rows": len(payload["rows"]) if payload else 0,
         "stale": stale,
-    }
-
-
-def _hstech_state() -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
-    if HSTECH_LEDGER.exists():
-        rows = [
-            json.loads(line)
-            for line in HSTECH_LEDGER.read_text(encoding="utf-8").splitlines()
-            if line
-        ]
-    latest = rows[-1] if rows else None
-    return {
-        "date": (latest or {}).get("date"),
-        "pe": (latest or {}).get("pe"),
-        "dividend_yield_pct": (latest or {}).get("dividend_yield_pct"),
-        "records": len(rows),
     }
 
 
@@ -127,13 +109,8 @@ def _launchd_state() -> dict[str, Any]:
 
 
 def _remaining_gaps(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """只保留仍在前向更新里的缺口类别；已退役的类别（候选 A 信号、官方当日估值）
-    不再进入状态卡片，旧更新日志本身不改。"""
-    kind_labels = {
-        "quotes": "全市场行情",
-        "official_series": "官方市盈率序列",
-        "hstech_monthly": "恒生科技官方月度估值",
-    }
+    """只保留仍在前向更新里的缺口类别（现在只有全市场行情）；旧更新日志本身不改。"""
+    kind_labels = {"quotes": "全市场行情"}
     gaps = []
     for item in state.get("remaining_gaps") or []:
         if not isinstance(item, dict) or str(item.get("kind")) not in kind_labels:
@@ -154,8 +131,6 @@ def status_data(service) -> dict[str, Any]:
     return {
         **quote,
         "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
-        "index_pe_series_date": latest_text_series(service, "INDEX:000300.SH", "official_pe_rolling")[0],
-        "hstech": _hstech_state(),
         **_policy_state(service),
         "update": {
             "run_at": state.get("run_at"),
@@ -172,7 +147,6 @@ def status_data(service) -> dict[str, Any]:
 def status_card(service, *, detail: bool = False) -> str:
     data = status_data(service)
     quote_date = data["quote_date"] or "未取得"
-    hstech = data["hstech"]
     policy = data["equity_policy"]
     pool_rules = data["pool_rules"]
     state = data["update"]
@@ -181,13 +155,7 @@ def status_card(service, *, detail: bool = False) -> str:
         "",
         f"- 行情：{quote_date}（腾讯财经全市场快照；收盘前取上一交易日收盘）",
         f"- 财务：{data['financial']}",
-        f"- 指数官方估值序列：{data['index_pe_series_date'] or '—'}（中证指数官网滚动市盈率）",
     ]
-    if hstech["date"]:
-        lines.append(
-            f"- 恒生科技官方月度估值：{hstech['date']} "
-            f"（PE {hstech['pe']}，股息率 {hstech['dividend_yield_pct']}%）"
-        )
     lines += [
         f"- 个股政策：{policy['policy_id']}（{policy['status']}；批准 {policy['approved_at']}；"
         f"复核 {policy['review_date']}）",
@@ -226,7 +194,6 @@ def status_card(service, *, detail: bool = False) -> str:
         lines += [
             "",
             "【详情】",
-            f"- 恒生科技月度记录：{hstech['records']} 条",
             f"- 行情快照行数：{data['quote_rows']}",
             f"- 政策文件：{POLICY_PATH.relative_to(ROOT)}",
             f"- 更新日志：data/ledger/update-log.jsonl",
@@ -341,20 +308,9 @@ def history_card(service, target: Target | None, *, detail: bool = False) -> str
     return "\n".join(lines)
 
 
-def latest_text_series(service, instrument_id: str, metric: str) -> tuple[str | None, str | None]:
-    from engine.data.series_store import FREQ_DAILY, SeriesStore
-
-    store = SeriesStore(ROOT / "data" / "series")
-    item = store.find(instrument_id, metric, frequency=FREQ_DAILY)
-    if item is None:
-        return None, None
-    return item.end_date, item.source.publisher
-
-
 __all__ = [
     "changes_card",
     "history_card",
-    "latest_text_series",
     "status_card",
     "status_data",
 ]

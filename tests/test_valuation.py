@@ -537,8 +537,6 @@ def test_cyclical_rerun_records_changes_without_ledger_writes(project_root):
     assert {"000920", "002749"} <= {row["code"] for row in pool["affected_not_changed"]}
     assert pool["ledger"]["added"] == [] and pool["ledger"]["conflicts"] == []
     assert payload["test_set"]["total"] == 30 and payload["test_set"]["changed_count"] == 0
-    text = rc.describe(rc.INDEX_NOT_IN_FIRST_BATCH)
-    assert all(word in text for word in ("首批", "恒生科技", "已接入指数"))
 def test_ask_card_uses_chinese_condition_names():
     service = AskService(allow_update=False, write_ledger=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
     text = service.ask("茅台怎么样").markdown

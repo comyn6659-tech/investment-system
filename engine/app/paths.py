@@ -21,7 +21,6 @@ OWNERSHIP = INCOME_SNAPSHOT / "ownership.csv.gz"
 BANK_INPUTS = ROOT / "data" / "bank-pool" / "valuation-inputs.csv.gz"
 BANK_INDICATORS = BANK_SNAPSHOT / "bank-indicators.csv.gz"
 BANK_OWNERSHIP = BANK_SNAPSHOT / "ownership.csv.gz"
-HSTECH_LEDGER = ROOT / "data" / "ledger" / "hstech-monthly-valuation.jsonl"
 
 
 __all__ = [
@@ -32,7 +31,6 @@ __all__ = [
     "BANK_REPORT",
     "BANK_SNAPSHOT",
     "BANK_VALUATION_POLICY",
-    "HSTECH_LEDGER",
     "INCOME_POLICY",
     "INCOME_REPORT",
     "INCOME_SNAPSHOT",
