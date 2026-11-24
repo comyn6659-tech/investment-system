@@ -39,8 +39,7 @@ PLIST_CONTENT="$(cat <<PLIST
   <string>$LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$PYTHON</string>
-    <string>$PROJECT/tools/update.py</string>
+    <string>$PROJECT/update</string>
   </array>
   <key>WorkingDirectory</key>
   <string>$PROJECT</string>
@@ -84,7 +83,7 @@ launchctl load -w "$PLIST"
 echo "已安装每日 18:30 前向更新任务：$LABEL"
 echo "plist：$PLIST"
 echo "程序：$PYTHON"
-echo "脚本：$PROJECT/tools/update.py"
+echo "入口：$PROJECT/update"
 echo "工作目录：$PROJECT"
 echo "查看日志：$LOG_DIR/daily-update.log"
 echo "卸载命令：$PROJECT/scripts/uninstall-daily-update.sh"

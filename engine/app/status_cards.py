@@ -5,21 +5,21 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from engine.ask.cards import help_card
-from engine.ask.formatting import conclusion_label, money
-from engine.ask.intent import Intent
-from engine.ask.paths import (
+from engine.app.cards import help_card
+from engine.app.formatting import conclusion_label, money
+from engine.app.intent import Intent
+from engine.app.paths import (
     BANK_VALUATION_POLICY,
     HSTECH_LEDGER,
     LEDGER,
-    POLICY,
     QUALITY_POLICY,
     ROOT,
 )
-from engine.ask.resolve import Target
+from engine.app.resolve import Target
 from engine.clock import now as clock_now
 from engine.data import daily_update, quotes
 from engine.monitor.changes import changes_data
+from engine.valuation.market import POLICY_PATH
 
 
 def _quote_state() -> dict[str, Any]:
@@ -209,7 +209,7 @@ def status_card(service, *, detail: bool = False) -> str:
             "【详情】",
             f"- 恒生科技月度记录：{hstech['records']} 条",
             f"- 行情快照行数：{data['quote_rows']}",
-            f"- 政策文件：{POLICY.relative_to(ROOT)}",
+            f"- 政策文件：{POLICY_PATH.relative_to(ROOT)}",
             f"- 更新日志：data/ledger/update-log.jsonl",
         ]
     lines += ["", "不构成投资建议。"]

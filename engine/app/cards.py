@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.ask import index_line
-from engine.ask.formatting import ETF_REPLY
-from engine.ask.intent import Intent, SUPPORTED_QUESTIONS
-from engine.ask.resolve import Target
+from engine.app import index_line
+from engine.app.formatting import ETF_REPLY
+from engine.app.intent import Intent, SUPPORTED_QUESTIONS
+from engine.app.resolve import Target
 from engine.valuation import reason_codes as rc
 
 

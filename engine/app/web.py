@@ -13,15 +13,15 @@ from datetime import date
 from typing import Any
 
 from engine.ledger import paths as ledger_paths
-from engine.ask.company_type import classify as classify_company_type
-from engine.ask.company_type import ordered_types
-from engine.ask import index_line
-from engine.ask.intent import Intent
-from engine.ask.plain import cycle_text
-from engine.ask import bank_cards, pool_cards, status_cards, stock_cards
-from engine.ask.formatting import CONCLUSION_LABELS, POOL_LABELS
-from engine.ask.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
-from engine.ask.service import AskService
+from engine.app.company_type import classify as classify_company_type
+from engine.app.company_type import ordered_types
+from engine.app import index_line
+from engine.app.intent import Intent
+from engine.app.plain import cycle_text
+from engine.app import bank_cards, pool_cards, status_cards, stock_cards
+from engine.app.formatting import CONCLUSION_LABELS, POOL_LABELS
+from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
+from engine.app.service import AskService
 from engine.data import quotes
 from engine.ledger.conclusions import (
     FORMAL_CONCLUSIONS,
@@ -138,7 +138,7 @@ class WebApp:
 
     def name_for(self, code: str) -> str:
         key = str(code).zfill(6)
-        return self.service.batch.name_for(key) or key
+        return self.service.market.batch.name_for(key) or key
 
     # --- 提问 -----------------------------------------------------------
     def ask(self, question: str, *, detail: bool = False) -> dict[str, Any]:
@@ -333,7 +333,7 @@ class WebApp:
         self, code: str, *, pool: str | None = None, detail: bool = False
     ) -> dict[str, Any]:
         key = str(code).zfill(6)
-        name = self.service.batch.name_for(key)
+        name = self.service.market.batch.name_for(key)
         if not name:
             return {"ok": False, "error": f"全市场清单里没有代码 {key}"}
         with self._lock:

@@ -14,7 +14,7 @@ import pytest
 
 from engine import clock
 from engine.ledger import paths as ledger_paths
-from engine.ask.service import AskService
+from engine.app.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
@@ -63,7 +63,7 @@ def test_ask_command_writes_to_temp_ledger_not_repo(monkeypatch):
     ledger = directory / "equity-conclusions.jsonl"
     original = ledger.read_text(encoding="utf-8") if ledger.exists() else ""
     result = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "招商银行怎么样"],
+        [sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
         cwd=ROOT,
         capture_output=True,
         text=True,

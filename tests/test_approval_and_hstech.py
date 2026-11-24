@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from engine.ask import index_line
-from engine.ask.formatting import ETF_REPLY
-from engine.ask.service import AskService
+from engine.app import index_line
+from engine.app.formatting import ETF_REPLY
+from engine.app.service import AskService
 from engine.data.series_store import FREQ_DAILY, METRIC_OFFICIAL_PE_ROLLING, SeriesStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +53,7 @@ def test_bank_valuation_v21_enabled():
     approved = json.loads((ROOT / "data" / "policies" / "bank-valuation-v2.1.json").read_text(encoding="utf-8"))
     assert approved["status"] == "approved" and approved["approved"] is True
     run = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "招商银行怎么样"],
+        [sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
         cwd=ROOT,
         capture_output=True,
         text=True,

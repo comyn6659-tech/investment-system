@@ -181,7 +181,7 @@ def test_real_ledger_has_two_reversals_for_junzheng_and_yangnong():
 
 
 def test_history_question_shows_two_records_and_reason():
-    from engine.ask.service import AskService
+    from engine.app.service import AskService
 
     service = AskService(
         allow_update=False, write_ledger=False, use_live_quotes=False,

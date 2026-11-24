@@ -14,8 +14,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from engine.ask.bank_cards import bank_card, is_bank
-from engine.ask.cards import (
+from engine.app.bank_cards import bank_card, is_bank
+from engine.app.cards import (
     ambiguous_card,
     etf_card,
     help_card,
@@ -23,27 +23,25 @@ from engine.ask.cards import (
     not_found_card,
     out_of_scope_card,
 )
-from engine.ask.intent import Intent, parse
-from engine.ask.not_found import unknown_subject
-from engine.ask.paths import (
+from engine.app.intent import Intent, parse
+from engine.app.not_found import unknown_subject
+from engine.app.paths import (
     BANK_POLICY,
     BANK_REPORT,
     BANK_SNAPSHOT,
     INCOME_POLICY,
     INCOME_REPORT,
     INCOME_SNAPSHOT,
-    MACRO,
     OWNERSHIP,
-    POLICY,
     QUALITY_POLICY,
     QUALITY_REPORT,
     QUALITY_SNAPSHOT,
     ROOT,
 )
-from engine.ask.pool_cards import membership, pool_list, ranking
-from engine.ask.resolve import Target, TargetIndex
-from engine.ask.status_cards import changes_card, history_card, status_card
-from engine.ask.stock_cards import stock_card
+from engine.app.pool_cards import membership, pool_list, ranking
+from engine.app.resolve import Target, TargetIndex
+from engine.app.status_cards import changes_card, history_card, status_card
+from engine.app.stock_cards import stock_card
 from engine.clock import now as clock_now
 from engine.data import daily_update, quotes
 from engine.data.trading_calendar import is_trading_day
@@ -52,6 +50,7 @@ from engine.monitor.ledger import MonitoringStore
 from engine.pools import load_policy as load_pool_policy, load_snapshot_dir, read_table
 from engine.valuation.batch import BatchStore
 from engine.valuation.macro import load_macro_series
+from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
 from engine.valuation.policy import load_policy
 
 
@@ -124,6 +123,7 @@ class AskService:
         use_live_quotes: bool = True,
         update_timeout: float = 10.0,
         monitoring: MonitoringStore | None = None,
+        batch: BatchStore | None = None,
     ):
         self.root = root
         self.allow_update = allow_update
@@ -135,14 +135,12 @@ class AskService:
         self.write_ledger_path = ledger_paths.write_path(
             "equity-conclusions.jsonl", explicit=ledger_path
         )
-        self.use_live_quotes = use_live_quotes
+        self.market = MarketContext(use_live_quotes=use_live_quotes, batch=batch)
         self.update_timeout = float(update_timeout)
         self.monitoring = monitoring or MonitoringStore(ledger_paths.ledger_dir())
-        self._batch: BatchStore | None = None
         self._target_index: TargetIndex | None = None
         self._policy = None
         self._macro = None
-        self._quotes: dict[str, dict] | None = None
         self._pool_sets: dict[str, set[str]] | None = None
         self._pool_rows: dict[str, dict[str, dict]] | None = None
         self._ownership: dict[str, str] | None = None
@@ -154,8 +152,7 @@ class AskService:
 
     def reset_market_caches(self) -> None:
         """丢弃行情/快照/池/账本派生缓存；页面检测到新数据时调用（H6）。"""
-        self._batch = None
-        self._quotes = None
+        self.market.reset()
         self._pool_sets = None
         self._pool_rows = None
         self._ownership = None
@@ -167,41 +164,24 @@ class AskService:
 
 
     @property
-    def batch(self) -> BatchStore:
-        if self._batch is None:
-            self._batch = BatchStore()
-        return self._batch
-
-
-    @property
     def target_index(self) -> TargetIndex:
         if self._target_index is None:
-            self._target_index = TargetIndex.load(self.batch)
+            self._target_index = TargetIndex.load(self.market.batch)
         return self._target_index
 
 
     @property
     def policy(self):
         if self._policy is None:
-            self._policy = load_policy(POLICY)
+            self._policy = load_policy(POLICY_PATH)
         return self._policy
 
 
     @property
     def macro(self):
         if self._macro is None:
-            self._macro = load_macro_series(MACRO)
+            self._macro = load_macro_series(MACRO_PATH)
         return self._macro
-
-
-    @property
-    def quote_rows(self) -> dict[str, dict]:
-        if self._quotes is None:
-            try:
-                self._quotes = quotes.latest_quotes()
-            except Exception:  # noqa: BLE001 - 行情快照损坏时回退到批量快照
-                self._quotes = {}
-        return self._quotes
 
 
     @property

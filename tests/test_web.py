@@ -22,10 +22,10 @@ from urllib.parse import quote
 import pytest
 
 from engine.ledger import paths as ledger_paths
-from engine.ask.company_type import TYPE_ORDER
-from engine.ask.service import AskService
-from engine.web.app import WebApp
-from engine.web.server import DEFAULT_PORT, HOST, STATIC_DIR, create_server, start_in_thread
+from engine.app.company_type import TYPE_ORDER
+from engine.app.service import AskService
+from engine.app.web import WebApp
+from engine.app.server import DEFAULT_PORT, HOST, STATIC_DIR, create_server, start_in_thread
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"
@@ -120,7 +120,7 @@ def test_web_entrypoint_and_defaults():
     path = ROOT / "web"
     assert path.is_file()
     assert os.access(path, os.X_OK)
-    assert "engine.web" in path.read_text(encoding="utf-8")
+    assert "engine.app.server" in path.read_text(encoding="utf-8")
     assert HOST == "127.0.0.1"
     assert DEFAULT_PORT == 8765
 
@@ -145,7 +145,7 @@ def _web_entry_command() -> list[str]:
     args = ["--no-browser", "--no-update", "--port", "0"]
     if venv_python.exists():
         return [str(ROOT / "web")] + args
-    return [sys.executable, "-m", "engine.web"] + args
+    return [sys.executable, "-m", "engine.app.server"] + args
 
 
 def test_web_command_starts_and_prints_local_url():
@@ -459,7 +459,7 @@ def test_page_cards_match_cli_output(web, question):
     status, payload = post_json(_api(web["url"], "api/ask"), {"question": question})
     assert status == 200
     run = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--no-update", question],
+        [sys.executable, "-m", "engine.app", "--no-update", question],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -530,7 +530,7 @@ def test_recompute_button_result_matches_cli(web):
     )
     assert status == 200
     run = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--recompute", record["record_id"]],
+        [sys.executable, "-m", "engine.app", "--recompute", record["record_id"]],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -552,7 +552,7 @@ def test_recompute_of_reversal_record_is_not_recomputable(web):
     assert status == 200
     assert payload["status"] == "not_recomputable"
     run = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--recompute", reversal["record_id"]],
+        [sys.executable, "-m", "engine.app", "--recompute", reversal["record_id"]],
         cwd=ROOT,
         capture_output=True,
         text=True,

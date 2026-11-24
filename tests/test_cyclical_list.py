@@ -161,7 +161,7 @@ def test_live_policy_conclusion_label_is_formal():
 
 
 def test_ask_card_uses_chinese_condition_names():
-    from engine.ask.service import AskService
+    from engine.app.service import AskService
 
     service = AskService(
         allow_update=False, write_ledger=False, use_live_quotes=False,

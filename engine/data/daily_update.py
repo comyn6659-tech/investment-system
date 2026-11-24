@@ -131,13 +131,17 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     """监测步骤：财报季更新 → 周度红线扫描 → 结论变化。
 
     只由完整每日更新调用；`./ask` 的轻量更新与 `--skip-network` 不跑。
+    估值输入直接取 `engine/valuation`（市场取数、政策、宏观序列），不经问答层。
     """
-    from engine.ask.service import AskService
+    from engine.ledger import paths as ledger_paths
     from engine.monitor import conclusions, earnings, scanner
     from engine.monitor.pools import default_store
+    from engine.valuation.market import MarketContext
 
     store = default_store()
-    service = AskService(allow_update=False, analysis_date=clock.date(), now=clock)
+    market = MarketContext(use_live_quotes=True)
+    report_banks = {member.code for member in scanner.pool_members() if "bank" in member.pools}
+    bank_codes = store.effective_sets({"bank": report_banks})["bank"]
     return [
         _step(
             "earnings_update",
@@ -150,7 +154,13 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
         _step(
             "conclusion_changes",
             lambda: conclusions.refresh_conclusions(
-                service=service, store=store, now=clock, dry_run=dry_run
+                market=market,
+                analysis_date=clock.date(),
+                ledger_path=ledger_paths.write_path("equity-conclusions.jsonl"),
+                bank_codes=bank_codes,
+                store=store,
+                now=clock,
+                dry_run=dry_run,
             ),
         ),
     ]

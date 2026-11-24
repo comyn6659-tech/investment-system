@@ -11,9 +11,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.ask.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
-from engine.ask.bank_cards import bank_indicator, bank_inputs, bank_ownership
-from engine.ask.service import AskService
+from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
+from engine.app.bank_cards import bank_indicator, bank_inputs, bank_ownership
+from engine.app.service import AskService
 from engine.data import daily_update as update
 from engine.data.trading_calendar import is_trading_day
 from engine.pools.tables import read_table
@@ -264,7 +264,7 @@ def test_x6_hstech_card_plain(service):
 
 
 def test_x7_index_position_bands():
-    from engine.ask.index_bands import band_for
+    from engine.app.index_bands import band_for
 
     expected = {
         0: "偏低",

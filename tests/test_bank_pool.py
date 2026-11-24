@@ -389,7 +389,7 @@ def test_bank_ledger_and_other_ledgers_unchanged():
 
 def test_ask_json_bank_conclusion_is_formal_v21():
     result = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "招商银行怎么样"],
+        [sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
         cwd=ROOT,
         capture_output=True,
         text=True,

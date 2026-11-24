@@ -6,8 +6,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"
 INCOME_REPORT = ROOT / "data" / "income-pool" / "report.json"
@@ -39,9 +37,7 @@ __all__ = [
     "INCOME_REPORT",
     "INCOME_SNAPSHOT",
     "LEDGER",
-    "MACRO",
     "OWNERSHIP",
-    "POLICY",
     "QUALITY_POLICY",
     "QUALITY_REPORT",
     "QUALITY_SNAPSHOT",

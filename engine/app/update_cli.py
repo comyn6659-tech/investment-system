@@ -1,0 +1,163 @@
+"""`update` 命令入口：日常前向更新、年度重跑三池、红线扫描与账本自检。
+
+用法：
+    ./update                             # 刷新前向记录（官方市盈率序列、行情、恒生科技、监测）
+    ./update --skip-network              # 只做本地可完成的部分
+    ./update --dry-run                   # 不写账本与运行日志
+    ./update --annual [--dry-run]        # 年度重跑三池；--dry-run 只列出步骤
+    ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
+    ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
+    ./update --check                     # 账本、行情、定时任务与监测记录自检
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from engine.data import hstech, launchd, quotes
+from engine.data.daily_update import run, summary_text
+from engine.ledger import paths as ledger_paths
+from engine.monitor.ledger import MonitoringStore
+from engine.pools import runner as pool_runner
+from engine.pools.progress import duration_text, progress
+
+ROOT = Path(__file__).resolve().parents[2]
+
+SCAN_STEPS = [
+    "[1/2] 读三池名单（好公司池 / 稳定收息池 / 银行池）",
+    "[2/2] 逐家取治理数据判定红线，同时追加出池/扫描/变动记录并通知",
+]
+
+
+def monitoring_problems(store: MonitoringStore) -> list[str]:
+    """监测自检：扫描记录字段、出池记录是否在名单内、状态与红线是否齐全。"""
+    problems: list[str] = []
+    for row in store.scans():
+        if not row.get("scan_date") or not row.get("counts"):
+            problems.append(f"扫描记录缺字段：{row.get('record_id')}")
+        if row.get("schema_version") == "monitoring-scan/2":
+            for member in row.get("members") or []:
+                evidence = member.get("evidence") or {}
+                if not all(key in evidence for key in ("pledge", "audit", "penalty")):
+                    problems.append(f"扫描记录缺证据：{member.get('code')}（{row.get('record_id')}）")
+                    break
+    for pool in ("quality", "income", "bank"):
+        membership = store.membership(pool)
+        if membership is None:
+            problems.append(f"{pool}-pool.jsonl 没有名单记录")
+            continue
+        codes = {str(code).zfill(6) for code in membership.get("pool_codes") or []}
+        for row in store.exclusion_records(pool):
+            code = str(row.get("code") or "").zfill(6)
+            if code not in codes:
+                problems.append(f"{pool} 出池记录不在名单内：{code}")
+            if not row.get("status") or not row.get("red_lines"):
+                problems.append(f"{pool} 出池记录缺状态或红线：{code}")
+    return problems
+
+
+def check() -> int:
+    problems: list[str] = []
+    hstech_count, hstech_problems = hstech.check()
+    problems.extend(hstech_problems)
+    quote_manifest = quotes.load_manifest()
+    monitoring = MonitoringStore(ledger_paths.ledger_dir())
+    task = launchd.check_launchd(ROOT)
+    problems.extend(task["problems"])
+    problems.extend(pool_runner.check_all())
+    problems.extend(monitoring_problems(monitoring))
+    print(
+        json.dumps(
+            {
+                "hstech_monthly_valuation": hstech_count,
+                "quote_snapshots": len(quote_manifest.get("snapshots") or []),
+                "monitoring": {
+                    "scans": len(monitoring.scans()),
+                    "exclusions": len(monitoring.all_exclusions()),
+                    "changes": len(monitoring.changes()),
+                },
+                "launchd": task,
+                "problems": problems,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 1 if problems else 0
+
+
+def scan_summary_text(payload: dict) -> str:
+    counts = payload.get("counts") or {}
+    lines = [
+        f"红线扫描：{payload.get('status')}（{payload.get('as_of')}，第 {payload.get('week')} 周）",
+        f"- 覆盖 {counts.get('covered')}/{counts.get('members')}，"
+        f"命中 {counts.get('hit')}，未完成 {counts.get('incomplete')}，"
+        f"待定 {payload.get('pending', 0)}，质押明细已查 {payload.get('live_checked', 0)}，"
+        f"通过 {counts.get('ok')}",
+    ]
+    for item in payload.get("hits") or []:
+        lines.append(f"- 命中：{item['code']} {item['name']}：{item['status_text']}")
+    for item in payload.get("incomplete") or []:
+        lines.append(
+            f"- 未完成：{item['code']} {item['name']}：{'；'.join(item.get('missing_notes') or [])}"
+        )
+    if payload.get("added_exclusions"):
+        lines.append(f"- 新增出池：{len(payload['added_exclusions'])} 家")
+    return "\n".join(lines)
+
+
+def scan_command(*, dry_run: bool, as_json: bool) -> int:
+    """红线扫描：开头一行计划，阶段真正开始时打印一行带时刻的进度。
+
+    `--dry-run` 只列步骤、不联网、不写账本；正式扫描才取数并追加记录。
+    """
+    started = time.monotonic()
+    progress("计划：读三池名单 → 逐家判定红线 → 追加记录与通知（dry-run 不执行）")
+    if dry_run:
+        for line in SCAN_STEPS:
+            progress(line)
+        progress(f"dry-run：未执行；总用时 {duration_text(time.monotonic() - started)}。")
+        return 0
+    from engine.monitor import scanner
+    from engine.monitor.pools import default_store
+
+    store = default_store()
+    progress(SCAN_STEPS[0])
+    members = scanner.pool_members()
+    progress(f"名单：{len(members)} 家")
+    progress(SCAN_STEPS[1])
+    payload = scanner.run_scan(store=store, members=members)
+    progress(f"红线扫描完成；总用时 {duration_text(time.monotonic() - started)}。")
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(scan_summary_text(payload))
+    return 1 if payload.get("status") == "failed" else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--skip-network", action="store_true", help="不联网，只做本地信号与账本校验")
+    parser.add_argument("--dry-run", action="store_true", help="不写账本与日志；年度重跑与扫描只列步骤")
+    parser.add_argument("--check", action="store_true", help="只校验账本与定时任务完整性")
+    parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
+    parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
+    parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
+    parser.add_argument("--json", action="store_true", help="输出完整 JSON")
+    args = parser.parse_args(argv)
+    if args.check:
+        return check()
+    if args.annual:
+        return pool_runner.run_annual(dry_run=args.dry_run, rehearse=args.rehearse)
+    if args.scan:
+        return scan_command(dry_run=args.dry_run, as_json=args.json)
+    payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
+    print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
+    return 1 if payload["status"] == "failed" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

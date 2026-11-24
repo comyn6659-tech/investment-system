@@ -14,7 +14,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from engine.ask.resolve import Target, board_only, overseas
+from engine.app.resolve import Target, board_only, overseas
 
 INTENT_LABELS = {
     "stock": "单只个股",

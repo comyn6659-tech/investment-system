@@ -1,5 +1,5 @@
 #!/bin/sh
-# 前向记录更新：./update
-# 刷新全市场行情、候选 A 周度信号、官方当日估值、恒生科技月度估值；只追加、重复跳过。
+# 更新入口：./update            刷新前向记录（行情、官方市盈率序列、恒生科技、监测）
+#           ./update --annual   年度重跑三池；--scan 立即红线扫描；--check 自检
 cd "$(dirname "$0")" || exit 1
-exec .venv/bin/python tools/update.py "$@"
+exec .venv/bin/python -m engine.app.update_cli "$@"

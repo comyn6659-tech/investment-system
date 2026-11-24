@@ -194,7 +194,7 @@ def test_launchd_scripts_are_manual_only(tmp_path):
     assert parsed["Label"] == "com.investment-system.forward-update"
     assert parsed["RunAtLoad"] is False
     assert parsed["StartCalendarInterval"] == {"Hour": 18, "Minute": 30}
-    assert parsed["ProgramArguments"][-1].endswith("tools/update.py")
+    assert parsed["ProgramArguments"] == [str(ROOT / "update")]
 
     dry_uninstall = subprocess.run(
         ["bash", str(uninstall), "--dry-run"], capture_output=True, text=True, env=env

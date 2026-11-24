@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from engine.ask.intent import SUPPORTED_QUESTIONS
-from engine.ask.formatting import ETF_REPLY
-from engine.ask.service import AskService
+from engine.app.intent import SUPPORTED_QUESTIONS
+from engine.app.formatting import ETF_REPLY
+from engine.app.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 QUESTIONS = ROOT / "data" / "ask" / "questions.json"
@@ -211,7 +211,7 @@ def test_cli_module_and_wrapper(tmp_path):
     wrapper = ROOT / "ask"
     assert wrapper.exists() and wrapper.stat().st_mode & 0o111
     result = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--no-update", "--json", "数据是哪天的"],
+        [sys.executable, "-m", "engine.app", "--no-update", "--json", "数据是哪天的"],
         cwd=ROOT,
         capture_output=True,
         text=True,

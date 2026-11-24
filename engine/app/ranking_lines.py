@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from engine.ask.company_type import ordered_types
-from engine.ask.formatting import conclusion_label, money, pct_number
+from engine.app.company_type import ordered_types
+from engine.app.formatting import conclusion_label, money, pct_number
 
 
 def grouped_ranking_lines(rows, *, limit, render: Callable[[dict], str]) -> list[str]:

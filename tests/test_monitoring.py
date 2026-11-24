@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.ask.service import AskService
-from engine.ask.stock_cards import stock_card
+from engine.app.service import AskService
+from engine.app.stock_cards import stock_card
 from engine.monitor import scanner
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.models import GovernanceFacts, Member, PenaltyEvent
@@ -269,10 +269,11 @@ from engine.valuation.batch import BatchStore, build_snapshot  # noqa: E402
 from engine.pools.snapshot import build_snapshot_dir  # noqa: E402
 from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord  # noqa: E402
 from engine.monitor.conclusions import refresh_conclusions  # noqa: E402
+from engine.valuation.market import MarketContext  # noqa: E402
 from engine.monitor.bank_inputs import refresh_inputs  # noqa: E402
 from engine.valuation.bank import current_inputs  # noqa: E402
 from engine.valuation.bank import BankValuationInputs  # noqa: E402
-from engine.web.app import WebApp  # noqa: E402
+from engine.app.web import WebApp  # noqa: E402
 
 
 def _write_statement_table(tables: Path, name: str, kind: str, period: str, columns, rows) -> Path:
@@ -451,15 +452,7 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
     ledger = ConclusionLedger(ledger_path)
     ledger.append([_formal_record()])
     store = MonitoringStore(tmp_path)
-    service = AskService(
-        allow_update=False,
-        use_live_quotes=False,
-        analysis_date=date(2027, 5, 6),
-        now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
-        ledger_path=ledger_path,
-        monitoring=store,
-    )
-    service._batch = BatchStore(build.directory)
+    market = MarketContext(use_live_quotes=False, batch=BatchStore(build.directory))
 
     import engine.monitor.conclusions as conclusions_module
 
@@ -469,7 +462,11 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
         lambda code, **kwargs: _fake_result("candidate_buy_point"),
     )
     first = refresh_conclusions(
-        service=service, store=store, now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ)
+        market=market,
+        analysis_date=date(2027, 5, 6),
+        ledger_path=ledger_path,
+        store=store,
+        now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
     )
     assert first["changed"] == 1
     rows = ledger.load()
@@ -484,7 +481,11 @@ def test_m3_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch
         lambda code, **kwargs: _fake_result("undetermined"),
     )
     second = refresh_conclusions(
-        service=service, store=store, now=datetime(2027, 5, 7, 18, 30, tzinfo=TZ)
+        market=market,
+        analysis_date=date(2027, 5, 7),
+        ledger_path=ledger_path,
+        store=store,
+        now=datetime(2027, 5, 7, 18, 30, tzinfo=TZ),
     )
     assert second["changed"] == 1
     rows = ledger.load()
@@ -512,8 +513,8 @@ def test_m3_missing_report_note_on_card(tmp_path, monkeypatch):
         analysis_date=date(2027, 5, 6),
         now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
         monitoring=MonitoringStore(tmp_path),
+        batch=BatchStore(build.directory),
     )
-    service._batch = BatchStore(build.directory)
     import engine.valuation.equity as equity_module
 
     monkeypatch.setattr(

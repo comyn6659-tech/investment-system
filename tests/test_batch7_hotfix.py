@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import engine.web.app as web_app
-from engine.ask import pool_cards
-from engine.ask.service import AskService
-from engine.ask.status_cards import status_data
+import engine.app.web as web_app
+from engine.app import pool_cards
+from engine.app.service import AskService
+from engine.app.status_cards import status_data
 from engine.data import launchd, quotes
-from engine.web.app import WebApp
+from engine.app.web import WebApp
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Singapore")

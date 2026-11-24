@@ -7,23 +7,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.ask.cards import help_card
-from engine.ask.company_type import (
+from engine.app.cards import help_card
+from engine.app.company_type import (
     classify as classify_company_type,
     hint_line,
     type_line,
 )
-from engine.ask.formatting import money, pct, pct_number, plain_condition_label
-from engine.ask.intent import Intent
-from engine.ask.paths import (
+from engine.app.formatting import money, pct, pct_number, plain_condition_label
+from engine.app.intent import Intent
+from engine.app.paths import (
     BANK_INDICATORS,
     BANK_INPUTS,
     BANK_OWNERSHIP,
     BANK_SNAPSHOT,
 )
-from engine.ask.plain import cycle_text
-from engine.ask.resolve import Target
-from engine.ask.stock_cards import company_result, stock_card
+from engine.app.plain import cycle_text
+from engine.app.resolve import Target
+from engine.app.stock_cards import company_result, stock_card
 from engine.ledger.records import record_bank
 from engine.pools import read_table
 from engine.valuation import bank as bank_history
@@ -40,7 +40,7 @@ def is_bank(service, target: Target | None) -> bool:
         return True
     if target.code in bank_inputs(service):
         return True
-    industry = service.batch.industry_for(target.code)
+    industry = service.market.batch.industry_for(target.code)
     return "银行" in (industry or "")
 
 
@@ -132,10 +132,14 @@ def _bank_return_metrics(
 
 def _bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[str, Any]:
     """一张卡片要用的全部银行数字：价格、股本、净资产、v2.1 估值、市净率、股息率与关键指标。"""
-    quote = (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
+    quote = service.market.quote_for(code)
     price = quote.get("price") or (float(inputs["price"]) if inputs and inputs.get("price") else None)
     price_date = quote.get("price_date") or (inputs.get("price_date") if inputs else None)
-    shares = float(inputs["shares"]) if inputs and inputs.get("shares") else service.batch.shares_for(code)
+    shares = (
+        float(inputs["shares"])
+        if inputs and inputs.get("shares")
+        else service.market.batch.shares_for(code)
+    )
     equity, equity_basis = _bank_equity_basis(service, code, inputs)
     valuation = bank_valuation_for(code, price=price, price_date=price_date)
     # 市净率与估值使用同一普通股口径：BVPS =（归母净资产 − 其他权益工具）÷ 股本。
@@ -228,7 +232,7 @@ def _bank_formal_lines(
         "",
         f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元"
         f"｜距买点线 {pct_number(distance)}",
-        *([service.batch.report_note(code)] if service.batch.report_note(code) else []),
+        *([service.market.batch.report_note(code)] if service.market.batch.report_note(code) else []),
         "正式结论（银行专用估值政策，已批准 2026-11-14）",
         "关键指标："
         f"市净率 {pb_text}｜"
@@ -269,7 +273,7 @@ def _bank_formal_detail_lines(valuation: dict[str, Any]) -> list[str]:
         f"- 普通股口径每股净资产：{money(valuation.get('bvps'))} 元"
         "（=（归母净资产 − 其他权益工具）÷ 股本）",
         f"- 银行股权成本 k：{pct(valuation.get('cost_of_equity'), 2)}；银行溢价：{pct(valuation.get('bank_premium'), 1)}",
-        f"- 合理价（基准）对应合理市净率：{money((valuation.get('multiples') or {}).get('base'), 3)}",
+        f"- 合理价（基准）对应合理市净率：{money((valuation.get('multiples') or {}).get('base'))}",
         f"- 资产质量扣减：{'是' if valuation.get('asset_quality_deduction') else '否'}",
     ]
 
@@ -293,7 +297,7 @@ def bank_formal_card(
             ledger_path=service.write_ledger_path,
             analysis_date=service.analysis_date.isoformat(),
             price_date=basics["price_date"],
-            use_live_quotes=service.use_live_quotes,
+            use_live_quotes=service.market.use_live_quotes,
         )
     return {
         "markdown": "\n".join(lines),

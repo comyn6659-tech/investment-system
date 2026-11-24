@@ -1,10 +1,10 @@
 """`ask` 命令：中文问题 → 固定结构 Markdown 卡片。
 
 用法：
-    python -m engine.ask "茅台怎么样"
-    python -m engine.ask --detail "招商银行怎么样"
-    python -m engine.ask --no-update "数据是哪天的"
-    python -m engine.ask --recompute concl-xxxxxxxxxxxxxxxx
+    python -m engine.app "茅台怎么样"
+    python -m engine.app --detail "招商银行怎么样"
+    python -m engine.app --no-update "数据是哪天的"
+    python -m engine.app --recompute concl-xxxxxxxxxxxxxxxx
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sys
 from datetime import date
 
 from engine.ledger import paths as ledger_paths
-from engine.ask.service import AskService
+from engine.app.service import AskService
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.ask.company_type import (
+from engine.app.company_type import (
     MOAT_HINT,
     TYPE_BANK,
     TYPE_INCOME,
@@ -26,7 +26,7 @@ from engine.ask.company_type import (
     ordered_types,
     type_line,
 )
-from engine.ask.service import AskService
+from engine.app.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORTS = {
@@ -120,7 +120,7 @@ def test_stock_and_bank_cards_start_with_type(service, name, expected_type):
 
 def test_income_only_stock_card_type_matches_membership(service, pool_sets):
     code = sorted(pool_sets["income"] - pool_sets["quality"] - pool_sets["bank"])[0]
-    name = service.batch.name_for(code)
+    name = service.market.batch.name_for(code)
     text = service.ask(f"{name}怎么样").markdown
     assert text.splitlines()[0].startswith(f"类型：{TYPE_INCOME}｜")
     membership = service.ask(f"{name}在不在稳定收息池").markdown
@@ -141,7 +141,7 @@ def test_non_stock_cards_keep_conclusion_first(service):
         assert "类型：" not in text, question
         assert f"提示：{MOAT_HINT}" not in text, question
     # ETF 支持已删除：只回一句范围说明
-    from engine.ask.formatting import ETF_REPLY
+    from engine.app.formatting import ETF_REPLY
 
     assert service.ask("510300 能买吗").markdown == ETF_REPLY
 

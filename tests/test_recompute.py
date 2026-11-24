@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.ask.service import AskService
+from engine.app.service import AskService
 from engine.ledger.conclusions import ConclusionLedger
 from engine.ledger.recompute import recompute
 
@@ -122,7 +122,7 @@ def test_ask_recompute_command_exit_codes(tmp_path):
     record_id = rows[0]["record_id"]
     ledger = tmp_path / "equity-conclusions.jsonl"
     ok = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--recompute", record_id, "--ledger", str(ledger)],
+        [sys.executable, "-m", "engine.app", "--recompute", record_id, "--ledger", str(ledger)],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -131,7 +131,7 @@ def test_ask_recompute_command_exit_codes(tmp_path):
     assert ok.returncode == 0, ok.stderr[-500:]
     assert json.loads(ok.stdout)["status"] == "consistent"
     old = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--recompute", RECORD_96],
+        [sys.executable, "-m", "engine.app", "--recompute", RECORD_96],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -153,7 +153,7 @@ def test_recompute_inconsistent_exit_code(tmp_path):
     ledger = tmp_path / "tampered.jsonl"
     ledger.write_text(json.dumps(tampered, ensure_ascii=False) + "\n", encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, "-m", "engine.ask", "--recompute", tampered["record_id"], "--ledger", str(ledger)],
+        [sys.executable, "-m", "engine.app", "--recompute", tampered["record_id"], "--ledger", str(ledger)],
         cwd=ROOT,
         capture_output=True,
         text=True,

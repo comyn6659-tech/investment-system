@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.ask.cards import help_card
-from engine.ask.company_type import classify as classify_company_type, hint_line, type_line
-from engine.ask.formatting import POOL_LABELS, conclusion_label, money, pct_number
-from engine.ask.intent import Intent
-from engine.ask.plain import (
+from engine.app.cards import help_card
+from engine.app.company_type import classify as classify_company_type, hint_line, type_line
+from engine.app.formatting import POOL_LABELS, conclusion_label, money, pct_number
+from engine.app.intent import Intent
+from engine.app.plain import (
     condition_labels,
     cycle_text,
     reason_plain,
@@ -16,7 +16,7 @@ from engine.ask.plain import (
     route_reason,
     unmet_plain,
 )
-from engine.ask.resolve import Target
+from engine.app.resolve import Target
 from engine.ledger.records import record_equity
 from engine.pools import evaluate_company as evaluate_pool_company
 from engine.valuation.batch import period_label
@@ -26,16 +26,16 @@ from engine.valuation.equity import evaluate_equity
 def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str, Any]:
     """取该公司的行情、评估结论与池/所有制标签；需要时把正式结论写进账本。"""
     code = str(code).zfill(6)
-    quote = (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
+    quote = service.market.quote_for(code)
     result = evaluate_equity(
         code,
-        batch=service.batch,
+        batch=service.market.batch,
         policy=service.policy,
         macro=service.macro,
         analysis_date=service.analysis_date,
         price=quote.get("price"),
         price_date=quote.get("price_date"),
-        use_live_quotes=service.use_live_quotes,
+        use_live_quotes=service.market.use_live_quotes,
     )
     result["pools"] = [
         POOL_LABELS[name]
@@ -151,7 +151,7 @@ def sources_line(service, result: dict[str, Any]) -> str:
     snapshot = record.get("snapshot") or {}
     years = snapshot.get("annual_years") or []
     year_text = f"{max(years)} 年报" if years else "年报"
-    latest_interim = service.batch.latest_interim_period()
+    latest_interim = service.market.batch.latest_interim_period()
     interim = (
         " + " + period_label(latest_interim)
         if latest_interim
@@ -284,7 +284,7 @@ def _stock_card_lines(
         f"｜买点线 {money(entry.get('value'))} 元"
         f"｜距买点线 {pct_number(block.get('distance_to_candidate_pct'))}",
     ]
-    report_note = service.batch.report_note(target.code)
+    report_note = service.market.batch.report_note(target.code)
     if report_note:
         lines.append(report_note)
     if formal and (values.get("pessimistic") or values.get("base") or values.get("optimistic")):

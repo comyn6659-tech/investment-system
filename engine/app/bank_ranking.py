@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.ask.bank_cards import bank_ownership
-from engine.ask.company_type import TYPE_BANK
-from engine.ask.formatting import money, pct_number
-from engine.ask.plain import cycle_text
-from engine.ask.ranking_lines import closest_block, grouped_ranking_lines
+from engine.app.bank_cards import bank_ownership
+from engine.app.company_type import TYPE_BANK
+from engine.app.formatting import money, pct_number
+from engine.app.plain import cycle_text
+from engine.app.ranking_lines import closest_block, grouped_ranking_lines
 from engine.valuation.bank import valuation_for as bank_valuation_for
 
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
@@ -17,7 +17,7 @@ FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 def bank_ranking_rows(service) -> list[dict[str, Any]]:
     rows = []
     for code in sorted(service.pool_sets["bank"]):
-        quote = (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
+        quote = service.market.quote_for(code)
         valuation = bank_valuation_for(
             code, price=quote.get("price"), price_date=quote.get("price_date")
         )

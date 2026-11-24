@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT))
 
 from datetime import date  # noqa: E402
 
-from engine.ask.formatting import ETF_REPLY  # noqa: E402
-from engine.ask.service import AskService  # noqa: E402
+from engine.app.formatting import ETF_REPLY  # noqa: E402
+from engine.app.service import AskService  # noqa: E402
 
 QUESTION_SET = ROOT / "data" / "ask" / "questions.json"
 QUALITY_REPORT = ROOT / "data" / "quality-pool" / "report.json"

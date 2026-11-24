@@ -63,19 +63,13 @@ def check_launchd(
         problems.append(f"plist Label 不是 {LABEL}：{payload.get('Label')!r}")
 
     arguments = [str(item) for item in payload.get("ProgramArguments") or []]
-    expected_script = project / "tools" / "update.py"
-    expected_python = project / ".venv" / "bin" / "python"
-    script_argument = arguments[1] if len(arguments) > 1 else ""
-    if not script_argument:
-        problems.append("plist 的 ProgramArguments 缺少 tools/update.py")
-    elif _absolute(script_argument) != _absolute(expected_script):
+    expected_entry = project / "update"
+    entry_argument = arguments[0] if arguments else ""
+    if not entry_argument:
+        problems.append("plist 的 ProgramArguments 缺少 update 入口")
+    elif _absolute(entry_argument) != _absolute(expected_entry):
         problems.append(
-            f"plist 的更新脚本指向旧路径：{script_argument}；当前项目应为 {expected_script}"
-        )
-    python_argument = arguments[0] if arguments else ""
-    if python_argument and _absolute(python_argument) != _absolute(expected_python):
-        problems.append(
-            f"plist 的解释器指向旧路径：{python_argument}；当前项目应为 {expected_python}"
+            f"plist 的更新入口指向旧路径：{entry_argument}；当前项目应为 {expected_entry}"
         )
 
     working = str(payload.get("WorkingDirectory") or "")

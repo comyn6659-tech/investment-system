@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.ask.service import AskService
-from engine.ask.status_cards import status_card
+from engine.app.service import AskService
+from engine.app.status_cards import status_card
 from engine.data.snapshot import stable_digest
 from engine.data import daily_update as update, index_series as series, quotes
 from engine.data import http as net

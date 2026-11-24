@@ -3,13 +3,15 @@
 - 正式结论 → 另一个正式结论：按既有规则追加新记录（新的分析日/快照，不改旧记录）；
 - 正式结论 → 无法判断：按既有改判规则追加 `record_type=reversal`；
 - 结论不变：不写任何记录（避免每日重复追加）。
+
+估值输入只来自 `engine/valuation`（市场取数、政策、宏观序列）；本模块不依赖问答层。
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection, Mapping
 
 from engine.clock import now as clock_now
 from engine.ledger.conclusions import ConclusionLedger
@@ -18,6 +20,9 @@ from engine.monitor.ledger import MonitoringStore
 from engine.monitor.notify import NotifyResult, notify
 from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.valuation.equity import evaluate_equity
+from engine.valuation.macro import load_macro_series
+from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
+from engine.valuation.policy import load_policy as load_equity_policy
 
 LABELS = {
     "candidate_buy_point": "候选买点",
@@ -46,39 +51,50 @@ def formal_latest(ledger_path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
-def _quote_for(service: Any, code: str) -> dict[str, Any]:
-    """这家公司当前用的行情（不用实时行情时为空，与问答卡片一致）。"""
-    return (service.quote_rows.get(code) or {}) if service.use_live_quotes else {}
-
-
-def _stock_change(service: Any, code: str, old: str) -> dict[str, Any]:
-    quote = _quote_for(service, code)
+def _stock_change(
+    code: str,
+    old: str,
+    *,
+    market: MarketContext,
+    policy: Any,
+    macro: Mapping[str, Any],
+    analysis_date: date,
+    ledger_path: Path,
+) -> dict[str, Any]:
+    quote = market.quote_for(code)
     result = evaluate_equity(
         code,
-        batch=service.batch,
-        policy=service.policy,
-        macro=service.macro,
-        analysis_date=service.analysis_date,
+        batch=market.batch,
+        policy=policy,
+        macro=macro,
+        analysis_date=analysis_date,
         price=quote.get("price"),
         price_date=quote.get("price_date"),
-        use_live_quotes=service.use_live_quotes,
+        use_live_quotes=market.use_live_quotes,
     )
     new = str((result.get("block") or {}).get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
     outcome = record_equity(
         result["record"],
-        ledger_path=service.write_ledger_path,
-        policy=service.policy,
-        analysis_date=service.analysis_date.isoformat(),
+        ledger_path=ledger_path,
+        policy=policy,
+        analysis_date=analysis_date.isoformat(),
     )
     return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
 
 
-def _bank_change(service: Any, code: str, old: str) -> dict[str, Any]:
-    if service.target_index.match(code) is None:
+def _bank_change(
+    code: str,
+    old: str,
+    *,
+    market: MarketContext,
+    analysis_date: date,
+    ledger_path: Path,
+) -> dict[str, Any]:
+    if code not in market.batch.universe:
         return {"code": code, "changed": False, "old": old, "new": old, "error": "找不到标的"}
-    quote = _quote_for(service, code)
+    quote = market.quote_for(code)
     valuation = bank_valuation_for(
         code, price=quote.get("price"), price_date=quote.get("price_date")
     )
@@ -87,78 +103,128 @@ def _bank_change(service: Any, code: str, old: str) -> dict[str, Any]:
     new = str(valuation.get("conclusion") or "undetermined")
     if new == old:
         return {"code": code, "changed": False, "old": old, "new": new}
-    outcome = None
-    if service.write_ledger:
-        outcome = record_bank(
-            valuation,
-            ledger_path=service.write_ledger_path,
-            analysis_date=service.analysis_date.isoformat(),
-            price_date=quote.get("price_date") or valuation.get("price_date"),
-            use_live_quotes=service.use_live_quotes,
-        )
+    outcome = record_bank(
+        valuation,
+        ledger_path=ledger_path,
+        analysis_date=analysis_date.isoformat(),
+        price_date=quote.get("price_date") or valuation.get("price_date"),
+        use_live_quotes=market.use_live_quotes,
+    )
     return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
 
 
-def refresh_conclusions(
+def _change_entry(item: dict[str, Any], *, today: str) -> dict[str, Any]:
+    detail = f"{_label(item['old'])} → {_label(item['new'])}"
+    outcome = item.get("outcome") or {}
+    if outcome.get("status") == "reversal":
+        detail = f"{_label(item['old'])} → 无法判断（改判）"
+    return {
+        "date": today,
+        "type": "结论变化",
+        "code": item["code"],
+        "name": str(item.get("name") or ""),
+        "detail": detail,
+        "evidence": {
+            "old": item["old"],
+            "new": item["new"],
+            "outcome": outcome,
+            "policy": "equity-policy-v1.1 / bank-valuation-v2.1",
+        },
+    }
+
+
+def _recheck_latest(
+    latest: dict[str, dict[str, Any]],
     *,
-    service: Any,
-    store: MonitoringStore | None = None,
-    now: datetime | None = None,
-    dry_run: bool = False,
-    notifier: Callable[[str, str], Any] | None = None,
-) -> dict[str, Any]:
-    clock = clock_now(default=now)
-    ledger_path = Path(service.ledger_path)
-    if not ledger_path.exists():
-        return {"status": "skipped", "reason": "结论账本不存在", "changed": 0}
-    latest = formal_latest(ledger_path)
-    if not latest:
-        return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
+    market: MarketContext,
+    policy: Any,
+    macro: Mapping[str, Any],
+    analysis_date: date,
+    ledger_path: Path,
+    bank_codes: Collection[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """逐家重跑正式结论；返回（结论变化的公司、出错的公司），单家失败不阻断。"""
+    banks = set(bank_codes)
     changes: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
-    for instrument, record in sorted(latest.items()):
+    for _instrument, record in sorted(latest.items()):
         code = str(record.get("code") or "").zfill(6)
         old = str(record.get("conclusion") or "")
         try:
-            if code in (service.pool_sets.get("bank") or set()):
-                item = _bank_change(service, code, old)
+            if code in banks:
+                item = _bank_change(
+                    code, old, market=market, analysis_date=analysis_date, ledger_path=ledger_path
+                )
             else:
-                item = _stock_change(service, code, old)
+                item = _stock_change(
+                    code,
+                    old,
+                    market=market,
+                    policy=policy,
+                    macro=macro,
+                    analysis_date=analysis_date,
+                    ledger_path=ledger_path,
+                )
         except Exception as exc:  # noqa: BLE001 - 单家失败不阻断
             errors.append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
             continue
         if not item.get("changed"):
             continue
-        item["name"] = service.batch.name_for(code)
+        item["name"] = market.batch.name_for(code)
         changes.append(item)
+    return changes, errors
+
+
+def refresh_conclusions(
+    *,
+    market: MarketContext,
+    analysis_date: date,
+    ledger_path: Path,
+    bank_codes: Collection[str] = (),
+    store: MonitoringStore | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    notifier: Callable[[str, str], Any] | None = None,
+) -> dict[str, Any]:
+    """重跑账本里每家公司的正式结论；结论变了才追加记录与变动。
+
+    政策与宏观序列固定读已批准文件，与问答卡片同一份口径。
+    """
+    clock = clock_now(default=now)
+    ledger_path = Path(ledger_path)
+    if not ledger_path.exists():
+        return {"status": "skipped", "reason": "结论账本不存在", "changed": 0}
+    latest = formal_latest(ledger_path)
+    if not latest:
+        return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
+    changes, errors = _recheck_latest(
+        latest,
+        market=market,
+        policy=load_equity_policy(POLICY_PATH),
+        macro=load_macro_series(MACRO_PATH),
+        analysis_date=analysis_date,
+        ledger_path=ledger_path,
+        bank_codes=bank_codes,
+    )
 
     entries: list[dict[str, Any]] = []
     notifications: list[NotifyResult] = []
     for item in changes:
-        detail = f"{_label(item['old'])} → {_label(item['new'])}"
-        outcome = item.get("outcome") or {}
-        if outcome.get("status") == "reversal":
-            detail = f"{_label(item['old'])} → 无法判断（改判）"
-        entry = {
-            "date": clock.date().isoformat(),
-            "type": "结论变化",
-            "code": item["code"],
-            "name": str(item.get("name") or ""),
-            "detail": detail,
-            "evidence": {
-                "old": item["old"],
-                "new": item["new"],
-                "outcome": outcome,
-                "policy": "equity-policy-v1.1 / bank-valuation-v2.1",
-            },
-        }
+        entry = _change_entry(item, today=clock.date().isoformat())
         entries.append(entry)
         if "candidate_buy_point" in (item["old"], item["new"]) and item["old"] != item["new"]:
-            call = notifier if notifier is not None else (lambda title, message: notify(title, message))
+            call = notifier if notifier is not None else notify
             try:
-                notifications.append(call("结论变化", f"{item['code']} {item.get('name') or ''}：{detail}"))
-            except Exception as exc:  # noqa: BLE001
-                notifications.append(NotifyResult(status="failed", error=f"{type(exc).__name__}: {exc}"))
+                notifications.append(
+                    call(
+                        "结论变化",
+                        f"{item['code']} {item.get('name') or ''}：{entry['detail']}",
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - 通知失败如实记录
+                notifications.append(
+                    NotifyResult(status="failed", error=f"{type(exc).__name__}: {exc}")
+                )
     added_changes: list[str] = []
     if entries and not dry_run:
         if store is None:
