@@ -1,4 +1,4 @@
-"""影子运行与对照报告：只追加、与正式账本分开、出错不影响正式更新、报告在夹具上正确。"""
+"""影子运行与对照报告：只追加、与正式账本分开、出错不影响正式更新、对照按同一批输入现算。"""
 
 from __future__ import annotations
 
@@ -9,18 +9,23 @@ import pytest
 
 from engine.app import update_cli
 from engine.data import daily_update
-from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord
 from engine.valuation import shadow
 from engine.valuation.macro import load_macro_series
 from engine.valuation.market import MACRO_PATH, MarketContext
 from engine.valuation.policy import load_policy
 
 ANALYSIS_DATE = date(2026, 11, 20)
+FORMAL_LEDGER_FILE = "equity-conclusions.jsonl"
 
 
 @pytest.fixture(scope="module")
 def draft_policy(project_root):
     return load_policy(project_root / "data" / "policies" / "equity-policy-v1.2-draft.json")
+
+
+@pytest.fixture(scope="module")
+def approved_policy(project_root):
+    return load_policy(project_root / "data" / "policies" / "equity-policy-v1.1.json")
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +50,7 @@ def test_shadow_ledger_is_separate_and_only_appends_changes(
     tmp_path, draft_policy, macro, market
 ):
     ledger = tmp_path / shadow.SHADOW_LEDGER_NAME
-    assert ledger.name != shadow.FORMAL_LEDGER_NAME
+    assert ledger.name == shadow.SHADOW_LEDGER_NAME != FORMAL_LEDGER_FILE
     first = _run_shadow(market, draft_policy, macro, ledger, ["600519", "000333"])
     assert first["errors"] == [] and first["evaluated"] == 2
     assert len(first["added"]) == 2 and ledger.exists()
@@ -168,90 +173,176 @@ def test_update_summary_shows_shadow_step_details():
     assert "发现缺口" not in text
 
 
-def _formal_record(*, instrument_id, code, conclusion, grade) -> ConclusionRecord:
-    return ConclusionRecord(
-        instrument_id=instrument_id, code=code, analysis_date="2026-11-20",
-        policy_version="equity-policy-v1.1", policy_digest="pol-test",
-        snapshot_id="snap-test", price=10.0, price_date="2026-11-19",
-        values={"pessimistic": 5.0, "base": 10.0, "optimistic": 15.0},
-        grade=grade, margin_of_safety=0.4, conclusion=conclusion,
-        binding_condition="安全边际", recorded_at="2026-11-20T12:00:00+08:00",
-    )
+# --- 对照报告：同一批输入下 v1.1 与草案各算一遍（不读正式账本） ---------------
+
+# 代码 → 两边各自的（名称、结论、等级、状态、原因码）；002027 是只有等级不同的组。
+_FAKE_OUTCOMES = {
+    "000333": {
+        "formal": ("美的集团", "avoid", "A", "complete", ()),
+        "draft": ("美的集团", "avoid", "B", "complete", ()),
+    },
+    "002027": {
+        "formal": ("分众传媒", "undetermined", "C", "partial", ("BRIDGE_RECONCILIATION_GAP",)),
+        "draft": ("分众传媒", "undetermined", "B", "partial", ("BRIDGE_RECONCILIATION_GAP",)),
+    },
+    "600519": {
+        "formal": ("贵州茅台", "wait", "B", "complete", ()),
+        "draft": ("贵州茅台", "candidate_buy_point", "A", "complete", ()),
+    },
+    "601019": {
+        "formal": ("山东出版", "undetermined", "C", "complete", ()),
+        "draft": ("山东出版", "candidate_buy_point", "A", "complete", ()),
+    },
+    "000858": {
+        "formal": ("五粮液", "undetermined", "C", "complete", ()),
+        "draft": ("五粮液", "undetermined", "C", "complete", ()),
+    },
+}
 
 
-def _shadow_row(*, instrument_id, code, name, conclusion, grade, reason_codes=()) -> dict:
+def _evaluation(code: str, spec) -> dict:
+    name, conclusion, grade, status, reason_codes = spec
     return {
-        "schema_version": shadow.SHADOW_SCHEMA_VERSION, "record_id": f"shdw-{code}",
-        "instrument_id": instrument_id, "code": code, "name": name,
-        "analysis_date": "2026-11-20", "policy_id": "equity-policy-v1.2-draft",
-        "policy_file": "data/policies/equity-policy-v1.2-draft.json",
-        "policy_file_sha256": "a" * 64, "policy_digest": "pol-test",
-        "conclusion": conclusion, "grade": grade, "candidate_entry_price": 8.0,
-        "base_value": 10.0, "price": 9.0, "price_date": "2026-11-19",
-        "reason_codes": list(reason_codes),
+        "name": name,
+        "record": {
+            "code": code, "instrument_id": f"EQUITY:{code}.SH",
+            "trial_conclusion": {"conclusion": conclusion},
+            "grade": {"grade": grade}, "status": status,
+            "reason_codes": list(reason_codes),
+            "route": {"family": "non_financial", "status": "selected"},
+        },
     }
 
 
-def test_shadow_report_counts_and_differences_on_fixture(tmp_path):
-    formal = tmp_path / "formal.jsonl"
-    ConclusionLedger(formal).append([
-        _formal_record(
-            instrument_id="EQUITY:600519.SH", code="600519", conclusion="wait", grade="B",
-        ),
-        _formal_record(
-            instrument_id="EQUITY:000333.SZ", code="000333", conclusion="avoid", grade="A",
-        ),
-    ])
-    shadow_ledger = tmp_path / "shadow.jsonl"
-    rows = [
-        _shadow_row(
-            instrument_id="EQUITY:600519.SH", code="600519", name="贵州茅台",
-            conclusion="candidate_buy_point", grade="A", reason_codes=["POLICY_GRADE_C"],
-        ),
-        _shadow_row(
-            instrument_id="EQUITY:000333.SZ", code="000333", name="美的集团",
-            conclusion="avoid", grade="A",
-        ),
-        _shadow_row(
-            instrument_id="EQUITY:000858.SZ", code="000858", name="五粮液",
-            conclusion="candidate_buy_point", grade="A",
-        ),
-    ]
-    shadow_ledger.write_text(
-        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
-    )
-    before = shadow_ledger.read_text(encoding="utf-8")
-    formal_before = formal.read_text(encoding="utf-8")
+def _patch_compare_evaluator(monkeypatch, approved_policy):
+    """按政策 id 返回夹具结果，并记录每家公司实际用过的政策。"""
+    calls: list[tuple[str, str]] = []
 
-    payload = shadow.shadow_report(formal_path=formal, shadow_ledger_path=shadow_ledger)
-    assert payload["status"] == "ok" and payload["covered"] == 3
-    assert payload["missing_formal"] == 1
-    assert payload["formal_conclusions"]["wait"] == 1
-    assert payload["formal_conclusions"]["avoid"] == 1
-    assert payload["formal_conclusions"][shadow.FORMAL_MISSING] == 1
-    assert payload["shadow_conclusions"]["candidate_buy_point"] == 2
-    assert [item["code"] for item in payload["differences"]] == ["600519"]
-    assert payload["differences"][0]["formal"] == "wait"
-    assert payload["differences"][0]["shadow"] == "candidate_buy_point"
+    def fake(market, policy, macro, code, analysis_date):
+        calls.append((code, policy.policy_id))
+        side = "formal" if policy.policy_id == approved_policy.policy_id else "draft"
+        return _evaluation(code, _FAKE_OUTCOMES[code][side])
+
+    monkeypatch.setattr(shadow, "_evaluate", fake)
+    return calls
+
+
+def test_compare_uses_fresh_v1_1_and_lists_all_conclusion_or_grade_changes(
+    monkeypatch, market, macro, approved_policy, draft_policy
+):
+    calls = _patch_compare_evaluator(monkeypatch, approved_policy)
+    ledger_path = shadow.shadow_path()
+    before = ledger_path.read_bytes() if ledger_path.exists() else None
+
+    payload = shadow.compare_equity_policies(
+        market=market, analysis_date=ANALYSIS_DATE, codes=list(_FAKE_OUTCOMES),
+        formal_policy=approved_policy, draft_policy=draft_policy, macro=macro,
+    )
+
+    assert {(code, policy_id) for code, policy_id in calls} == {
+        (code, policy.policy_id)
+        for code in _FAKE_OUTCOMES
+        for policy in (approved_policy, draft_policy)
+    }
+    assert payload["status"] == "ok" and payload["covered"] == 5
+    assert payload["conclusion_changed"] == 2 and payload["grade_changed"] == 4
+    assert [item["code"] for item in payload["differences"]] == [
+        "000333", "002027", "600519", "601019",
+    ]
+    assert payload["formal_conclusions"] == {
+        "candidate_buy_point": 0, "wait": 1, "avoid": 1, "undetermined": 3,
+    }
+    assert payload["draft_conclusions"] == {
+        "candidate_buy_point": 2, "wait": 0, "avoid": 1, "undetermined": 2,
+    }
+    assert payload["formal_grades"] == {"A": 1, "B": 1, "C": 3}
+    assert payload["draft_grades"] == {"A": 2, "B": 2, "C": 1}
+    assert payload["errors"] == []
 
     text = shadow.report_text(payload)
-    assert "600519" in text and "等待 → 候选买点" in text and "POLICY_GRADE_C" in text
+    assert "结论不同 2 家、等级不同 4 家，合计列出 4 家" in text
+    assert "000333 美的集团：回避/A → 回避/B" in text
+    assert "002027 分众传媒：无法判断/C → 无法判断/B" in text
+    assert "原因码 v1.1：BRIDGE_RECONCILIATION_GAP；草案：BRIDGE_RECONCILIATION_GAP" in text
+    assert "600519 贵州茅台：等待/B → 候选买点/A" in text
+    assert "601019 山东出版：无法判断/C → 候选买点/A（原因码 v1.1：POLICY_GRADE_C；草案：—）" in text
     assert "000858" not in text
-    assert shadow_ledger.read_text(encoding="utf-8") == before
-    assert formal.read_text(encoding="utf-8") == formal_before
+
+    after = ledger_path.read_bytes() if ledger_path.exists() else None
+    assert after == before
 
 
-def test_shadow_report_empty_ledger(tmp_path):
-    payload = shadow.shadow_report(
-        formal_path=tmp_path / "none.jsonl", shadow_ledger_path=tmp_path / "none2.jsonl",
+def test_compare_requires_approved_baseline(monkeypatch, market, macro, draft_policy):
+    with pytest.raises(shadow.ShadowError, match="已批准"):
+        shadow.compare_equity_policies(
+            market=market, analysis_date=ANALYSIS_DATE, codes=["600519"],
+            formal_policy=draft_policy, draft_policy=draft_policy, macro=macro,
+        )
+
+
+def test_compare_records_company_error_and_continues(
+    monkeypatch, market, macro, approved_policy, draft_policy
+):
+    _patch_compare_evaluator(monkeypatch, approved_policy)
+    patched = shadow._evaluate
+
+    def flaky(market, policy, macro, code, analysis_date):
+        if code == "000333":
+            raise RuntimeError("boom")
+        return patched(market, policy, macro, code, analysis_date)
+
+    monkeypatch.setattr(shadow, "_evaluate", flaky)
+    payload = shadow.compare_equity_policies(
+        market=market, analysis_date=ANALYSIS_DATE, codes=["000333", "600519"],
+        formal_policy=approved_policy, draft_policy=draft_policy, macro=macro,
+    )
+
+    assert [item["code"] for item in payload["errors"]] == ["000333"]
+    assert "boom" in payload["errors"][0]["error"]
+    assert payload["covered"] == 1 and len(payload["differences"]) == 1
+    assert "评估出错 1 家：000333 RuntimeError: boom" in shadow.report_text(payload)
+
+
+def test_compare_empty_scope(project_root, market, macro, approved_policy, draft_policy):
+    payload = shadow.compare_equity_policies(
+        market=market, analysis_date=ANALYSIS_DATE, codes=[],
+        formal_policy=approved_policy, draft_policy=draft_policy, macro=macro,
     )
     assert payload["status"] == "empty" and payload["covered"] == 0
-    assert "还没有记录" in shadow.report_text(payload)
+    assert "没有可比较的公司" in shadow.report_text(payload)
 
 
-def test_update_cli_shadow_report_is_read_only(capsys):
+def _patch_scope(monkeypatch, codes=("600519",)) -> date:
+    scope_date = date(2026, 11, 18)
+    monkeypatch.setattr(
+        update_cli, "_shadow_scope",
+        lambda: (MarketContext(use_live_quotes=False), scope_date, set(codes)),
+    )
+    return scope_date
+
+
+def test_update_cli_shadow_report_is_read_only(monkeypatch, capsys):
+    _patch_scope(monkeypatch)
+    ledger_path = shadow.shadow_path()
+    before = ledger_path.read_bytes() if ledger_path.exists() else None
+
     assert update_cli.main(["--shadow-report"]) == 0
-    assert "影子运行对照" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "影子对照" in out and "分析日：2026-11-18" in out and "覆盖 1 家" in out
+    after = ledger_path.read_bytes() if ledger_path.exists() else None
+    assert after == before
+
+
+def test_update_cli_shadow_runs_offline_and_prints_report(monkeypatch, capsys):
+    scope_date = _patch_scope(monkeypatch)
+    ledger_path = shadow.shadow_path()
+
+    assert update_cli.main(["--shadow"]) == 0
+    out = capsys.readouterr().out
+    assert "影子运行：" in out and "影子对照" in out
+    rows = shadow.load_shadow_rows(ledger_path)
+    assert rows and rows[-1]["analysis_date"] == scope_date.isoformat()
+    assert "已批准" not in ledger_path.read_text(encoding="utf-8")
 
 
 def test_v1_2_draft_metadata_is_unapproved(project_root):
@@ -279,7 +370,7 @@ def test_draft_policy_selection_and_app_does_not_read_shadow(project_root, draft
     )
     app_files = sorted(
         path for path in (project_root / "engine" / "app").rglob("*.py")
-        if path.name != "update_cli.py"  # 只有只读对照命令提到影子运行
+        if path.name != "update_cli.py"  # 只有影子命令提到影子运行
     )
     assert app_files
     for path in app_files:

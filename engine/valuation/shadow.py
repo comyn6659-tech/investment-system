@@ -4,7 +4,8 @@
 - 只按 `data/policies/` 里 `status=draft_unapproved` 的个股政策重算；
 - 结论或等级与该公司上一条影子记录不同才追加，旧记录不改；
 - 影子账本 `data/ledger/shadow-equity-conclusions.jsonl` 与正式结论账本分开，
-  页面与 `./ask` 都不读它，草案结果不进入正式结论。
+  页面与 `./ask` 都不读它，草案结果不进入正式结论；
+- 对照报告不读正式账本：同一批输入下用已批准 v1.1 现算一遍，与草案结果逐家比较。
 """
 
 from __future__ import annotations
@@ -18,11 +19,10 @@ from typing import Any, Iterable, Sequence
 from engine import clock
 from engine.data.snapshot import stable_digest
 from engine.ledger import paths as ledger_paths
-from engine.ledger.conclusions import ConclusionLedger
 from engine.valuation import reason_codes as rc
 from engine.valuation.equity import evaluate_equity
 from engine.valuation.macro import load_macro_series
-from engine.valuation.market import MACRO_PATH, MarketContext
+from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
 from engine.valuation.policy import (
     DRAFT_POLICY_IDS, POLICY_STATUS_DRAFT, EquityPolicy, load_policy,
 )
@@ -31,13 +31,11 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 POLICY_DIR = ROOT / "data" / "policies"
 SHADOW_SCHEMA_VERSION = "shadow-equity-conclusions/1"
 SHADOW_LEDGER_NAME = "shadow-equity-conclusions.jsonl"
-FORMAL_LEDGER_NAME = "equity-conclusions.jsonl"
 CONCLUSION_LABELS = {
     "candidate_buy_point": "候选买点", "wait": "等待", "avoid": "回避", "undetermined": "无法判断",
 }
 CONCLUSION_ORDER = ("candidate_buy_point", "wait", "avoid", "undetermined")
 GRADE_ORDER = ("A", "B", "C")
-FORMAL_MISSING = "无正式结论"
 GRADE_MISSING = "—"
 
 
@@ -74,20 +72,43 @@ def load_draft_policy(directory: str | Path | None = None) -> EquityPolicy:
     return policy
 
 
+def _check_draft(policy: EquityPolicy) -> EquityPolicy:
+    if policy.approved or policy.status != POLICY_STATUS_DRAFT:
+        raise ShadowError(f"影子政策 {policy.policy_id} 不是未批准草案")
+    return policy
+
+
 def _number(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
 def _reason_codes(record: dict[str, Any]) -> list[str]:
-    """记录原因码；完整评估但等级 C、或 partial 时补一个可核对的原因码。"""
+    """主要原因码：记录自带的码；无法判断但没给码时按状态或企业族补一个可核对的口径。"""
     codes = [str(code) for code in (record.get("reason_codes") or []) if code]
+    route = record.get("route") or {}
+    if route.get("status") == "family_not_implemented":
+        codes.append(rc.MODEL_FAMILY_NOT_IMPLEMENTED)
+    if route.get("family") == "cyclical":
+        codes.append(rc.CYCLICAL_INDUSTRY_LIST_MATCH)
     trial = record.get("trial_conclusion") or {}
     if not codes and trial.get("conclusion") == "undetermined":
-        if record.get("status") == "partial":
+        status = str(record.get("status") or "")
+        if status == "partial":
             codes.append(rc.POLICY_STATUS_PARTIAL)
-        elif record.get("status") == "complete":
+        elif status == "complete" and (record.get("grade") or {}).get("grade") == "C":
             codes.append(rc.POLICY_GRADE_C)
     return list(dict.fromkeys(codes))
+
+
+def _outcome(evaluation: dict[str, Any]) -> dict[str, Any]:
+    """一家公司一条政策口径的结论、等级与主要原因码。"""
+    record = evaluation["record"]
+    return {
+        "name": str(evaluation.get("name") or record["code"]),
+        "conclusion": str((record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"),
+        "grade": str((record.get("grade") or {}).get("grade") or GRADE_MISSING),
+        "reason_codes": _reason_codes(record),
+    }
 
 
 def _shadow_core(
@@ -99,22 +120,23 @@ def _shadow_core(
     trial = record.get("trial_conclusion") or {}
     thresholds = trial.get("thresholds") or {}
     values = record.get("values") or {}
+    outcome = _outcome(evaluation)
     return {
         "instrument_id": str(record["instrument_id"]),
         "code": str(record["code"]),
-        "name": str(evaluation.get("name") or record["code"]),
+        "name": outcome["name"],
         "analysis_date": analysis_date.isoformat(),
         "policy_id": policy.policy_id,
         "policy_file": policy.path,
         "policy_file_sha256": policy_file_sha256,
         "policy_digest": policy.policy_digest,
-        "conclusion": str(trial.get("conclusion") or "undetermined"),
+        "conclusion": outcome["conclusion"],
         "grade": str((record.get("grade") or {}).get("grade") or ""),
         "candidate_entry_price": _number(thresholds.get("candidate_entry_price")),
         "base_value": _number(values.get("base")),
         "price": _number(record.get("price")),
         "price_date": record.get("price_as_of"),
-        "reason_codes": _reason_codes(record),
+        "reason_codes": outcome["reason_codes"],
     }
 
 
@@ -208,7 +230,7 @@ def run_shadow(
 
     单家失败只记入 `errors`，不影响其他公司；账本或政策不可用才抛 `ShadowError`。
     """
-    policy = policy if policy is not None else load_draft_policy()
+    policy = _check_draft(policy if policy is not None else load_draft_policy())
     macro = macro if macro is not None else load_macro_series(MACRO_PATH)
     path = Path(ledger_path) if ledger_path is not None else shadow_path()
     policy_file_sha256 = ledger_paths.file_sha256(Path(policy.path))
@@ -251,12 +273,6 @@ def run_shadow(
     }
 
 
-def _latest_formal(path: Path) -> dict[str, dict[str, Any]]:
-    if not path.exists():
-        return {}
-    return latest_records(ConclusionLedger(path).load())
-
-
 def _ordered(counter: Counter, order: Sequence[str]) -> dict[str, int]:
     output = {key: int(counter.get(key, 0)) for key in order}
     for key, count in sorted(counter.items()):
@@ -265,69 +281,77 @@ def _ordered(counter: Counter, order: Sequence[str]) -> dict[str, int]:
     return output
 
 
-def shadow_report(
+def _compare_one(
+    code: str, *,
+    market: MarketContext, formal_policy: EquityPolicy, draft_policy: EquityPolicy,
+    macro: Any, analysis_date: date,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """同一批输入下算 v1.1 与草案两条结果（只算，不写账本）。"""
+    formal = _outcome(_evaluate(market, formal_policy, macro, code, analysis_date))
+    draft = _outcome(_evaluate(market, draft_policy, macro, code, analysis_date))
+    return formal, draft
+
+
+def compare_equity_policies(
     *,
-    formal_path: str | Path | None = None,
-    shadow_ledger_path: str | Path | None = None,
+    market: MarketContext,
+    analysis_date: date,
+    codes: Iterable[str],
+    formal_policy: EquityPolicy | None = None,
+    draft_policy: EquityPolicy | None = None,
+    macro: Any = None,
 ) -> dict[str, Any]:
-    """正式结论与影子运行的最新结果对照（只读，不写任何文件）。"""
-    formal_file = (
-        Path(formal_path) if formal_path is not None
-        else ledger_paths.read_path(FORMAL_LEDGER_NAME)
-    )
-    shadow_file = (
-        Path(shadow_ledger_path) if shadow_ledger_path is not None else shadow_path()
-    )
-    latest_shadow = latest_records(_load_rows(shadow_file))
-    latest_formal = _latest_formal(formal_file)
+    """同一批输入下用已批准 v1.1 与草案各算一遍，逐家比较；不写任何账本。
+
+    单家失败只记入 `errors`，不影响其他公司；对照基准或草案不可用时抛 `ShadowError`。
+    """
+    formal_policy = formal_policy if formal_policy is not None else load_policy(POLICY_PATH)
+    if not formal_policy.approved:
+        raise ShadowError(f"对照基准必须是已批准政策：{formal_policy.policy_id}")
+    draft_policy = _check_draft(draft_policy if draft_policy is not None else load_draft_policy())
+    macro = macro if macro is not None else load_macro_series(MACRO_PATH)
     formal_conclusions: Counter = Counter()
     formal_grades: Counter = Counter()
-    shadow_conclusions: Counter = Counter()
-    shadow_grades: Counter = Counter()
+    draft_conclusions: Counter = Counter()
+    draft_grades: Counter = Counter()
     differences: list[dict[str, Any]] = []
-    missing_formal = 0
-    for instrument, shadow_row in sorted(latest_shadow.items()):
-        code = str(shadow_row.get("code") or "")
-        shadow_conclusion = str(shadow_row.get("conclusion") or "undetermined")
-        shadow_grade = str(shadow_row.get("grade") or GRADE_MISSING)
-        shadow_conclusions[shadow_conclusion] += 1
-        shadow_grades[shadow_grade] += 1
-        formal = latest_formal.get(instrument)
-        if formal is None:
-            missing_formal += 1
-            formal_conclusions[FORMAL_MISSING] += 1
+    errors: list[dict[str, str]] = []
+    conclusion_changed = 0
+    grade_changed = 0
+    covered = 0
+    for code in sorted({str(item).zfill(6) for item in codes}):
+        try:
+            formal, draft = _compare_one(
+                code, market=market, formal_policy=formal_policy, draft_policy=draft_policy,
+                macro=macro, analysis_date=analysis_date,
+            )
+        except Exception as exc:  # noqa: BLE001 - 单家失败只记原因，不阻断其他公司
+            errors.append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
             continue
-        formal_conclusion = str(formal.get("conclusion") or "undetermined")
-        formal_conclusions[formal_conclusion] += 1
-        formal_grades[str(formal.get("grade") or GRADE_MISSING)] += 1
-        if formal_conclusion == shadow_conclusion:
-            continue
-        differences.append({
-            "code": code,
-            "name": str(shadow_row.get("name") or code),
-            "formal": formal_conclusion,
-            "shadow": shadow_conclusion,
-            "reason_codes": [str(item) for item in (shadow_row.get("reason_codes") or [])],
-        })
-    policies = sorted({
-        (str(row.get("policy_id") or ""), str(row.get("policy_file_sha256") or ""))
-        for row in latest_shadow.values()
-    })
+        covered += 1
+        formal_conclusions[formal["conclusion"]] += 1
+        formal_grades[formal["grade"]] += 1
+        draft_conclusions[draft["conclusion"]] += 1
+        draft_grades[draft["grade"]] += 1
+        changed = formal["conclusion"] != draft["conclusion"]
+        conclusion_changed += int(changed)
+        grade_changed += int(formal["grade"] != draft["grade"])
+        if changed or formal["grade"] != draft["grade"]:
+            differences.append({"code": code, "formal": formal, "draft": draft})
     return {
-        "status": "ok" if latest_shadow else "empty",
-        "formal_path": str(formal_file),
-        "shadow_path": str(shadow_file),
-        "covered": len(latest_shadow),
-        "missing_formal": missing_formal,
-        "policies": [
-            {"policy_id": policy_id, "file_sha256": file_sha256}
-            for policy_id, file_sha256 in policies
-        ],
-        "formal_conclusions": _ordered(formal_conclusions, CONCLUSION_ORDER + (FORMAL_MISSING,)),
-        "shadow_conclusions": _ordered(shadow_conclusions, CONCLUSION_ORDER),
-        "formal_grades": _ordered(formal_grades, GRADE_ORDER + (GRADE_MISSING,)),
-        "shadow_grades": _ordered(shadow_grades, GRADE_ORDER),
+        "status": "ok" if covered else "empty",
+        "analysis_date": analysis_date.isoformat(),
+        "formal_policy": {"policy_id": formal_policy.policy_id, "path": formal_policy.path},
+        "draft_policy": {"policy_id": draft_policy.policy_id, "path": draft_policy.path},
+        "covered": covered,
+        "conclusion_changed": conclusion_changed,
+        "grade_changed": grade_changed,
+        "formal_conclusions": _ordered(formal_conclusions, CONCLUSION_ORDER),
+        "draft_conclusions": _ordered(draft_conclusions, CONCLUSION_ORDER),
+        "formal_grades": _ordered(formal_grades, GRADE_ORDER),
+        "draft_grades": _ordered(draft_grades, GRADE_ORDER),
         "differences": differences,
+        "errors": errors,
     }
 
 
@@ -343,45 +367,56 @@ def _dist_text(counts: dict[str, int], *, labels: bool = False) -> str:
     return " / ".join(parts)
 
 
+def _codes_text(codes: Sequence[str]) -> str:
+    return "、".join(codes) if codes else "—"
+
+
+def _difference_text(item: dict[str, Any]) -> str:
+    formal = item["formal"]
+    draft = item["draft"]
+    return (
+        f"  - {item['code']} {formal['name']}："
+        f"{_conclusion_text(formal['conclusion'])}/{formal['grade']} → "
+        f"{_conclusion_text(draft['conclusion'])}/{draft['grade']}"
+        f"（原因码 v1.1：{_codes_text(formal['reason_codes'])}；"
+        f"草案：{_codes_text(draft['reason_codes'])}）"
+    )
+
+
 def report_text(payload: dict[str, Any]) -> str:
-    """把对照报告排成终端文字；影子没跑过时只说明空状态。"""
+    """把对照报告排成终端文字；没有可比较的公司时只说明空状态。"""
     if payload.get("status") != "ok":
-        return (
-            "影子运行对照：影子账本还没有记录"
-            f"（{payload.get('shadow_path')}）。先跑一次完整每日更新生成影子结果。"
-        )
-    policies = "、".join(item["policy_id"] for item in payload.get("policies") or []) or "—"
+        return f"影子对照：没有可比较的公司（分析日 {payload.get('analysis_date')}）。"
+    formal_policy = payload["formal_policy"]["policy_id"]
+    draft_policy = payload["draft_policy"]["policy_id"]
     lines = [
-        "影子运行对照（只读；草案政策未批准，只用于观察，不进入正式结论）",
-        f"- 覆盖：{payload['covered']} 家（池内非银行）；草案政策 {policies}",
-        "- 结论分布：正式 "
+        "影子对照（同一批输入现算；草案未批准，只用于观察，不进入正式结论）",
+        f"- 分析日：{payload['analysis_date']}；覆盖 {payload['covered']} 家池内非银行公司",
+        f"- 政策：{formal_policy}（正式口径）→ {draft_policy}（未批准草案）",
+        "- 结论分布：v1.1 "
         + _dist_text(payload["formal_conclusions"], labels=True)
-        + "；影子 "
-        + _dist_text(payload["shadow_conclusions"], labels=True),
-        "- 等级分布：正式 "
+        + "；草案 "
+        + _dist_text(payload["draft_conclusions"], labels=True),
+        "- 等级分布：v1.1 "
         + _dist_text(payload["formal_grades"])
-        + "；影子 "
-        + _dist_text(payload["shadow_grades"]),
+        + "；草案 "
+        + _dist_text(payload["draft_grades"]),
+        f"- 结论不同 {payload['conclusion_changed']} 家、等级不同 {payload['grade_changed']} 家，"
+        f"合计列出 {len(payload['differences'])} 家（v1.1 结论/等级 → 草案结论/等级）",
     ]
     differences = payload.get("differences") or []
-    if differences:
-        lines.append(f"- 结论不同：{len(differences)} 家（正式 → 影子）")
-        for item in differences:
-            codes = "、".join(item["reason_codes"]) or "—"
-            lines.append(
-                f"  - {item['code']} {item['name']}："
-                f"{_conclusion_text(item['formal'])} → {_conclusion_text(item['shadow'])}"
-                f"（原因码：{codes}）"
-            )
-    else:
-        lines.append("- 结论不同：0 家（有正式结论的公司与影子一致）")
-    if payload.get("missing_formal"):
-        lines.append(f"- 另有 {payload['missing_formal']} 家没有正式结论，不参与结论对比")
+    lines.extend(_difference_text(item) for item in differences)
+    if not differences:
+        lines.append("  （没有结论或等级不同的公司）")
+    errors = payload.get("errors") or []
+    if errors:
+        details = "；".join(f"{item['code']} {item['error']}" for item in errors[:5])
+        lines.append(f"- 评估出错 {len(errors)} 家：{details}")
     return "\n".join(lines)
 
 
 __all__ = [
-    "CONCLUSION_LABELS", "FORMAL_LEDGER_NAME", "SHADOW_LEDGER_NAME", "SHADOW_SCHEMA_VERSION",
-    "ShadowError", "draft_policy_paths", "latest_records", "load_draft_policy",
-    "load_shadow_rows", "report_text", "run_shadow", "shadow_path", "shadow_report",
+    "CONCLUSION_LABELS", "SHADOW_LEDGER_NAME", "SHADOW_SCHEMA_VERSION", "ShadowError",
+    "compare_equity_policies", "draft_policy_paths", "latest_records", "load_draft_policy",
+    "load_shadow_rows", "report_text", "run_shadow", "shadow_path",
 ]

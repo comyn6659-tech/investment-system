@@ -8,7 +8,8 @@
     ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
     ./update --check                     # 账本、行情、定时任务与监测记录自检
-    ./update --shadow-report             # 只读：正式结论与草案影子运行的对照
+    ./update --shadow-report             # 只读：同一批输入下 v1.1 与草案的对照
+    ./update --shadow                    # 不联网手动跑一次影子，并打印对照报告
 """
 
 from __future__ import annotations
@@ -139,16 +140,58 @@ def scan_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if payload.get("status") == "failed" else 0
 
 
+def _shadow_scope():
+    """手动影子命令的输入：当日行情、分析日、池内非银行公司（只读仓库数据，不联网）。"""
+    from engine import clock
+    from engine.monitor.pools import default_store, effective_sets
+    from engine.valuation.market import MarketContext
+
+    sets = effective_sets(store=default_store())
+    codes = (sets["quality"] | sets["income"]) - sets["bank"]
+    return MarketContext(use_live_quotes=True), clock.today(), codes
+
+
+def shadow_run_text(result: dict) -> str:
+    """影子运行摘要：政策、评估家数、追加条数、出错家数与账本位置。"""
+    return (
+        f"影子运行：{result['policy_id']}，评估 {result['evaluated']} 家，"
+        f"追加 {len(result['added'])} 条，未变 {len(result['skipped'])} 家，"
+        f"出错 {len(result['errors'])} 家（{result['ledger_path']}）"
+    )
+
+
 def shadow_report_command(as_json: bool) -> int:
-    """只读影子对照：正式结论分布 vs 影子分布，以及结论不同的公司清单。"""
-    from engine.valuation.shadow import ShadowError, report_text, shadow_report
+    """只读对照：同一批输入下 v1.1 与草案各算一遍，列出结论或等级不同的公司。"""
+    from engine.valuation.shadow import ShadowError, compare_equity_policies, report_text
 
     try:
-        payload = shadow_report()
+        market, today, codes = _shadow_scope()
+        payload = compare_equity_policies(market=market, analysis_date=today, codes=codes)
     except ShadowError as exc:
         print(f"影子对照失败：{exc}")
         return 1
     print(json.dumps(payload, ensure_ascii=False, indent=2) if as_json else report_text(payload))
+    return 0
+
+
+def shadow_command(as_json: bool) -> int:
+    """不联网手动跑一次影子（与每日更新同一步），跑完直接打印对照报告。"""
+    from engine.valuation.shadow import (
+        ShadowError, compare_equity_policies, report_text, run_shadow,
+    )
+
+    try:
+        market, today, codes = _shadow_scope()
+        result = run_shadow(market=market, analysis_date=today, codes=codes)
+        payload = compare_equity_policies(market=market, analysis_date=today, codes=codes)
+    except ShadowError as exc:
+        print(f"影子运行失败：{exc}")
+        return 1
+    if as_json:
+        print(json.dumps({"run": result, "comparison": payload}, ensure_ascii=False, indent=2))
+        return 0
+    print(shadow_run_text(result))
+    print(report_text(payload))
     return 0
 
 
@@ -160,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
-    parser.add_argument("--shadow-report", action="store_true", help="只读：正式结论与草案影子运行的对照")
+    parser.add_argument("--shadow-report", action="store_true", help="只读：同一批输入下 v1.1 与草案的对照")
+    parser.add_argument("--shadow", action="store_true", help="不联网手动跑一次影子，并打印对照报告")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
@@ -171,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
         return scan_command(dry_run=args.dry_run, as_json=args.json)
     if args.shadow_report:
         return shadow_report_command(args.json)
+    if args.shadow:
+        return shadow_command(args.json)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0

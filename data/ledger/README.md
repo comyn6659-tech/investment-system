@@ -42,6 +42,33 @@
 
 ---
 
+# 影子结论账本（只追加，不进入正式结论）
+
+文件：`shadow-equity-conclusions.jsonl`（JSON Lines，一行一条影子记录）。
+
+## 规则
+
+- 只按 `data/policies/` 里 `status=draft_unapproved` 的个股政策（当前为
+  `equity-policy-v1.2-draft.json`）重算池内非银行公司；草案未批准，影子结论不是投资建议。
+- 只追加：结论或等级与该公司上一条影子记录不同才写新记录，旧记录不改。
+- 与正式结论账本分开；页面与 `./ask` 都不读它，影子结果不显示给股东。
+- 每日更新在正式结论刷新后跑一次；`./update --shadow` 可用仓库现有数据手动跑一次，
+  并用同一批输入现算 v1.1 与草案的对照报告；`./update --shadow-report` 只读对照、不写账本。
+
+## 字段
+
+| 字段 | 含义 |
+|---|---|
+| `analysis_date` / `code` / `instrument_id` | 分析日与标的 |
+| `policy_id` / `policy_file` / `policy_file_sha256` | 草案标识、文件位置与文件哈希 |
+| `policy_digest` | 草案内容哈希 |
+| `conclusion` / `grade` | 草案口径的结论与确定性等级 |
+| `candidate_entry_price` / `base_value` / `price` / `price_date` | 买点线、基准价值、现价与价格日期 |
+| `reason_codes` | 主要原因码 |
+| `record_id` / `recorded_at` | 内容哈希与追加时刻 |
+
+---
+
 # 好公司池账本（只追加）
 
 文件：`quality-pool.jsonl`（JSON Lines，一行一条记录）。
