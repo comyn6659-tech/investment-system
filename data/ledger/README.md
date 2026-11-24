@@ -11,8 +11,8 @@
   从未有过正式结论的标的仍不写入无法判断。
 - 同一标的、同一分析日、同一快照的同类记录：内容一致 → 跳过；内容不同 → 报冲突，拒绝覆盖。
 - 每个 CLI / 对话入口的评估都会尝试写入；重复运行不会重复写。
-- `python -m engine.cli --check-conclusions`（或 `--conclusion-ledger` 指定文件）重新计算哈希，
-  发现历史被改写、重复记录、非改判的 `undetermined` 或改判目标非法时返回 1。
+- 结构校验（只读，见 `docs/规则说明.md` §2.6）：`.venv/bin/python` 里调用
+  `ConclusionLedger("data/ledger/equity-conclusions.jsonl").check()`；结果为空表示通过。
 
 ## 字段
 

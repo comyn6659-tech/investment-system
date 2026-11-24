@@ -1,27 +1,26 @@
 {
   "schema_version": "equity-policy/1.1",
   "policy_id": "equity-policy-v1.2-draft",
-  "label": "个股正式政策 v1.1（已批准）",
+  "label": "个股政策 v1.2 草案（未批准，仅影子运行）",
   "status": "draft_unapproved",
   "approved": false,
-  "version_date": "2026-11-12",
+  "version_date": "2026-11-24",
   "supersedes": "equity-policy-v1.1",
-  "source_document": "投资分析系统设计书 v1.1；设计方《决策②记录 + 第四阶段第二批施工单（启用个股正式结论）》（2026-11-12）",
+  "source_document": "个股政策 v1.2 草案（2026-11-24 起草）；规则基础为 投资分析系统设计书 v1.1 与决策②记录",
   "revision_note": "条目一：交叉检查比较前股息折现加回每股可抵扣现金（见设计文件/决策记录/个股政策-v1.2-草案.md）",
   "scope": {
     "applies_to": "equity",
-    "decision_use": "formal_conclusion",
-    "note": "已批准：个股 CLI 在 complete + A/B 时输出正式结论（candidate/wait/avoid）；C/partial/不支持/资料不足仍为 undetermined。",
+    "decision_use": "shadow_only",
+    "note": "草案未批准：只用于影子运行并写入单独的影子账本，不进入正式结论、页面与 ./ask。",
     "approval": {
-      "approved": true,
-      "approver": "股东（决策②）",
-      "status": "已批准（2026-11-12）",
+      "approved": false,
+      "approver": null,
+      "status": "未批准（2026-11-24 起草，仅影子运行）",
       "preconditions": [
-        "设计方验收 N1–N9（已完成）",
-        "Fable 定向复核（股东决定跳过，额度原因；以结论账本 + 6 个月复盘补救）",
-        "股东决策②（2026-11-12）"
+        "验收方复核影子运行与对照报告",
+        "股东决定是否批准；批准前不产生正式结论"
       ],
-      "after_approval": "政策已批准；个股政策路线模型改为 validated，CLI 输出正式结论并写入结论账本。规则修改须重新批准。"
+      "after_approval": "未批准：正式结论仍按 equity-policy-v1.1；本草案只用于影子运行。"
     }
   },
   "parameters": {
@@ -723,17 +722,12 @@
     }
   ],
   "approval": {
-    "decision": "决策②",
-    "approved_by": "股东",
-    "approved_at": "2026-11-12",
-    "basis": [
-      "v1 试运行（30 只，0 候选买点）",
-      "Fable 5.2 只读审查（fable-review-report.md）",
-      "设计方对审查的逐条判断与 v1.1 修订（fable-review-judgement-and-batch4a-r.md）",
-      "设计方独立复算（同上第六节）"
-    ],
-    "review_date": "2027-05-31",
-    "review_cycle": "无风险利率与 ERP 每半年更新（下一次 2027-05）；结论账本首次复盘 2027-05；规则每年复核；任何规则修改须重新批准；不因单只股票结果改规则。",
+    "decision": "未提交决策",
+    "approved_by": null,
+    "approved_at": null,
+    "basis": [],
+    "review_date": null,
+    "review_cycle": "未批准：草案只进影子运行，不进入正式结论、页面与 ./ask；任何规则修改须重新走批准。",
     "known_gaps": [
       "v1.1 未经 Fable 定向复核（股东决定跳过，额度原因）；补救：结论账本 + 6 个月复盘。"
     ],
@@ -743,7 +737,7 @@
       "只能前向验证，不能历史回测。",
       "银行、保险、券商、强周期、困境公司不给结论。"
     ],
-    "source": "decision2-and-batch4b-instructions.md 第一节"
+    "source": "设计文件/决策记录/个股政策-v1.2-草案.md；本文件 2026-11-24 起草，未批准"
   },
   "runtime_parameters": {
     "note": "运行参数：决定何时拒绝给结论，不改变任何投资规则；不属于 parameters，P1 只比较 parameters。",

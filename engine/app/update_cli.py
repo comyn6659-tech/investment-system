@@ -8,6 +8,7 @@
     ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
     ./update --check                     # 账本、行情、定时任务与监测记录自检
+    ./update --shadow-report             # 只读：正式结论与草案影子运行的对照
 """
 
 from __future__ import annotations
@@ -138,6 +139,19 @@ def scan_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if payload.get("status") == "failed" else 0
 
 
+def shadow_report_command(as_json: bool) -> int:
+    """只读影子对照：正式结论分布 vs 影子分布，以及结论不同的公司清单。"""
+    from engine.valuation.shadow import ShadowError, report_text, shadow_report
+
+    try:
+        payload = shadow_report()
+    except ShadowError as exc:
+        print(f"影子对照失败：{exc}")
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2) if as_json else report_text(payload))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skip-network", action="store_true", help="不联网，只做本地信号与账本校验")
@@ -146,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
+    parser.add_argument("--shadow-report", action="store_true", help="只读：正式结论与草案影子运行的对照")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
@@ -154,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
         return pool_runner.run_annual(dry_run=args.dry_run, rehearse=args.rehearse)
     if args.scan:
         return scan_command(dry_run=args.dry_run, as_json=args.json)
+    if args.shadow_report:
+        return shadow_report_command(args.json)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0
