@@ -1,6 +1,8 @@
 """每日更新定时任务（macOS launchd）的自检。
 
-只读 `~/Library/LaunchAgents/<label>.plist`，核对其中记录的项目路径是否仍是当前项目；
+只读 `~/Library/LaunchAgents/<label>.plist`，核对其中的项目路径、解释器与模块入口是否仍是
+当前项目：后台必须直接调 `.venv/bin/python -m engine.app.update_cli`，不能经 `./update`
+或 `/bin/sh` 脚本（macOS 隐私保护会拦后台进程读「文稿」文件夹）。
 不安装、不卸载、不改 plist。安装/卸载仍由 `scripts/` 下脚本人工执行。
 """
 
@@ -13,6 +15,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LABEL = "com.investment-system.forward-update"
+MODULE_ARGUMENTS = ("-m", "engine.app.update_cli")
 FIX_COMMAND = 'cd "{project}" && scripts/install-daily-update.sh'
 
 
@@ -63,14 +66,22 @@ def check_launchd(
         problems.append(f"plist Label 不是 {LABEL}：{payload.get('Label')!r}")
 
     arguments = [str(item) for item in payload.get("ProgramArguments") or []]
-    expected_entry = project / "update"
-    entry_argument = arguments[0] if arguments else ""
-    if not entry_argument:
-        problems.append("plist 的 ProgramArguments 缺少 update 入口")
-    elif _absolute(entry_argument) != _absolute(expected_entry):
-        problems.append(
-            f"plist 的更新入口指向旧路径：{entry_argument}；当前项目应为 {expected_entry}"
-        )
+    expected_python = project / ".venv" / "bin" / "python"
+    module_text = " ".join(MODULE_ARGUMENTS)
+    program = arguments[0] if arguments else ""
+    if not program:
+        problems.append(f"plist 的 ProgramArguments 缺少更新程序：应为 {expected_python} {module_text}")
+    else:
+        if _absolute(program) != _absolute(expected_python):
+            problems.append(
+                f"plist 的更新程序不是本项目的 .venv/bin/python：{program}；"
+                f"当前项目应为 {expected_python}（不能经 ./update 或 /bin/sh，"
+                "macOS 后台会报 Operation not permitted）"
+            )
+        if tuple(arguments[1:]) != MODULE_ARGUMENTS:
+            problems.append(
+                f"plist 的更新程序参数应为 {module_text}：{' '.join(arguments[1:]) or '（空）'}"
+            )
 
     working = str(payload.get("WorkingDirectory") or "")
     if not working:
@@ -89,4 +100,4 @@ def check_launchd(
     return result
 
 
-__all__ = ["FIX_COMMAND", "LABEL", "check_launchd", "plist_path"]
+__all__ = ["FIX_COMMAND", "LABEL", "MODULE_ARGUMENTS", "check_launchd", "plist_path"]

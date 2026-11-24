@@ -73,8 +73,13 @@ def _fake_quote_payload(price_date: str = "2026-11-16") -> dict:
     row = {"code": "600519", "name": "贵州茅台", "price": 1700.0, "price_date": price_date, "previous_close": 1690.0}
     return {"price_date": price_date, "rows": [row]}
 
-def _write_plist(path: Path, project: Path, *, entry: str | None = None, working: str | None = None) -> None:
-    payload = {"Label": launchd.LABEL, "ProgramArguments": [entry or str(project / "update")],
+def _python_arguments(project: Path) -> list[str]:
+    return [str(project / ".venv" / "bin" / "python"), *launchd.MODULE_ARGUMENTS]
+
+def _write_plist(path: Path, project: Path, *, arguments: list[str] | None = None,
+                 working: str | None = None) -> None:
+    payload = {"Label": launchd.LABEL,
+               "ProgramArguments": arguments if arguments is not None else _python_arguments(project),
                "WorkingDirectory": working if working is not None else str(project),
                "StartCalendarInterval": {"Hour": 18, "Minute": 30}}
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,7 +290,7 @@ def test_update_log_tracks_gaps_and_daily_attempts(tmp_path, monkeypatch):
 
 # --- 定时任务与手动脚本 ---
 @pytest.mark.skipif(sys.platform != "darwin", reason="定时任务只支持 macOS（launchd）")
-def test_launchd_scripts_are_manual_and_write_current_entry(project_root, tmp_path):
+def test_launchd_scripts_are_manual_and_call_python_directly(project_root, tmp_path):
     install = project_root / "scripts" / "install-daily-update.sh"
     uninstall = project_root / "scripts" / "uninstall-daily-update.sh"
     assert install.exists() and uninstall.exists()
@@ -294,8 +299,8 @@ def test_launchd_scripts_are_manual_and_write_current_entry(project_root, tmp_pa
         result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
     script_text = install.read_text(encoding="utf-8")
-    for marker in ('echo "plist：$PLIST"', 'echo "程序：$PYTHON"', 'echo "入口：$PROJECT/update"',
-                   'echo "工作目录：$PROJECT"'):
+    for marker in ('echo "plist：$PLIST"', 'echo "程序：$PYTHON"',
+                   'echo "入口：-m engine.app.update_cli"', 'echo "工作目录：$PROJECT"'):
         assert marker in script_text
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     dry = subprocess.run(["bash", str(install), "--dry-run"], capture_output=True, text=True, env=env)
@@ -307,7 +312,9 @@ def test_launchd_scripts_are_manual_and_write_current_entry(project_root, tmp_pa
     assert parsed["Label"] == "com.investment-system.forward-update"
     assert parsed["RunAtLoad"] is False
     assert parsed["StartCalendarInterval"] == {"Hour": 18, "Minute": 30}
-    assert parsed["ProgramArguments"] == [str(project_root / "update")]
+    # 后台直接调解释器，不经 ./update 或 /bin/sh（macOS 会拦）、不用文件路径
+    assert parsed["ProgramArguments"] == [
+        str(project_root / ".venv" / "bin" / "python"), "-m", "engine.app.update_cli"]
     assert parsed["WorkingDirectory"] == str(project_root)
     for key in ("StandardOutPath", "StandardErrorPath"):
         assert Path(parsed[key]).is_relative_to(project_root)
@@ -318,7 +325,7 @@ def test_launchd_scripts_are_manual_and_write_current_entry(project_root, tmp_pa
     assert live_uninstall.returncode == 0, live_uninstall.stderr
     assert "已卸载定时任务" in live_uninstall.stdout and "unbound variable" not in live_uninstall.stderr
 
-@pytest.mark.parametrize("case", ["ok", "missing", "old-entry", "old-working"])
+@pytest.mark.parametrize("case", ["ok", "missing", "no-program", "old-python", "old-module", "old-shell", "old-working"])
 def test_launchd_check_reports_problems_and_fix(tmp_path, case):
     project = tmp_path / "project"
     old = tmp_path / "old-project"
@@ -329,15 +336,33 @@ def test_launchd_check_reports_problems_and_fix(tmp_path, case):
         assert any("不存在" in item for item in result["problems"])
         assert any("install-daily-update.sh" in item for item in result["problems"])
         return
-    _write_plist(plist, project, entry=str(old / ".venv" / "bin" / "python") if case == "old-entry" else None,
+    if case == "no-program":
+        arguments = []
+    elif case == "old-python":
+        arguments = [str(old / ".venv" / "bin" / "python"), "-m", "engine.app.update_cli"]
+    elif case == "old-shell":  # T5a 旧写法：经 ./update（/bin/sh）启动，macOS 后台会拦
+        arguments = [str(project / "update")]
+    elif case == "old-module":  # 解释器对、但参数还是文件路径
+        arguments = [str(project / ".venv" / "bin" / "python"), str(project / "update")]
+    else:
+        arguments = _python_arguments(project)
+    _write_plist(plist, project, arguments=arguments,
                  working=str(old) if case == "old-working" else None)
     result = launchd.check_launchd(project, plist=plist)
     if case == "ok":
         assert (result["status"], result["problems"]) == ("ok", [])
         return
-    assert result["status"] == "mismatch" and any(str(old) in item for item in result["problems"])
+    assert result["status"] == "mismatch" and result["problems"]
     assert any("install-daily-update.sh" in item for item in result["problems"])
     assert str(project) in result["fix"]
+    if case == "no-program":
+        assert any("缺少更新程序" in item for item in result["problems"])
+    if case in ("old-python", "old-working"):
+        assert any(str(old) in item for item in result["problems"])
+    if case == "old-shell":
+        assert any("Operation not permitted" in item for item in result["problems"])
+    if case == "old-module":
+        assert any("engine.app.update_cli" in item for item in result["problems"])
 
 def test_no_shell_variable_glued_to_chinese(project_root):
     paths = list((project_root / "scripts").glob("*.sh")) + [project_root / "ask", project_root / "update",

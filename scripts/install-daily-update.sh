@@ -2,6 +2,10 @@
 # 安装每日前向更新定时任务（macOS launchd）。
 # 必须由股东手动执行一次；本仓库的代码不会自动调用本脚本。
 #
+# 后台任务必须直接调 .venv 里的 python：plist 里写「$PROJECT/.venv/bin/python -m
+# engine.app.update_cli」。不能经 ./update 或 /bin/sh 脚本——macOS 隐私保护会拦后台进程
+# 读「文稿」文件夹，日志里报 Operation not permitted（2026-11-24 事故）。
+#
 # 用法：
 #   scripts/install-daily-update.sh --dry-run   # 只打印将写入的 plist 与命令
 #   scripts/install-daily-update.sh             # 实际安装
@@ -39,7 +43,9 @@ PLIST_CONTENT="$(cat <<PLIST
   <string>$LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$PROJECT/update</string>
+    <string>$PYTHON</string>
+    <string>-m</string>
+    <string>engine.app.update_cli</string>
   </array>
   <key>WorkingDirectory</key>
   <string>$PROJECT</string>
@@ -83,7 +89,7 @@ launchctl load -w "$PLIST"
 echo "已安装每日 18:30 前向更新任务：$LABEL"
 echo "plist：$PLIST"
 echo "程序：$PYTHON"
-echo "入口：$PROJECT/update"
+echo "入口：-m engine.app.update_cli"
 echo "工作目录：$PROJECT"
 echo "查看日志：$LOG_DIR/daily-update.log"
 echo "卸载命令：$PROJECT/scripts/uninstall-daily-update.sh"
