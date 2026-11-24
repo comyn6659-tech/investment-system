@@ -265,6 +265,97 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
             assert term not in outside, (question, term)
 
 
+# --- 反向估值「市场在赌什么」（只展示，不改结论） ---------------------------
+def test_cap_years_hand_computed_and_boundaries():
+    """手算核对 CAP 公式；四种边界：超过上限、零增长价值、回报不高于成本、缺数或无新投入。"""
+    from engine.valuation.reverse import cap_years
+
+    normal = cap_years(
+        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=2000.0
+    )
+    assert normal.status == "computed"
+    assert normal.zero_growth_value == pytest.approx(1000.0)
+    assert normal.years == pytest.approx(22.0)  # (2000−1000) × 0.1 × 1.1 ÷ (50 × 0.1)
+
+    over = cap_years(
+        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=10000.0
+    )
+    assert over.status == "over_cap" and over.years == pytest.approx(198.0)
+
+    below = cap_years(
+        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=900.0
+    )
+    assert below.status == "below_zero_growth" and below.years is None
+
+    weak = cap_years(
+        earnings=100.0, cost_of_equity=0.10, roe=0.08, investment=50.0, market_cap=2000.0
+    )
+    assert weak.status == "roe_not_above_cost" and weak.years is None
+
+    no_investment = cap_years(
+        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=0.0, market_cap=2000.0
+    )
+    assert no_investment.status == "not_computed"
+    missing = cap_years(
+        earnings=None, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=2000.0
+    )
+    assert missing.status == "not_computed"
+
+
+def test_stock_card_market_bet_line_and_pool_streak(card):
+    inside = card("茅台怎么样").markdown
+    assert "市场在赌什么：按现价，相当于假设公司还能保持约 " in inside
+    assert "（近 10 年平均 ROE " in inside and "，股权成本 " in inside
+    assert "它已连续 10 年 ROE ≥ 15%" in inside  # 好公司池：池子已有的连续达标年数
+    outside = card("比亚迪怎么样").markdown
+    assert "它已连续 — 年 ROE ≥ 15%" in outside  # 池外写「—」
+    boundary = card("京东方A怎么样").markdown
+    assert "市场在赌什么：近 10 年回报不高于股权成本，增长不创造价值，不计算。" in boundary
+    detail = card("茅台怎么样", detail=True).markdown
+    for label in ("隐含竞争优势期 N＝", "零增长价值 E/k＝", "连续 ROE ≥ 15% 的年数：10 年"):
+        assert label in detail, label
+
+
+def test_market_bet_line_sits_right_below_conclusion(card):
+    lines = card("招商银行怎么样").markdown.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
+    assert lines[index + 1].startswith("市场在赌什么：")
+    assert "结论" not in lines[index + 1].replace("市场在赌什么", "")
+
+
+def test_bank_card_market_bet_line_and_detail(card):
+    text = card("招商银行怎么样").markdown
+    assert "市场在赌什么：按现价，账面净资产要打约 " in text
+    assert "（市场隐含减值 " in text and "按现价隐含回报 " in text and "模型资金成本 " in text
+    outside = card("平安银行怎么样").markdown
+    assert "市场在赌什么：按现价，账面净资产要打约 " in outside
+    detail = card("招商银行怎么样", detail=True).markdown
+    for label in ("隐含减值 h＝1 − 现价 ÷（每股净资产 × 合理市净率）", "基准情景合理市净率"):
+        assert label in detail, label
+
+
+def test_bank_without_valuation_inputs_gets_one_sentence(service):
+    from engine.app import stock_cards
+
+    card = stock_cards.stock_card(
+        service, service.target_index.match("招商银行"), bank_without_inputs=True
+    )
+    assert "市场在赌什么：暂无银行估值输入，v2.2 补" in card["markdown"]
+
+
+def test_market_bet_does_not_touch_conclusion_or_ledger_record(service):
+    """反推只读：正式结论、三档价值与要写账本的记录都不变。"""
+    from engine.app import stock_cards
+
+    result = stock_cards.evaluate_stock(service, "600519", write_ledger=False)
+    record_before = json.dumps(result["record"], sort_keys=True, default=str)
+    block_before = json.dumps(result["block"], sort_keys=True, default=str)
+    stock_cards.market_bet(service, result)
+    assert json.dumps(result["record"], sort_keys=True, default=str) == record_before
+    assert json.dumps(result["block"], sort_keys=True, default=str) == block_before
+    assert result["block"]["conclusion"] == "wait"
+
+
 def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     ledger = [json.loads(line) for line in EQUITY_LEDGER.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(ledger) >= 110

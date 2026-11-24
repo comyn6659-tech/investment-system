@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
@@ -11,6 +11,7 @@ from engine.app.formatting import (
     POOL_LABELS,
     conclusion_label,
     money,
+    pct,
     pct_number,
 )
 from engine.app.intent import Intent
@@ -27,6 +28,11 @@ from engine.ledger.records import record_equity
 from engine.pools import evaluate_company as evaluate_pool_company
 from engine.valuation.batch import period_label
 from engine.valuation.equity import evaluate_equity
+from engine.valuation.reverse import CAP_YEARS_DISPLAY_MAX, ImpliedCap, equity_reverse
+
+MARKET_BET_PREFIX = "市场在赌什么："
+# 池内才显示的连续达标年数口径：好公司池与稳定收息池成员都按池子已有的 ROE 年数数。
+POOLS_WITH_ROE_YEARS = ("好公司池", "稳定收息池")
 
 
 def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str, Any]:
@@ -176,7 +182,9 @@ def sources_line(service, result: dict[str, Any]) -> str:
     )
 
 
-def stock_detail(service, result: dict[str, Any]) -> list[str]:
+def stock_detail(
+    service, result: dict[str, Any], reverse: ImpliedCap | None = None
+) -> list[str]:
     record = result["record"]
     block = result["block"]
     lines = ["", "【详情】", f"- 状态：{record.get('status')}；等级：{(record.get('grade') or {}).get('grade')}"]
@@ -209,6 +217,7 @@ def stock_detail(service, result: dict[str, Any]) -> list[str]:
             lines.append(
                 f"  - {item.get('name') or item.get('label')}：{money(item.get('impact_per_share'))} 元/股"
             )
+    lines += _reverse_detail_lines(record, reverse)
     ledger = result.get("ledger")
     if ledger:
         lines.append(
@@ -262,8 +271,112 @@ def _why_text(service, result: dict[str, Any], *, formal: bool) -> str:
     )
 
 
+def market_bet(service, result: dict[str, Any]) -> ImpliedCap:
+    """把记录与快照交给反向估值：按现价反推隐含竞争优势期要用的数。"""
+    in_pool = bool(set(result["pools"]) & set(POOLS_WITH_ROE_YEARS))
+    threshold = service._pool_policy("quality").value("roe_average_min") if in_pool else None
+    return equity_reverse(
+        result["record"], result.get("snapshot"), in_pool=in_pool, roe_threshold=threshold
+    )
+
+
+def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = False) -> str:
+    """「市场在赌什么」一行：只排反向估值算好的数，不在这里另算。"""
+    if bank_without_inputs:
+        return f"{MARKET_BET_PREFIX}暂无银行估值输入，v2.2 补"
+    if reverse is None:
+        return f"{MARKET_BET_PREFIX}数据不足，不计算。"
+    if reverse.status in ("computed", "over_cap"):
+        years = (
+            f"超过 {CAP_YEARS_DISPLAY_MAX:.0f} 年"
+            if reverse.status == "over_cap"
+            else f"约 {reverse.years:.1f} 年"
+        )
+        qualified = "—" if reverse.qualified_years is None else str(reverse.qualified_years)
+        return (
+            f"{MARKET_BET_PREFIX}按现价，相当于假设公司还能保持{years}高回报"
+            f"（近 10 年平均 ROE {pct(reverse.roe)}，股权成本 {pct(reverse.cost_of_equity)}）；"
+            f"它已连续 {qualified} 年 ROE ≥ 15%。"
+        )
+    if reverse.status == "below_zero_growth":
+        return f"{MARKET_BET_PREFIX}现价低于零增长价值：市场没为任何增长付钱。"
+    if reverse.status == "roe_not_above_cost":
+        return f"{MARKET_BET_PREFIX}近 10 年回报不高于股权成本，增长不创造价值，不计算。"
+    return f"{MARKET_BET_PREFIX}{'；'.join(reverse.missing) or '数据不足'}，不计算。"
+
+
+def _scale(value: float | None) -> str:
+    """把元金额换成带万亿/亿/万的读法；缺失写「—」。"""
+    if value is None:
+        return "—"
+    for unit, size in (("万亿元", 1e12), ("亿元", 1e8), ("万元", 1e4)):
+        if abs(value) >= size:
+            return f"{value / size:,.2f} {unit}"
+    return f"{value:,.0f} 元"
+
+
+def _year_span(rows: Sequence[tuple[int, float]]) -> str:
+    years = [year for year, _value in rows]
+    if not years:
+        return "—"
+    return str(min(years)) if min(years) == max(years) else f"{min(years)}–{max(years)}"
+
+
+def _reverse_detail_lines(record: dict[str, Any], reverse: ImpliedCap | None) -> list[str]:
+    """--detail：列出反推用到的每个数和出处。"""
+    if reverse is None:
+        return []
+    lines = [f"- {MARKET_BET_PREFIX}（按现价反推）"]
+    if reverse.missing:
+        lines.append(f"  - 未计算原因：{'；'.join(reverse.missing)}")
+    if reverse.earnings_rows:
+        parts = "、".join(
+            f"{year} 年 {_scale(value)}" for year, value in reversed(reverse.earnings_rows)
+        )
+        lines.append(f"  - E＝近 3 年归母净利润平均 {_scale(reverse.earnings)}（{parts}，东方财富年报）")
+    if reverse.payout is not None:
+        payout_years = "、".join(str(year) for year in sorted(reverse.payout_years))
+        lines.append(
+            f"  - 近 3 年平均分红率 {pct(reverse.payout)}（{payout_years or '—'} 年，分红账本）；"
+            f"I＝E ×（1 − 分红率）＝{_scale(reverse.investment)}"
+        )
+    if reverse.roe is not None:
+        lines.append(
+            f"  - 近 10 年平均 ROE {pct(reverse.roe)}（{_year_span(reverse.roe_rows)} 年，"
+            f"共 {len(reverse.roe_rows)} 年；归母净利润 ÷ 平均归母净资产，东方财富年报）"
+        )
+    discount = record.get("discount") or {}
+    if reverse.cost_of_equity is not None:
+        lines.append(
+            f"  - 股权成本 k {pct(reverse.cost_of_equity, 2)}＝无风险利率 {pct(discount.get('risk_free'), 2)}"
+            f" ＋ 股权风险溢价 {pct(discount.get('equity_risk_premium'), 2)}"
+            f" ＋ 公司特定溢价 {pct(discount.get('company_specific_premium'), 2)}"
+            "（政策 equity-policy-v1.1，已批准）"
+        )
+    if reverse.market_cap is not None:
+        lines.append(
+            f"  - 总市值 {_scale(reverse.market_cap)}（现价 {money(reverse.price)} 元，"
+            f"{reverse.price_date or '日期未知'}，腾讯财经 × 总股本 "
+            f"{reverse.shares / 1e8:,.2f} 亿股）；零增长价值 E/k＝{_scale(reverse.zero_growth_value)}"
+        )
+    if reverse.years is not None:
+        lines.append(
+            "  - 隐含竞争优势期 N＝（总市值 − E/k）× k ×（1＋k）÷ [I ×（ROE − k）]"
+            f"＝{reverse.years:.2f} 年"
+        )
+    if reverse.qualified_years is None:
+        lines.append("  - 连续 ROE ≥ 15% 的年数：—（不在好公司池或稳定收息池，池子不记这一项）")
+    else:
+        lines.append(
+            f"  - 连续 ROE ≥ 15% 的年数：{reverse.qualified_years} 年"
+            f"（单年门槛 {pct(reverse.roe_threshold, 0)}，来自好公司池规则）"
+        )
+    return lines
+
+
 def _stock_card_lines(
-    service, target: Target, result: dict[str, Any], company_type: str
+    service, target: Target, result: dict[str, Any], company_type: str,
+    reverse: ImpliedCap | None, *, bank_without_inputs: bool = False,
 ) -> list[str]:
     """个股卡片正文（不含详情与免责声明之外的收尾）。"""
     block = result["block"]
@@ -284,6 +397,7 @@ def _stock_card_lines(
         hint_line(),
         "",
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
+        _market_bet_line(reverse, bank_without_inputs=bank_without_inputs),
         f"{label}",
     ]
     if conclusion == "avoid":
@@ -317,14 +431,25 @@ def _stock_card_lines(
     return lines
 
 
-def stock_card(service, target: Target | None, *, detail: bool = False) -> dict[str, Any]:
+def stock_card(
+    service,
+    target: Target | None,
+    *,
+    detail: bool = False,
+    bank_without_inputs: bool = False,
+) -> dict[str, Any]:
     if target is None:
         return {"markdown": help_card(service, Intent("unrecognized")), "data": {}}
     result = evaluate_stock(service, target.code)
     company_type = classify_company_type(target.code, service.pool_sets)
-    lines = _stock_card_lines(service, target, result, company_type)
+    # 银行没有银行估值输入时只写一句「暂无银行估值输入」，不套用个股的反推公式。
+    reverse = None if bank_without_inputs else market_bet(service, result)
+    lines = _stock_card_lines(
+        service, target, result, company_type, reverse,
+        bank_without_inputs=bank_without_inputs,
+    )
     if detail:
-        lines = lines[:-1] + stock_detail(service, result) + [lines[-1]]
+        lines = lines[:-1] + stock_detail(service, result, reverse) + [lines[-1]]
     return {
         "markdown": "\n".join(lines),
         "data": {
@@ -339,6 +464,7 @@ __all__ = [
     "company_result",
     "evaluate_stock",
     "limitation",
+    "market_bet",
     "plain_extras",
     "plain_headline",
     "sources_line",

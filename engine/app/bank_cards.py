@@ -35,8 +35,10 @@ from engine.pools import read_table
 from engine.valuation import bank as bank_history
 from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.valuation.numbers import to_float
+from engine.valuation.reverse import ImpliedImpairment, bank_reverse
 
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
+MARKET_BET_PREFIX = "市场在赌什么："
 
 
 def is_bank(service, target: Target | None) -> bool:
@@ -198,8 +200,60 @@ def _bank_metrics_lines(basics: dict[str, Any]) -> list[str]:
     ]
 
 
+def _market_bet_line(reverse: ImpliedImpairment) -> str:
+    """「市场在赌什么」一行：只排 v2.1 反推出的隐含减值，不在这里另算。"""
+    if reverse.status == "no_inputs":
+        return f"{MARKET_BET_PREFIX}暂无银行估值输入，v2.2 补"
+    if reverse.status == "not_computed":
+        return f"{MARKET_BET_PREFIX}{'；'.join(reverse.missing) or '数据不足'}，不计算。"
+    returns = (
+        f"按现价隐含回报 {pct(reverse.implied_return)}，"
+        f"模型资金成本 {pct(reverse.cost_of_equity)}"
+    )
+    if reverse.status == "no_impairment":
+        return f"{MARKET_BET_PREFIX}现价不低于模型合理价，市场没有要求减值；{returns}。"
+    return (
+        f"{MARKET_BET_PREFIX}按现价，账面净资产要打约 {1 - reverse.impairment:.1%} 折才值这个价"
+        f"（市场隐含减值 {reverse.impairment:.1%}）；{returns}。"
+    )
+
+
+def _reverse_detail_lines(reverse: ImpliedImpairment) -> list[str]:
+    """--detail：列出反推用到的每个数和出处。"""
+    lines = [f"- {MARKET_BET_PREFIX}（按现价反推）"]
+    if reverse.status == "no_inputs":
+        return lines + ["  - 这家银行没有 v2.1 银行估值输入：等 v2.2 补。"]
+    if reverse.missing:
+        lines.append(f"  - 未计算原因：{'；'.join(reverse.missing)}")
+    if reverse.bvps is not None:
+        lines.append(
+            f"  - 普通股口径每股净资产 {money(reverse.bvps)} 元"
+            "（=（归母净资产 − 其他权益工具）÷ 股本，银行估值 v2.1）"
+        )
+    if reverse.fair_pb is not None:
+        lines.append(
+            f"  - 基准情景合理市净率 {reverse.fair_pb:.2f} 倍（政策 bank-valuation-v2.1）"
+            f" → 合理价（基准）{money(reverse.fair_value)} 元/股"
+        )
+    if reverse.price is not None:
+        lines.append(
+            f"  - 现价 {money(reverse.price)} 元（腾讯财经 {reverse.price_date or '日期未知'}）"
+        )
+    if reverse.impairment is not None:
+        lines.append(
+            f"  - 隐含减值 h＝1 − 现价 ÷（每股净资产 × 合理市净率）＝{reverse.impairment:.1%}"
+        )
+    lines.append(
+        f"  - 按现价隐含回报 {pct(reverse.implied_return)}"
+        "（v2.1 模型：净资产收益率保持最新水平、按现价买入，描述性）；"
+        f"模型资金成本 k {pct(reverse.cost_of_equity, 2)}"
+    )
+    return lines
+
+
 def _bank_formal_lines(
-    service, code: str, valuation: dict[str, Any], basics: dict[str, Any]
+    service, code: str, valuation: dict[str, Any], basics: dict[str, Any],
+    reverse: ImpliedImpairment,
 ) -> list[str]:
     """银行池正式结论卡片的正文（结论、价格、指标、三档价值、来源）。"""
     price = valuation.get("price")
@@ -235,6 +289,7 @@ def _bank_formal_lines(
         hint_line(),
         "",
         f"**结论：{headline}** — {reason}",
+        _market_bet_line(reverse),
         "",
         f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元"
         f"｜距买点线 {pct_number(distance)}",
@@ -273,7 +328,9 @@ def _bank_formal_lines(
     ]
 
 
-def _bank_formal_detail_lines(valuation: dict[str, Any]) -> list[str]:
+def _bank_formal_detail_lines(
+    valuation: dict[str, Any], reverse: ImpliedImpairment
+) -> list[str]:
     return [
         "",
         "【详情】",
@@ -282,6 +339,7 @@ def _bank_formal_detail_lines(valuation: dict[str, Any]) -> list[str]:
         f"- 银行股权成本 k：{pct(valuation.get('cost_of_equity'), 2)}；银行溢价：{pct(valuation.get('bank_premium'), 1)}",
         f"- 合理价（基准）对应合理市净率：{money((valuation.get('multiples') or {}).get('base'))}",
         f"- 资产质量扣减：{'是' if valuation.get('asset_quality_deduction') else '否'}",
+        *_reverse_detail_lines(reverse),
     ]
 
 
@@ -294,9 +352,10 @@ def bank_formal_card(
     detail: bool = False,
 ) -> dict[str, Any]:
     code = target.code
-    lines = _bank_formal_lines(service, code, valuation, basics)
+    reverse = bank_reverse(valuation)
+    lines = _bank_formal_lines(service, code, valuation, basics, reverse)
     if detail:
-        lines += _bank_formal_detail_lines(valuation)
+        lines += _bank_formal_detail_lines(valuation, reverse)
     ledger = None
     if service.write_ledger:
         ledger = record_bank(
@@ -356,7 +415,9 @@ def bank_pool_condition_lines(service, code: str) -> list[str]:
     return lines
 
 
-def _bank_value_only_lines(service, code: str, basics: dict[str, Any]) -> list[str]:
+def _bank_value_only_lines(
+    service, code: str, basics: dict[str, Any], reverse: ImpliedImpairment
+) -> list[str]:
     """非正式结论（不在银行池或数据不完整）：只给公开指标与 v2.1 试算价值。"""
     valuation = basics["valuation"]
     in_pool = basics["in_pool"]
@@ -371,6 +432,7 @@ def _bank_value_only_lines(service, code: str, basics: dict[str, Any]) -> list[s
         hint_line(),
         "",
         f"**结论：无法判断** — {conclusion_text}",
+        _market_bet_line(reverse),
         *([f"提示：{BANK_VALUATION_REVIEW_NOTE}。"] if in_pool else []),
         "",
         f"是否在银行池：{'是' if in_pool else '否'}（银行池共 {len(service.pool_sets['bank'])} 家）"
@@ -400,7 +462,9 @@ def _bank_value_only_lines(service, code: str, basics: dict[str, Any]) -> list[s
     ]
 
 
-def _bank_value_only_detail_lines(basics: dict[str, Any]) -> list[str]:
+def _bank_value_only_detail_lines(
+    basics: dict[str, Any], reverse: ImpliedImpairment
+) -> list[str]:
     inputs = basics["inputs"]
     shares = basics["shares"]
     equity = basics["equity"]
@@ -413,15 +477,17 @@ def _bank_value_only_detail_lines(basics: dict[str, Any]) -> list[str]:
         f"- 普通股口径每股净资产：{float(bvps):,.2f} 元" if bvps else "- 普通股口径每股净资产：—",
         f"- 近 3 年派息率：{float(inputs['payout_3y']):.1%}" if inputs and inputs.get("payout_3y") else "- 近 3 年派息率：—",
         f"- 数据完整：{inputs.get('data_complete') if inputs else '—'}",
+        *_reverse_detail_lines(reverse),
     ]
 
 
 def _bank_value_only_card(
     service, code: str, basics: dict[str, Any], *, detail: bool
 ) -> dict[str, Any]:
-    lines = _bank_value_only_lines(service, code, basics)
+    reverse = bank_reverse(basics["valuation"])
+    lines = _bank_value_only_lines(service, code, basics, reverse)
     if detail:
-        lines += _bank_value_only_detail_lines(basics)
+        lines += _bank_value_only_detail_lines(basics, reverse)
     company_type = classify_company_type(code, service.pool_sets)
     return {
         "markdown": "\n".join(lines),
@@ -448,7 +514,7 @@ def bank_card(service, target: Target | None, *, detail: bool = False) -> dict[s
     inputs = bank_inputs(service).get(code)
     in_pool = code in service.pool_sets["bank"]
     if inputs is None and not in_pool:
-        return stock_card(service, target, detail=detail)
+        return stock_card(service, target, detail=detail, bank_without_inputs=True)
     basics = _bank_basics(service, code, inputs, in_pool)
     basics["company_type"] = classify_company_type(code, service.pool_sets)
     valuation = basics["valuation"]
