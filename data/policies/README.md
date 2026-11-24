@@ -46,7 +46,7 @@ v1 对照结果：`data/policy-trial/trial-report-v1.json`。
 
 ## 好公司池政策（`quality-pool-v1-draft`）
 
-- 只用于 `tools/run_quality_pool.py` 的试运行报告与入池账本，不进入个股 CLI；
+- 只用于好公司池的试运行报告与入池账本（`./update --annual` 重跑），不进入个股 CLI；
 - 每个参数带 `basis` / `source`；`approved` 必须为 `false`，测试拒绝自我批准；
 - 缺数据规则：全市场不可得 → 未检验；个别公司缺字段 → 待定；缺年报 → 不通过；
 - 修改任何阈值须经股东批准（决策③），本版不因入池数量调整阈值。
@@ -66,5 +66,5 @@ v1 对照结果：`data/policy-trial/trial-report-v1.json`。
 - 参数与各自草案逐项相同（测试 `test_approved_policy_matches_draft_and_has_approval_record` 比对 `parameters`/`groups`/`sensitivity`/`scope`）。
 - 批准记录在文件 `approval` 块：决策③、2026-11-13、依据、已知缺口（未经独立审查）、补救（每年复盘）、下次复核 2027-11-13。
 - 草案文件保留，不删除；用 approved 规则重跑三池并各追加一条账本，名单与草案运行逐家相同。
-- 年度重跑：`.venv/bin/python tools/run_annual_pools.py`（先 `--dry-run` 查看步骤）。
+- 年度重跑：`./update --annual`（先 `./update --annual --dry-run` 查看步骤）。
 - 银行估值：决策③-4 不启用；`bank-check-v1-draft` 保持 draft，文件中注明“不启用”。

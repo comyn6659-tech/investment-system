@@ -50,11 +50,11 @@ data/pool-valuation/
 ## 复现
 
 ```bash
-.venv/bin/python tools/build_pool_valuation_data.py        # 采集 + 构建快照
-.venv/bin/python tools/run_pool_valuation_regression.py    # 30 只回归
-.venv/bin/python tools/run_pool_valuation.py --no-ledger   # 只出报告
-.venv/bin/python tools/run_pool_valuation.py               # 追加正式结论账本
-.venv/bin/python tools/run_pool_valuation.py --show 600519 # 抽查复算
-.venv/bin/python tools/run_cyclical_rerun.py              # 周期清单补全重跑
-.venv/bin/python tools/update.py                          # 刷新前向记录（只追加）
+./update                       # 财报季到期时刷新批量快照，切换本目录 manifest 的 current
+./update --check               # 账本、行情、定时任务与监测自检
+./ask --recompute <record_id>  # 用仓库内已提交快照逐条复算一条正式结论
 ```
+
+30 只回归、221 家池成员估值与周期补全是一次性批次的固定结果（`regression-30.json`、
+`pool-member-valuation.json`、`cyclical-rerun.json`；旧快照与旧账本不改），现在由
+`tests/test_valuation.py` 守护，不再单独提供重跑命令。

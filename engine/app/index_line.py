@@ -194,7 +194,8 @@ def position(
             "note": meta["note"],
         }
     observations = [(day, value) for day, value in series.observations if day <= limit]
-    source = _series_source(series.source.publisher, series.start_date, len(series.observations))
+    # 观测数也只数到分析日：来源行不能因为序列每天多一条就让同一分析日的卡片变样。
+    source = _series_source(series.source.publisher, series.start_date, len(observations))
     return _series_result(meta, observations, source=source)
 
 

@@ -51,7 +51,8 @@ data/bank-pool/
 - 银行检查：`data/policy-inputs/bank-check-v1-draft.json`（三项证据 + 核心一级 ≥ 8.5% +
   拨备覆盖率 ≥ 150%），通过且最近 7 个财年至多 1 年亏损、数据完整 → B，否则 C；
 - 输入表：`valuation-inputs.csv.gz`（营收/净利润/ROE/净利率/派息率/现价与日期），
-  由 `tools/build_bank_valuation_inputs.py` 生成；银行池快照、报告与账本不变。
+  由银行专项指标、分红表、总股本与行情汇总而成，已提交后只读、不随每日更新重建
+  （口径见同目录 `valuation-inputs.csv.gz.meta.json`）；银行池快照、报告与账本不变。
 
 旧版 `data/policy-inputs/bank-valuation-rehearsal-v1.json` 保留为历史，**不再被读取**。
 **预演不写入正式结论账本，不改变 CLI 结论；银行估值模型仍为 research。**

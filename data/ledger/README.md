@@ -66,7 +66,7 @@
 | `record_id` | 记录内容哈希（不含 `recorded_at`） |
 | `recorded_at` | 追加时刻（不参与哈希） |
 
-命令：`.venv/bin/python tools/run_quality_pool.py --check`。
+命令：`./update --check`（含三池账本与名单校验）。
 
 2026-11-12 第四批首次写入 1 条（`quality-pool-v1-draft`，入池 144）；
 第五批追加 1 条（`quality-pool-v1.1-draft`，入池 120）；
@@ -95,7 +95,7 @@
 | `source_id` / `source_url` | 恒生指数有限公司官方来源 |
 | `record_id` / `recorded_at` | 内容哈希与追加时刻 |
 
-命令：`.venv/bin/python tools/update.py --check`。
+命令：`./update --check`。
 
 ---
 
@@ -144,7 +144,7 @@
 与好公司池账本相同（`as_of`、`policy_id`、`policy_digest`、`snapshot_id`、`counts`、
 `pool_codes`、`pool_hash`、`record_id`、`recorded_at`）。
 
-命令：`.venv/bin/python tools/run_income_pool.py --check`。
+命令：`./update --check`（含三池账本与名单校验）。
 
 2026-11-13 首次写入 1 条（`income-pool-v1-draft`，快照 `qps-d8fb7e3718675b93`，
 入池 142，`pool_hash=iph-3a3ca849f50a9f58`）；同日决策③批准后追加 1 条
@@ -162,7 +162,7 @@
   `pool_hash` 为入池名单哈希；同一 `as_of` + `policy_id` + `snapshot_id` 只允许一条。
 - 入池名单是规则试运行结果，不代表买入建议；规则仍为未批准草案。
 
-命令：`.venv/bin/python tools/run_bank_pool.py --check`。
+命令：`./update --check`（含三池账本与名单校验）。
 
 2026-11-13 首次写入 1 条（`bank-pool-v1-draft`，快照 `qps-dc9c12160476db8b`，
 入池 11，`pool_hash=bph-13b62d2bcfb016c0`）；同日决策③批准后追加 1 条
