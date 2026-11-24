@@ -2,7 +2,8 @@
 
 - 三大报表与分红：`EastmoneyEarningsSource`（财报季刷新同一实现，按报告期分页）；
 - 行业：东方财富业绩报表 `RPT_LICO_FN_CPD`；
-- 银行专项指标：东方财富 F10 `RPT_F10_FINANCE_MAINFINADATA`；
+- 银行专项指标：东方财富 F10 `RPT_F10_FINANCE_MAINFINADATA`；同一批年报顺带补齐
+  `data/bank-pool/credit-cycle.csv.gz`（银行周期表，只追加新年份）；
 - 治理三项：`EastmoneySource`（红线周扫同一取数与判定实现）。
 本模块只取数与落表，不做入池判断。
 """
@@ -361,12 +362,24 @@ def universe_table(
     )
 
 
+def _append_credit_cycle() -> None:
+    """年度重跑银行池时顺带把银行周期表补到最新年份；失败只记一行，不影响快照。"""
+    from engine.data.bank_cycle import update_credit_cycle
+
+    try:
+        result = update_credit_cycle(note=progress)
+    except Exception as exc:  # noqa: BLE001 - 周期表失败不阻断年度重建，如实记一行
+        progress(f"银行周期表未更新：{type(exc).__name__}: {exc}")
+        return
+    progress(f"银行周期表：新增 {result['rows_added']} 行，共 {result['rows_total']} 行")
+
+
 def bank_indicator_table(source: MarketSource, workdir: Path, codes: Iterable[str]) -> Path:
     rows: list[dict] = []
     for code in codes:
         rows.extend(source.fetch_bank_indicators(code))
     rows.sort(key=lambda item: (item["code"], item["report_date"]))
-    return _write(
+    path = _write(
         workdir / "bank-indicators.csv.gz",
         rows,
         BANK_COLUMNS,
@@ -380,6 +393,8 @@ def bank_indicator_table(source: MarketSource, workdir: Path, codes: Iterable[st
             "definition_note": "2016 年起季度与年报：ROEJQ 加权 ROE、NONPERLOAN 不良率、BLDKBBL 拨备覆盖率、HXYJBCZL 核心一级资本充足率、NET_INTEREST_MARGIN 净息差（只展示）。",
         },
     )
+    _append_credit_cycle()
+    return path
 
 
 def _audit_rows(code: str, facts: GovernanceFacts, years: list[int], stamp: str) -> list[dict]:

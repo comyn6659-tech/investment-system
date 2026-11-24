@@ -24,6 +24,7 @@ SCHEMA_VERSION = "forward-update/1"
 
 GAP_KIND_BY_STEP = {"quotes": "quotes"}
 SHADOW_STEP = "shadow_equity"
+BANK_CYCLE_STEP = "bank_cycle"
 
 
 def _step(name: str, func: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -146,11 +147,31 @@ def _shadow_step(
         }
 
 
+def _bank_cycle_step(clock: datetime, *, dry_run: bool) -> dict[str, Any]:
+    """财报季应用了新报告期后，顺带补齐银行周期表（只追加新年份）。
+
+    失败只记原因、状态记为 error，不把整次更新判为失败（与影子运行同口径）。
+    """
+    if dry_run:
+        return {"step": BANK_CYCLE_STEP, "status": "skipped", "reason": "dry-run 不写周期表"}
+    try:
+        from engine.data.bank_cycle import update_credit_cycle
+
+        return {"step": BANK_CYCLE_STEP, "status": "ok", **update_credit_cycle(now=clock)}
+    except Exception as exc:  # noqa: BLE001 - 周期表出错不影响正式更新，如实记录原因
+        return {
+            "step": BANK_CYCLE_STEP,
+            "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, Any]]:
     """监测步骤：财报季更新 → 周度红线扫描 → 结论变化 → 影子运行。
 
     只由完整每日更新调用；`./ask` 的轻量更新与 `--skip-network` 不跑。
     估值输入直接取 `engine/valuation`（市场取数、政策、宏观序列），不经问答层。
+    财报季真正应用了新报告期时，再顺带补齐银行周期表（只追加新年份）。
     """
     from engine.ledger import paths as ledger_paths
     from engine.monitor import conclusions, earnings, scanner
@@ -161,11 +182,12 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     market = MarketContext(use_live_quotes=True)
     report_banks = {member.code for member in scanner.pool_members() if "bank" in member.pools}
     bank_codes = store.effective_sets({"bank": report_banks})["bank"]
-    return [
-        _step(
-            "earnings_update",
-            lambda: earnings.run_due_earnings(store=store, now=clock, dry_run=dry_run),
-        ),
+    earnings_step = _step(
+        "earnings_update",
+        lambda: earnings.run_due_earnings(store=store, now=clock, dry_run=dry_run),
+    )
+    steps = [
+        earnings_step,
         _step(
             "monitoring_scan",
             lambda: scanner.run_due(store=store, now=clock, dry_run=dry_run),
@@ -184,6 +206,9 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
         ),
         _shadow_step(clock, market, store, dry_run=dry_run),
     ]
+    if earnings_step.get("status") == "applied":
+        steps.insert(1, _bank_cycle_step(clock, dry_run=dry_run))
+    return steps
 
 
 def _run_steps(
@@ -325,6 +350,7 @@ def summary_text(payload: dict[str, Any]) -> str:
         "monitoring_scan": "红线周度扫描",
         "conclusion_changes": "结论变化",
         SHADOW_STEP: "影子运行",
+        BANK_CYCLE_STEP: "银行周期数据",
     }
     lines = [f"前向更新：{payload['status']}（{payload['run_at']}）"]
     for item in payload["steps"]:
@@ -357,6 +383,14 @@ def summary_text(payload: dict[str, Any]) -> str:
                 detail = item.get("reason") or ""
         if item["step"] == SHADOW_STEP:
             detail = _shadow_detail(item)
+        if item["step"] == BANK_CYCLE_STEP:
+            detail = (
+                f"新增 {item.get('rows_added', 0)} 行，表内 {item.get('rows_total', 0)} 行"
+                if item["status"] == "ok"
+                else item.get("error") or item.get("reason") or ""
+            )
+            if item.get("failures"):
+                detail += f"；{len(item['failures'])} 家取数失败"
         lines.append(f"- {label}：{item['status']} {detail}".rstrip())
     commit = payload.get("data_commit")
     if commit:

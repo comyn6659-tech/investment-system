@@ -7,6 +7,7 @@
     ./update --annual [--dry-run]        # 年度重跑三池；--dry-run 只列出步骤
     ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
+    ./update --bank-cycle [--dry-run]    # 抓一次银行周期表（最近 11 个年报）
     ./update --check                     # 账本、行情、定时任务与监测记录自检
     ./update --shadow-report             # 只读：同一批输入下 v1.1 与草案的对照
     ./update --shadow                    # 不联网手动跑一次影子，并打印对照报告
@@ -31,6 +32,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SCAN_STEPS = [
     "[1/2] 读三池名单（好公司池 / 稳定收息池 / 银行池）",
     "[2/2] 逐家取治理数据判定红线，同时追加出池/扫描/变动记录并通知",
+]
+BANK_CYCLE_STEPS = [
+    "[1/3] 读银行估值输入里的银行名单（含池外）",
+    "[2/3] 逐家取最近 11 个年报：利润表、资产负债表、主要指标",
+    "[3/3] 只追加表里还没有的年份，写 data/bank-pool/credit-cycle.csv.gz 与来源 meta",
 ]
 
 
@@ -137,6 +143,43 @@ def scan_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if payload.get("status") == "failed" else 0
 
 
+def bank_cycle_text(result: dict) -> str:
+    """周期表摘要：银行家数、年份窗口、新增行数、失败清单与表位置。"""
+    years = result.get("years") or []
+    lines = [
+        f"银行周期数据：{result['banks']} 家，年份 {years[-1]}–{years[0]}（{len(years)} 个年报）",
+        f"- 新增 {result['rows_added']} 行，表内 {result['rows_total']} 行"
+        + ("" if result.get("written") else "（未写盘）"),
+        f"- 表：{result['file']}",
+    ]
+    for code, reason in (result.get("failures") or {}).items():
+        lines.append(f"- 取数失败：{code}：{reason}")
+    return "\n".join(lines)
+
+
+def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
+    """银行周期表：开头一行计划，取数时逐家打印带时刻的进度。
+
+    `--dry-run` 只列步骤、不联网、不写表；正式运行只追加表里还没有的年份。
+    """
+    started = time.monotonic()
+    progress("计划：读银行名单 → 取最近 11 个年报 → 只追加新年份 → 写周期表（dry-run 不写）")
+    if dry_run:
+        for line in BANK_CYCLE_STEPS:
+            progress(line)
+        progress(f"dry-run：未执行；总用时 {duration_text(time.monotonic() - started)}。")
+        return 0
+    from engine.data.bank_cycle import update_credit_cycle
+
+    result = update_credit_cycle(note=progress)
+    progress(f"银行周期数据完成；总用时 {duration_text(time.monotonic() - started)}。")
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(bank_cycle_text(result))
+    return 1 if result["failures"] else 0
+
+
 def _shadow_scope():
     """手动影子命令的输入：当日行情、分析日、池内非银行公司（只读仓库数据，不联网）。"""
     from engine import clock
@@ -200,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
+    parser.add_argument("--bank-cycle", action="store_true", help="抓一次银行周期表（最近 11 个年报）")
     parser.add_argument("--shadow-report", action="store_true", help="只读：同一批输入下 v1.1 与草案的对照")
     parser.add_argument("--shadow", action="store_true", help="不联网手动跑一次影子，并打印对照报告")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
@@ -210,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         return pool_runner.run_annual(dry_run=args.dry_run, rehearse=args.rehearse)
     if args.scan:
         return scan_command(dry_run=args.dry_run, as_json=args.json)
+    if args.bank_cycle:
+        return bank_cycle_command(dry_run=args.dry_run, as_json=args.json)
     if args.shadow_report:
         return shadow_report_command(args.json)
     if args.shadow:
