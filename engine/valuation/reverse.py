@@ -2,7 +2,7 @@
 
 出处：Mauboussin & Rappaport《Expectations Investing》的市场隐含竞争优势期（CAP）公式
 价值 ＝ 盈利 ÷ 资金成本 ＋ 每年新投入 ×（回报率 − 资金成本）× N ÷ [资金成本 ×（1＋资金成本）]。
-本模块按股权口径反解 N；银行按现行 v2.1 基准情景的合理市净率反解市场隐含减值。这里只算数、
+本模块按股权口径反解 N；银行按 v2.2 基准价值反解市场隐含减值。这里只算数、
 只报缺了哪项，不排卡片文字，也不改任何结论、买点与账本。
 """
 
@@ -84,7 +84,7 @@ class ImpliedCap:
 
 @dataclass(frozen=True)
 class ImpliedImpairment:
-    """一家银行的反推结果与用到的每个数；no_inputs 表示没有 v2.1 银行估值输入。"""
+    """一家银行的反推结果与用到的每个数；no_inputs 表示没有银行估值输入。"""
 
     status: str
     impairment: float | None = None
@@ -279,24 +279,22 @@ def equity_reverse(
 
 
 def bank_reverse(valuation: Mapping[str, Any] | None) -> ImpliedImpairment:
-    """银行：用 v2.1 基准情景的合理市净率反解市场隐含减值 h ＝ 1 − 现价 ÷（每股净资产 × 合理市净率）。"""
+    """银行：用 v2.2 基准价值反解市场隐含减值 h ＝ 1 − 现价 ÷ 基准价值。"""
     if not valuation:
         return ImpliedImpairment(status="no_inputs", missing=("暂无银行估值输入",))
     bvps = to_float(valuation.get("bvps"))
-    fair_pb = to_float((valuation.get("multiples") or {}).get("base"))
+    fair_value = to_float((valuation.get("values") or {}).get("base"))
     price = to_float(valuation.get("price"))
     missing: list[str] = []
-    if bvps is None:
-        missing.append("普通股口径每股净资产")
-    if fair_pb is None:
-        missing.append("基准情景合理市净率")
+    if fair_value is None:
+        missing.append("基准价值")
     if price is None:
         missing.append("现价")
     if missing:
         return ImpliedImpairment(status="not_computed", missing=tuple(missing))
-    fair_value = bvps * fair_pb
     if fair_value <= 0:
-        return ImpliedImpairment(status="not_computed", missing=("基准情景合理市净率不为正",))
+        return ImpliedImpairment(status="not_computed", missing=("基准价值不为正",))
+    fair_pb = fair_value / bvps if bvps not in (None, 0) else None
     impairment = 1.0 - price / fair_value
     return ImpliedImpairment(
         status="no_impairment" if impairment <= 0 else "computed",

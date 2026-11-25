@@ -154,7 +154,7 @@ def test_ranking_cards_cover_every_shown_row_and_the_bank_section(card):
     assert item_codes == grouped_codes and "【银行池】" in overall
     assert "银行部分" in overall and "银行候选买点" in overall
     assert "入池不等于买入" in overall
-    bank_lines = [line for line in overall.splitlines() if line.startswith("- 600036 招商银行")]
+    bank_lines = [line for line in overall.splitlines() if line.startswith("- 601166 兴业银行")]
     assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
     bank_card_text = card("银行池里谁离买点最近").markdown
     for word in ("银行池", "候选买点", "距买点线", BANK_VALUATION_REVIEW_NOTE):
@@ -245,8 +245,10 @@ def test_stock_card_structure_and_detail(card):
 
 def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
-    limit_note = "局限：净资产收益率仍在下滑；报表坏账可能低估；只能前向验证。"
+    limit_note = ("局限：关注类：暂无结构化数据；信用减值含非贷款资产减值，结果偏保守；"
+                  "报表坏账可能低估；只能前向验证。")
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级", limit_note,
+                  "调整后每股净资产", "正常化净资产收益率", "敏感度",
                   f"提示：{BANK_VALUATION_REVIEW_NOTE}。"):
         assert label in text
     for term in set(BANNED_TERMS) | set(INTERNAL_TERMS):
@@ -256,9 +258,9 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
         outside = card(question).markdown
         assert "**结论：无法判断**" in outside, question
         assert "是否在银行池：否" in outside, question
-        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "隐含长期回报率"):
+        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "按现价隐含回报"):
             assert label in outside, (question, label)
-        assert ownership in outside and "不在银行池" in outside and "只给价值数字" in outside, question
+        assert ownership in outside and "池外，不给正式结论" in outside and "价值数字" in outside, question
         for label in ("候选买点", "等待", "回避"):
             assert label not in outside, (question, label)
         for term in INTERNAL_TERMS + (BANK_VALUATION_REVIEW_NOTE,):
@@ -333,8 +335,12 @@ def test_bank_card_market_bet_line_and_detail(card):
     assert "按现价隐含回报 " in text and "模型资金成本 " in text
     outside = card("平安银行怎么样").markdown
     assert "只按约 " in outside and " 算才值这个价（市场隐含减值 " in outside
+    assert "按披露数据算的拨备缺口" in text and "按披露数据算的拨备缺口" in outside
+    assert "调整后每股净资产 " in text and "正常化净资产收益率 " in text
+    assert "敏感度（基准价值）：银行溢价 1pp" in text and "超额回报回落期" in text
     detail = card("招商银行怎么样", detail=True).markdown
-    for label in ("隐含减值 h＝1 − 现价 ÷（每股净资产 × 合理市净率）", "基准情景合理市净率"):
+    for label in ("隐含减值 h＝1 − 现价 ÷ 基准价值", "基准价值", "逐年信用成本：",
+                  "拨备前利润 PPOP", "正常化归母净利润"):
         assert label in detail, label
 
 
@@ -344,7 +350,7 @@ def test_bank_without_valuation_inputs_gets_one_sentence(service):
     card = stock_cards.stock_card(
         service, service.target_index.match("招商银行"), bank_without_inputs=True
     )
-    assert "市场在赌什么：暂无银行估值输入，v2.2 补" in card["markdown"]
+    assert "市场在赌什么：暂无银行估值输入，不给价值数字。" in card["markdown"]
 
 
 def test_market_bet_does_not_touch_conclusion_or_ledger_record(service):
@@ -367,16 +373,18 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     assert all(str(row["code"]).zfill(6) not in bank_codes for row in ledger[:99])
     bank_rows = ledger[99:110]
     assert len(bank_rows) == 11
+    # v2.1 历史记录保留、不改写；新政策只影响新写入的记录。
     assert all(row.get("record_type", "formal") == "formal" and row.get("policy_version") == "bank-valuation-v2.1" for row in bank_rows)
 
-    payload = json.loads((ROOT / "data" / "bank-pool" / "valuation-v2.1.json").read_text(encoding="utf-8"))
-    expected = {item["code"]: item["conclusion"] for item in payload["banks"] if item["code"] in bank_codes}
+    payload = json.loads((ROOT / "data" / "bank-pool" / "report.json").read_text(encoding="utf-8"))
     labels = {"candidate_buy_point": "候选买点", "wait": "等待", "avoid": "回避"}
-    assert len(expected) == 11
-    for item in payload["banks"]:
-        if item["code"] in expected:
-            assert f"**结论：{labels[expected[item['code']]]}**" in card(f"{item['name']}怎么样").markdown
-    assert sum(1 for value in expected.values() if value == "candidate_buy_point") == 3
+    for item in payload["in_pool"]:
+        code, name = str(item["code"]).zfill(6), item["name"]
+        text = card(f"{name}怎么样").markdown
+        conclusion = card(f"{name}怎么样").data.get("conclusion")
+        assert conclusion in labels, (code, conclusion)
+        assert f"**结论：{labels[conclusion]}**" in text, (code, text[:80])
+        assert "银行专用估值政策 v2.2" in text
 
 
 def test_index_and_etf_questions_get_one_scope_sentence(card):

@@ -19,7 +19,7 @@ from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
-BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.1.json"
+BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
     ROOT / "data" / "pool-valuation" / "pool-member-valuation.json",
@@ -138,7 +138,10 @@ def _resolve_price(record: dict[str, Any], trace: dict[str, Any] | None) -> tupl
 
 def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     policy = trace.get("policy") or {}
-    policy_file = BANK_POLICY if record.get("policy_version") == "bank-valuation-v2.1" else EQUITY_POLICY
+    policy_file = (
+        BANK_POLICY if str(record.get("policy_version") or "").startswith("bank-valuation-v2")
+        else EQUITY_POLICY
+    )
     if policy.get("sha256") != policy_trace.file_sha256(policy_file):
         return None, "政策文件内容已变化（sha256 不一致）"
     financial = trace.get("financial") or {}
@@ -266,6 +269,8 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
     trace = record.get("trace")
     policy_version = str(record.get("policy_version") or "")
     if policy_version == "bank-valuation-v2.1":
+        return _not_recomputable(record, "只读：v2.1 代码已按股东 11-25 决定删除，不再复算")
+    if policy_version == "bank-valuation-v2.2":
         if trace:
             _batch, error = _verify_trace(record, trace)
             if error:

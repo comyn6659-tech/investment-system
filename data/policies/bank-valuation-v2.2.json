@@ -1,0 +1,117 @@
+{
+  "schema_version": "bank-valuation-policy/2",
+  "policy_id": "bank-valuation-v2.2",
+  "label": "银行专用估值政策 v2.2（已批准 2026-11-25）",
+  "status": "approved",
+  "approved": true,
+  "version_date": "2026-11-25",
+  "supersedes": [
+    "bank-valuation-v2.1"
+  ],
+  "basis": "股东 11-25 决定（决策⑦）：做好即替换旧规则、旧代码同批删除，替换前经验收方新旧对照与其他 AI 审查。原则见《设计文件/决策记录/银行估值-v2.2-草案.md》第 1–6 节。",
+  "method": {
+    "name": "周期正常化盈利 + 调整后净资产的剩余收益（超额回报）模型",
+    "formula": "每股价值 = 调整后每股净资产 + Σ(t=1..T) e_t × B(t−1) ÷ (1+k)^t",
+    "note": "e_t 为第 t 年超额回报 e ＝ 正常化 ROE − k，从第 1 年的 e 线性回落到第 T 年的 0；B 为调整后普通股每股净资产，按 g 增长。"
+  },
+  "parameters": {
+    "credit_cost": {
+      "rule": "信用成本 c_t ＝ 当年信用减值损失（2019 年前为资产减值损失）÷ 年初年末平均贷款总额；贷款总额取资产负债表 LOAN_ADVANCE",
+      "window_years": 10,
+      "min_years": 7,
+      "worst_years": 3,
+      "best_years": 3,
+      "basis": "Damodaran 金融公司估值的规范化盈利：用完整周期平均信用成本代替单年；信用减值损失 ÷ 平均贷款余额是银行业通用口径。"
+    },
+    "normalized_earnings": {
+      "rule": "拨备前利润 PPOP ＝ 最新财年营业利润 + 信用减值损失；正常化税前利润 ＝ PPOP − 平均信用成本 × 最新平均贷款总额；再按最新财年实际税率与归母比例换成正常化归母净利润",
+      "tax_rate_source": "最新财年 所得税 ÷ 营业利润",
+      "parent_ratio_source": "最新财年 归母净利润 ÷（营业利润 − 所得税）",
+      "normalized_roe_denominator": "最新一期普通股净资产（现有银行估值输入只有最新一期归母净资产与其他权益工具，无法取两期平均）",
+      "basis": "草案第 1 节；平均普通股净资产的口径受输入表限制，改用最新一期并在卡片注明。"
+    },
+    "provision_gap": {
+      "rule": "问题贷款 ＝ max（不良贷款，逾期贷款）；预期损失 ＝ 问题贷款 × LGD；贷款减值准备 ＝ 拨贷比 × 贷款总额；拨备缺口 ＝ max（0，预期损失 − 贷款减值准备）",
+      "lgd": 0.45,
+      "corporate_tax_rate": 0.25,
+      "adjusted_book_value_rule": "调整后净资产 ＝ 普通股净资产 − 拨备缺口 ×（1 − 企业所得税率）",
+      "basis": "LGD 45% 取巴塞尔协议 II 基础内部评级法对无抵押优先债权的监管值。用全部逾期贷款代替「逾期 90 天以上」：含 1–89 天逾期，口径偏宽、结果偏保守；关注类贷款没有结构化公开数据，不参与计算。"
+    },
+    "cost_of_equity": {
+      "rule": "个股政策股权成本 + 银行业溢价",
+      "bank_premium": 0.02,
+      "premium_sensitivity": [
+        0.01,
+        0.03
+      ],
+      "basis": "2pp 沿用 v2.1，是政策选择，没有外部数值依据；敏感度给 1pp 与 3pp。"
+    },
+    "growth": {
+      "base": 0.02,
+      "cap": "g ≤ 规范化无风险利率",
+      "basis": "沿用 v2.1：与个股政策一致，长期增长不得超过规范化无风险利率。"
+    },
+    "excess_return_falloff": {
+      "years": 10,
+      "years_sensitivity": [
+        5,
+        15
+      ],
+      "formula": "e_t ＝ e × (T − t) ÷ (T − 1)，t=1..T",
+      "basis": "回落期 10 年是政策选择，依据方向书「高回报逐年回落」；敏感度给 5 年与 15 年。"
+    },
+    "implicit_return": {
+      "growth": 0.02,
+      "formula": "g + (正常化 ROE − g) ÷ 现价市净率，g = 2%",
+      "basis": "描述性指标：如果正常化 ROE 保持、按现价买入的长期年化回报；不参与结论。",
+      "compare_to": "cost_of_equity"
+    }
+  },
+  "conclusion": {
+    "candidate_buy_point": "现价 ≤ 买点线（悲观价值）",
+    "avoid": "现价 > 乐观价值",
+    "wait": "其余",
+    "undetermined": "不满足 eligibility、数据不足或价值不可解释",
+    "binding": "买点线 ＝ 悲观价值（最差连续 3 年平均信用成本、调整后净资产）；不再另打安全边际折扣"
+  },
+  "eligibility": {
+    "bank_pool_required": true,
+    "bank_pool_policy": "bank-pool-v1",
+    "min_cycle_years": 7,
+    "max_loss_years_7": 0,
+    "required_fields": [
+      "bvps",
+      "shares",
+      "price",
+      "credit_cycle_10y",
+      "latest_npl",
+      "latest_overdue",
+      "latest_provision_ratio"
+    ],
+    "note": "全部满足才给候选/等待/回避；其余银行只展示数字并写「无法判断」及原因。"
+  },
+  "coverage": {
+    "formal_conclusions": "仅银行池 11 家",
+    "out_of_pool": "池外银行照样显示价值、反向估值与敏感度，结论写「池外，不给正式结论」"
+  },
+  "approval_date": "2026-11-25",
+  "approval": {
+    "decision": "股东 11-25 决定：做好即替换，经其他 AI 审查",
+    "approved_at": "2026-11-25",
+    "approved_by": "股东",
+    "decision_document": "决策⑦（11-25 股东决定）",
+    "next_review": "2027-05-31",
+    "scope": "仅银行池 11 家给正式结论；池外银行只展示价值数字、反向估值与敏感度。"
+  },
+  "known_gaps": [
+    "信用减值损失含少量非贷款资产减值，全部算进信用成本，结果偏保守。",
+    "关注类贷款没有结构化公开数据，不参与计算；只能用全部逾期贷款代替逾期 90 天以上，口径偏宽。",
+    "平均普通股净资产受现有输入表限制，用最新一期普通股净资产代替。",
+    "银行业溢价 2pp 与回落期 10 年是政策选择，没有外部数值依据，只能靠敏感度展示。",
+    "无法历史回测，只能前向验证。"
+  ],
+  "notes": [
+    "本政策已批准并替换 bank-valuation-v2.1；v2.1 代码同批删除，账本里 v2.1 的历史记录保留、不再复算。",
+    "银行卡片上「银行估值复核中，候选仅供参考」的临时提示先保留，审查通过后撤下。"
+  ]
+}

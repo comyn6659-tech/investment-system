@@ -283,7 +283,7 @@ def market_bet(service, result: dict[str, Any]) -> ImpliedCap:
 def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = False) -> str:
     """「市场在赌什么」一行：只排反向估值算好的数，不在这里另算。"""
     if bank_without_inputs:
-        return f"{MARKET_BET_PREFIX}暂无银行估值输入，v2.2 补"
+        return f"{MARKET_BET_PREFIX}暂无银行估值输入，不给价值数字。"
     if reverse is None:
         return f"{MARKET_BET_PREFIX}数据不足，不计算。"
     if reverse.status in ("computed", "over_cap"):

@@ -128,7 +128,7 @@ def _change_entry(item: dict[str, Any], *, today: str) -> dict[str, Any]:
             "old": item["old"],
             "new": item["new"],
             "outcome": outcome,
-            "policy": "equity-policy-v1.1 / bank-valuation-v2.1",
+            "policy": "equity-policy-v1.1 / bank-valuation-v2.2",
         },
     }
 

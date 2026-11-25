@@ -446,8 +446,8 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v21_enabled(project_root):
-    approved = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.1.json").read_text(encoding="utf-8"))
+def test_bank_valuation_v22_enabled(project_root):
+    approved = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.2.json").read_text(encoding="utf-8"))
     assert approved["status"] == "approved" and approved["approved"] is True
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)

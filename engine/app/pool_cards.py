@@ -84,14 +84,19 @@ def _candidate_lines(candidates: list[dict[str, Any]], *, detail: bool) -> list[
     )
 
 
-def _bank_section(bank_rows: list[dict[str, Any]]) -> list[str]:
-    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排。"""
+def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
+    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排。
+
+    默认卡片最多列前 3 家候选（卡片总行数上限 25 行）；看全部用 --detail 或单独问银行池。
+    """
     bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
+    selected = bank_candidates if detail else bank_candidates[:3]
     lines = ["", "银行部分（银行专用估值）"]
     if bank_candidates:
-        lines[-1] += f"｜银行候选买点（{len(bank_candidates)} 家）："
+        more = "" if len(selected) == len(bank_candidates) else f"，列前 {len(selected)} 家"
+        lines[-1] += f"｜银行候选买点（{len(bank_candidates)} 家{more}）："
         lines += grouped_ranking_lines(
-            bank_candidates,
+            selected,
             limit=None,
             render=lambda row: (
                 f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
@@ -125,7 +130,7 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     bank_rows: list[dict[str, Any]] = []
     if pool == "all":
         bank_rows = bank_ranking_rows(service)
-        lines += _bank_section(bank_rows)
+        lines += _bank_section(bank_rows, detail=detail)
     lines += [
         "",
         "入池不等于买入：池名单只说明历史公开数据满足规则，不代表现在值得买。",

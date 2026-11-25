@@ -55,7 +55,7 @@ def bank_ranking_rows(service) -> list[dict[str, Any]]:
 def _candidate_lines(candidates: list[dict[str, Any]]) -> list[str]:
     if not candidates:
         return ["银行池当前没有同时满足安全边际与悲观价值约束的标的。"]
-    return ["候选买点（现价不高于买点线，且不高于悲观价值）："] + grouped_ranking_lines(
+    return ["候选买点（现价不高于买点线＝悲观价值）："] + grouped_ranking_lines(
         candidates,
         limit=None,
         render=lambda row: (
@@ -82,7 +82,7 @@ def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
         "",
         "入池不等于买入：银行池只说明通过质量筛选，不代表现在便宜。",
         "说明：排序只按「现价距买点线」，不代表公司质量或收益预期；无法判断的标的不参与排行。",
-        f"来源与日期：价格 腾讯财经（{data_date}）；银行专用估值政策（已批准 2026-11-14，复核 2027-05-31）。",
+        f"来源与日期：价格 腾讯财经（{data_date}）；银行专用估值政策 v2.2（已批准 2026-11-25，复核 2027-05-31）。",
         "不构成投资建议。",
     ]
     return {

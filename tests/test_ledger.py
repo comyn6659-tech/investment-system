@@ -166,6 +166,17 @@ def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
                 assert item["relative_difference"] <= 1e-9
 
 
+def test_bank_v21_records_are_read_only(project_root):
+    """v2.1 代码已删；历史记录只读，不报错也不复算。"""
+    path = project_root / "data/ledger/equity-conclusions.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    legacy = [row for row in rows if row.get("policy_version") == "bank-valuation-v2.1"]
+    assert legacy, "账本里应有 v2.1 历史记录"
+    result = recompute(legacy[0])
+    assert result["status"] == "not_recomputable"
+    assert "只读" in result["reason"] and "不再复算" in result["reason"]
+
+
 def test_tampered_and_legacy_records_cannot_be_consistent(new_records):
     rows = new_records
     tampered = _tampered_base(rows[0], float(rows[0]["values"]["base"]) * 1.01)
