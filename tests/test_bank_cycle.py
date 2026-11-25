@@ -16,7 +16,7 @@ CLOCK = datetime(2026, 11, 14, 12, 30, tzinfo=TZ)
 CODES = ("000001", "600036")
 
 
-def _income(year, *, credit=5.0, asset=4.0, op=1000.0, tax=200.0, profit=700.0):
+def _income(year, *, credit=5.0, asset=None, op=1000.0, tax=200.0, profit=700.0):
     return {
         "REPORT_DATE": f"{year}-12-31 00:00:00",
         "CREDIT_IMPAIRMENT_LOSS": credit,
@@ -124,14 +124,57 @@ def _blank_rows(years, *, codes=CODES) -> list[dict]:
     return rows
 
 
-def test_rows_use_credit_impairment_since_2019():
+def test_impairment_takes_credit_item_first_when_both_given():
+    """两个科目都有值时取信用减值损失；实际科目写进 impairment_item。"""
+    income = {2020: _income(2020, credit=5.0, asset=4.0)}
+    row = bank_cycle.collect_rows(
+        "000001", [2020], get=FakeApi(income=income, balance={}, indicator={})
+    )[0]
+    assert (row["impairment_item"], float(row["impairment_loss"])) == (
+        "CREDIT_IMPAIRMENT_LOSS", 5.0
+    )
+
+
+def test_impairment_uses_credit_item_in_2018_when_early_adopter():
+    """2018 年提前执行新准则的银行只给 CREDIT_IMPAIRMENT_LOSS（平安、招商等 14 家）。"""
+    income = {2018: _income(2018, credit=6.0, asset=None)}
+    row = bank_cycle.collect_rows(
+        "000001", [2018], get=FakeApi(income=income, balance={}, indicator={})
+    )[0]
+    assert (row["impairment_item"], float(row["impairment_loss"])) == (
+        "CREDIT_IMPAIRMENT_LOSS", 6.0
+    )
+
+
+def test_impairment_uses_asset_item_in_2020_when_only_asset_given():
+    """2020 年只给 ASSET_IMPAIRMENT_LOSS 的银行（如工商银行 2019–2022）也要取到。"""
+    income = {2020: _income(2020, credit=None, asset=4.0)}
+    row = bank_cycle.collect_rows(
+        "601398", [2020], get=FakeApi(income=income, balance={}, indicator={})
+    )[0]
+    assert (row["impairment_item"], float(row["impairment_loss"])) == (
+        "ASSET_IMPAIRMENT_LOSS", 4.0
+    )
+
+
+def test_impairment_blank_when_neither_item_given():
+    income = {2020: _income(2020, credit=None, asset=None)}
+    row = bank_cycle.collect_rows(
+        "601398", [2020], get=FakeApi(income=income, balance={}, indicator={})
+    )[0]
+    assert row["impairment_loss"] == "" and row["impairment_item"] == ""
+    assert (
+        "impairment_loss：接口未返回 CREDIT_IMPAIRMENT_LOSS / ASSET_IMPAIRMENT_LOSS"
+        in row["missing"]
+    )
+
+
+def test_rows_carry_annual_metrics_and_order():
     rows = bank_cycle.collect_rows("000001", [2020, 2018], get=_api([2020, 2018]))
     by_year = {row["fiscal_year"]: row for row in rows}
     assert list(by_year) == ["2020", "2018"]  # 新的年份排在前面
     assert by_year["2020"]["impairment_item"] == "CREDIT_IMPAIRMENT_LOSS"
     assert float(by_year["2020"]["impairment_loss"]) == 5.0
-    assert by_year["2018"]["impairment_item"] == "ASSET_IMPAIRMENT_LOSS"
-    assert float(by_year["2018"]["impairment_loss"]) == 4.0
     assert by_year["2020"]["missing"] == ""
     assert (by_year["2020"]["gross_loans"], by_year["2020"]["npl"]) == (10000.0, 100.0)
     assert (by_year["2020"]["overdue_loans"], by_year["2020"]["loan_provision_ratio"]) == (
@@ -230,7 +273,7 @@ def test_old_blank_years_are_refetched_and_filled(tmp_path):
         assert row["impairment_loss"] != "" and row["loan_advance"] != ""
         assert row["missing"] == ""
     filled = [row for row in rows if row["fiscal_year"] == "2016"]
-    assert [float(row["impairment_loss"]) for row in filled] == [4.0, 4.0]  # 2019 年前用资产减值
+    assert [float(row["impairment_loss"]) for row in filled] == [5.0, 5.0]  # 优先取信用减值
     kept = [row for row in rows if row["fiscal_year"] == "2024"]
     assert [row["impairment_loss"] for row in kept] == ["1.0", "1.0"]  # 已有数据的行不动
 
@@ -265,6 +308,37 @@ def test_failure_is_recorded_and_not_filled(tmp_path):
     }
     meta = json.loads((directory / "credit-cycle.csv.gz.meta.json").read_text(encoding="utf-8"))
     assert meta["failures"] == {"000001": "RuntimeError: 对端限流 429"}
+
+
+def test_rows_missing_only_impairment_are_refetched_and_filled(tmp_path):
+    """只缺 impairment_loss 的行也算没取到：重跑会补上，并按年选实际科目。"""
+    directory = _bank_dir(tmp_path, codes=("000001", "601398"))
+    rows = _old_rows(range(2015, 2026), codes=("000001", "601398"))
+    for row in rows:
+        row["impairment_loss"] = ""
+    write_table(directory / "credit-cycle.csv.gz", rows, bank_cycle.COLUMNS,
+                metadata={"kind": "bank_credit_cycle"})
+    income = {year: _income(year) for year in range(2015, 2026)}
+    income[2018] = _income(2018, credit=6.0, asset=None)   # 提前执行新准则的银行
+    income[2020] = _income(2020, credit=None, asset=4.0)   # 仍报资产减值的银行
+    api = FakeApi(
+        income=income,
+        balance={year: _balance(year) for year in range(2015, 2026)},
+        indicator={year: _indicator(year) for year in range(2015, 2026)},
+    )
+    result = bank_cycle.update_credit_cycle(bank_dir=directory, now=CLOCK, get=api)
+    assert (result["rows_added"], result["rows_filled"]) == (22, 22)
+    by_key = {
+        (row["code"], row["fiscal_year"]): row
+        for row in read_table(directory / "credit-cycle.csv.gz")
+    }
+    assert (by_key[("000001", "2018")]["impairment_item"],
+            float(by_key[("000001", "2018")]["impairment_loss"])) == (
+                "CREDIT_IMPAIRMENT_LOSS", 6.0)
+    assert (by_key[("601398", "2020")]["impairment_item"],
+            float(by_key[("601398", "2020")]["impairment_loss"])) == (
+                "ASSET_IMPAIRMENT_LOSS", 4.0)
+    assert all(row["impairment_loss"] != "" for row in by_key.values())
 
 
 def test_bank_list_comes_from_valuation_inputs(tmp_path):

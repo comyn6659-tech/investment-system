@@ -1,8 +1,8 @@
 """银行周期表取数：最近 11 个年报的信用减值损失与问题贷款（只取数，不参与估值）。
 
 数据源（东方财富，验收方 2026-11-24 实测可取）：
-- 银行利润表 F10 `lrbAjaxNew`：2019 年起 `CREDIT_IMPAIRMENT_LOSS`，之前
-  `ASSET_IMPAIRMENT_LOSS`；另有 `OPERATE_PROFIT`、`INCOME_TAX`、`PARENT_NETPROFIT`；
+- 银行利润表 F10 `lrbAjaxNew`：`CREDIT_IMPAIRMENT_LOSS`（没有才取 `ASSET_IMPAIRMENT_LOSS`，
+  各家换准则的年份不一样）；另有 `OPERATE_PROFIT`、`INCOME_TAX`、`PARENT_NETPROFIT`；
 - 银行资产负债表 F10 `zcfzbAjaxNew`：`LOAN_ADVANCE`、`PREFERRED_SHARES`、`PERPETUAL_BOND`；
 - 主要指标 `RPT_F10_FINANCE_MAINFINADATA`：`OVERDUE_LOANS`、`NON_PERFORMING_LOAN`、
   `LOAN_PROVISION_RATIO`、`GROSSLOANS`。
@@ -32,8 +32,9 @@ TABLE_NAME = "credit-cycle.csv.gz"
 INPUTS_NAME = "valuation-inputs.csv.gz"
 # 10 个年度平均贷款要“当年 + 上一年”，所以抓 11 个年报。
 YEARS = 11
-# 2019 年起新金融工具准则把“资产减值损失”改成“信用减值损失”。
-IMPAIRMENT_SINCE = 2019
+# 2019 年起新金融工具准则把“资产减值损失”改成“信用减值损失”，但各家换的时间不一：
+# 每年先取信用减值，没有再取资产减值（见 `_impairment`）。
+IMPAIRMENT_FIELDS = ("CREDIT_IMPAIRMENT_LOSS", "ASSET_IMPAIRMENT_LOSS")
 # F10 年度报表接口的 `dates` 一次最多返回 5 个日期（验收方 2026-11-25 实测）。
 DATES_PER_REQUEST = 5
 F10_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/{statement}AjaxNew"
@@ -182,12 +183,22 @@ def _cell(
 
 
 def _impairment(
-    income: Mapping[str, Any] | None, year: int, *, what: str, missing: list[str]
+    income: Mapping[str, Any] | None, *, what: str, missing: list[str]
 ) -> tuple[Any, str]:
-    """2019 年起取信用减值损失，之前取资产减值损失；返回值和所用科目。"""
-    field = "CREDIT_IMPAIRMENT_LOSS" if year >= IMPAIRMENT_SINCE else "ASSET_IMPAIRMENT_LOSS"
-    value = _cell(income, field, "impairment_loss", what=what, missing=missing)
-    return value, field if value != "" else ""
+    """先取信用减值损失、没有再取资产减值损失；返回值和实际用到的科目。
+
+    不按年份猜：有的银行 2018 年就提前执行新准则给 `CREDIT_IMPAIRMENT_LOSS`，
+    有的银行 2019–2022 仍给 `ASSET_IMPAIRMENT_LOSS`；两个都没有才留空。
+    """
+    if income is None:
+        missing.append(f"impairment_loss：未取到 {what}")
+        return "", ""
+    for field in IMPAIRMENT_FIELDS:
+        value = income.get(field)
+        if value is not None and str(value).strip() != "":
+            return value, field
+    missing.append(f"impairment_loss：接口未返回 {' / '.join(IMPAIRMENT_FIELDS)}")
+    return "", ""
 
 
 def _year_row(
@@ -200,7 +211,7 @@ def _year_row(
 ) -> dict[str, Any]:
     """一家银行一个财年的一行；缺的格子留空，原因写进 missing 列。"""
     missing: list[str] = []
-    loss, item = _impairment(income, year, what=f"{year} 年报利润表", missing=missing)
+    loss, item = _impairment(income, what=f"{year} 年报利润表", missing=missing)
     row: dict[str, Any] = {
         "code": code,
         "fiscal_year": str(year),
@@ -290,7 +301,8 @@ def _write_table(
             "fiscal_years": list(years),
             "failures": dict(failures),
             "definition_note": (
-                "最近 11 个年报：信用减值损失（2019 年前为资产减值损失）、营业利润、所得税、"
+                "最近 11 个年报：信用减值损失（年度先取 CREDIT_IMPAIRMENT_LOSS，没有再取"
+                "ASSET_IMPAIRMENT_LOSS，实际科目见 impairment_item）、营业利润、所得税、"
                 "归母净利润、贷款总额（GROSSLOANS）、不良贷款、逾期贷款、拨贷比、优先股、"
                 "永续债；loan_advance 为发放贷款及垫款（净值，仅供核对）。只追加还没取到"
                 "数据的年份，已有数据的行不覆盖；取不到的格子留空并在 missing 列写原因；"
