@@ -47,12 +47,16 @@ def _indicator(year, *, gross=10000.0, npl=100.0, overdue=110.0, ratio=2.5):
 
 
 class FakeApi:
-    """假接口：按 URL 分派并记录每次请求的参数，方便断言只抓了缺的年份。"""
+    """假接口：按 URL 分派并记录每次请求的参数，方便断言只抓了缺的年份。
 
-    def __init__(self, *, income, balance, indicator):
+    `max_dates` 用来模拟 F10 年度报表接口的实测行为：一次最多返回最近 5 个日期。
+    """
+
+    def __init__(self, *, income, balance, indicator, max_dates=None):
         self.income = income
         self.balance = balance
         self.indicator = indicator
+        self.max_dates = max_dates
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, url, params, *, timeout=30):
@@ -60,7 +64,9 @@ class FakeApi:
         if params.get("reportName") == "RPT_F10_FINANCE_MAINFINADATA":
             return {"result": {"data": [self.indicator[year] for year in sorted(self.indicator)]}}
         table = self.income if str(url).endswith("lrbAjaxNew") else self.balance
-        wanted = [int(item[:4]) for item in str(params["dates"]).split(",")]
+        wanted = sorted(int(item[:4]) for item in str(params["dates"]).split(","))
+        if self.max_dates is not None:
+            wanted = sorted(wanted, reverse=True)[: self.max_dates]
         return {"data": [table[year] for year in wanted if year in table]}
 
 
@@ -85,13 +91,35 @@ def _bank_dir(tmp_path: Path, *, codes=CODES) -> Path:
     return directory
 
 
-def _old_rows(years, *, codes=CODES) -> list[dict]:
-    """表里已有的旧行：只填年份与一个标记值，用来检查不被覆盖。"""
+def _old_rows(years, *, codes=CODES, value="1.0") -> list[dict]:
+    """表里已取到数据的旧行：关键列都填上标记值，用来检查不被覆盖。"""
     rows = []
     for code in codes:
         for year in years:
             row = {column: "" for column in bank_cycle.COLUMNS}
-            row.update({"code": code, "fiscal_year": str(year), "impairment_loss": "1.0"})
+            row.update({"code": code, "fiscal_year": str(year)})
+            row.update({column: value for column in bank_cycle.REQUIRED_COLUMNS})
+            rows.append(row)
+    return rows
+
+
+def _blank_rows(years, *, codes=CODES) -> list[dict]:
+    """上次留下的空行：主要指标有数，利润表/资产负债表全空（接口只回 5 个日期那次）。"""
+    rows = []
+    for code in codes:
+        for year in years:
+            row = {column: "" for column in bank_cycle.COLUMNS}
+            row.update(
+                {
+                    "code": code,
+                    "fiscal_year": str(year),
+                    "gross_loans": "10000.0",
+                    "npl": "100.0",
+                    "overdue_loans": "110.0",
+                    "loan_provision_ratio": "2.5",
+                    "missing": f"impairment_loss：未取到 {year} 年报利润表",
+                }
+            )
             rows.append(row)
     return rows
 
@@ -106,8 +134,30 @@ def test_rows_use_credit_impairment_since_2019():
     assert float(by_year["2018"]["impairment_loss"]) == 4.0
     assert by_year["2020"]["missing"] == ""
     assert (by_year["2020"]["gross_loans"], by_year["2020"]["npl"]) == (10000.0, 100.0)
-    assert (by_year["2020"]["overdue_loans"], by_year["2020"]["loan_provision_ratio"]) == (110.0, 2.5)
+    assert (by_year["2020"]["overdue_loans"], by_year["2020"]["loan_provision_ratio"]) == (
+        110.0, 2.5
+    )
     assert float(by_year["2020"]["preferred_shares"]) == 0.0
+
+
+def test_statements_are_requested_in_batches_of_five_dates():
+    """接口一次只回最近 5 个日期（实测）；11 个年报要分 3 批，否则 2015–2020 全空。"""
+    years = list(range(2015, 2026))
+    api = FakeApi(
+        income={year: _income(year) for year in years},
+        balance={year: _balance(year) for year in years},
+        indicator={year: _indicator(year) for year in years},
+        max_dates=5,
+    )
+    rows = bank_cycle.collect_rows("000001", years, get=api)
+    assert sorted(int(row["fiscal_year"]) for row in rows) == years
+    assert all(
+        row["impairment_loss"] != "" and row["loan_advance"] != "" and row["operate_profit"] != ""
+        for row in rows
+    )
+    statement_calls = [params for _url, params in api.calls if "dates" in params]
+    assert len(statement_calls) == 6  # 利润表 3 批 + 资产负债表 3 批
+    assert all(len(str(params["dates"]).split(",")) <= 5 for params in statement_calls)
 
 
 def test_missing_cells_stay_blank_with_reason_and_are_not_filled():
@@ -116,7 +166,8 @@ def test_missing_cells_stay_blank_with_reason_and_are_not_filled():
         "600000", [2020], get=FakeApi(income=income, balance={}, indicator={})
     )[0]
     assert row["impairment_loss"] == 5.0
-    assert row["operate_profit"] == "" and row["gross_loans"] == "" and row["preferred_shares"] == ""
+    assert row["operate_profit"] == ""
+    assert row["gross_loans"] == "" and row["preferred_shares"] == ""
     assert "operate_profit：接口未返回 OPERATE_PROFIT" in row["missing"]
     assert "preferred_shares：未取到 2020 年报资产负债表" in row["missing"]
     assert "gross_loans：未取到 2020 年主要指标" in row["missing"]
@@ -132,7 +183,7 @@ def test_update_appends_only_new_years_and_keeps_old_rows(tmp_path):
     )
     api = _api([2025])
     result = bank_cycle.update_credit_cycle(bank_dir=directory, now=CLOCK, get=api)
-    assert (result["rows_added"], result["written"]) == (2, True)
+    assert (result["rows_added"], result["rows_filled"], result["written"]) == (2, 0, True)
     requested = {params["dates"] for _url, params in api.calls if "dates" in params}
     assert requested == {"2025-12-31"}  # 已有年份不再请求
     rows = read_table(directory / "credit-cycle.csv.gz")
@@ -149,6 +200,50 @@ def test_update_appends_only_new_years_and_keeps_old_rows(tmp_path):
     quiet = FakeApi(income={}, balance={}, indicator={})
     again = bank_cycle.update_credit_cycle(bank_dir=directory, now=CLOCK, get=quiet)
     assert (again["rows_added"], again["written"], quiet.calls) == (0, False, [])
+
+
+def test_old_blank_years_are_refetched_and_filled(tmp_path):
+    """重跑要把上次只取到 5 年的空行补上，已取到数据的年份不动。"""
+    directory = _bank_dir(tmp_path)
+    write_table(
+        directory / "credit-cycle.csv.gz",
+        _blank_rows(range(2015, 2021)) + _old_rows(range(2021, 2026)),
+        bank_cycle.COLUMNS,
+        metadata={"kind": "bank_credit_cycle"},
+    )
+    api = FakeApi(
+        income={year: _income(year) for year in range(2015, 2026)},
+        balance={year: _balance(year) for year in range(2015, 2026)},
+        indicator={year: _indicator(year) for year in range(2015, 2026)},
+        max_dates=5,
+    )
+    result = bank_cycle.update_credit_cycle(bank_dir=directory, now=CLOCK, get=api)
+    assert (result["rows_added"], result["rows_filled"]) == (12, 12)  # 2 家 × 6 个空行
+    requested = {params["dates"] for _url, params in api.calls if "dates" in params}
+    assert requested == {
+        "2015-12-31,2016-12-31,2017-12-31,2018-12-31,2019-12-31",
+        "2020-12-31",
+    }
+    rows = read_table(directory / "credit-cycle.csv.gz")
+    assert len(rows) == 22
+    for row in rows:
+        assert row["impairment_loss"] != "" and row["loan_advance"] != ""
+        assert row["missing"] == ""
+    filled = [row for row in rows if row["fiscal_year"] == "2016"]
+    assert [float(row["impairment_loss"]) for row in filled] == [4.0, 4.0]  # 2019 年前用资产减值
+    kept = [row for row in rows if row["fiscal_year"] == "2024"]
+    assert [row["impairment_loss"] for row in kept] == ["1.0", "1.0"]  # 已有数据的行不动
+
+
+def test_preferred_and_perpetual_blanks_do_not_trigger_refetch(tmp_path):
+    """优先股、永续债取不到不算缺（v2.2 不用这两列），不应每次都重抓。"""
+    directory = _bank_dir(tmp_path)
+    rows = _old_rows(range(2015, 2026))  # 关键列齐全，优先股/永续债留空
+    write_table(directory / "credit-cycle.csv.gz", rows, bank_cycle.COLUMNS,
+                metadata={"kind": "bank_credit_cycle"})
+    api = FakeApi(income={}, balance={}, indicator={})
+    result = bank_cycle.update_credit_cycle(bank_dir=directory, now=CLOCK, get=api)
+    assert (result["rows_added"], result["written"], api.calls) == (0, False, [])
 
 
 def test_failure_is_recorded_and_not_filled(tmp_path):

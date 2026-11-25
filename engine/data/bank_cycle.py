@@ -7,10 +7,13 @@
 - 主要指标 `RPT_F10_FINANCE_MAINFINADATA`：`OVERDUE_LOANS`、`NON_PERFORMING_LOAN`、
   `LOAN_PROVISION_RATIO`、`GROSSLOANS`。
 
-表 `data/bank-pool/credit-cycle.csv.gz` 只追加表里还没有的年份、不覆盖旧行；取不到的
-格子留空，原因写在同一行的 `missing` 列，不填补、不猜。银行名单取自同目录
-`valuation-inputs.csv.gz`（42 家，含池外）。本模块只供银行估值 v2.2 影子使用，
-不改任何正式结论。
+F10 年度报表接口的 `dates` 一次最多返回 5 个日期，所以 11 个年报按每批 ≤5 个分批请求
+再合并（见 `_date_batches`）。
+
+表 `data/bank-pool/credit-cycle.csv.gz` 只追加表里还没取到数据的年份、不覆盖已有数据的行；
+上次留下的空年份（例如接口单次只回 5 个日期那次）重跑时会补上。取不到的格子留空，原因写在
+同一行的 `missing` 列，不填补、不猜。银行名单取自同目录 `valuation-inputs.csv.gz`
+（42 家，含池外）。本模块只供银行估值 v2.2 影子使用，不改任何正式结论。
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ INPUTS_NAME = "valuation-inputs.csv.gz"
 YEARS = 11
 # 2019 年起新金融工具准则把“资产减值损失”改成“信用减值损失”。
 IMPAIRMENT_SINCE = 2019
+# F10 年度报表接口的 `dates` 一次最多返回 5 个日期（验收方 2026-11-25 实测）。
+DATES_PER_REQUEST = 5
 F10_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/{statement}AjaxNew"
 INDICATOR_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 COMPANY_TYPE_BANK = "3"
@@ -56,12 +61,23 @@ INDICATOR_FIELDS = {
     "overdue_loans": "OVERDUE_LOANS",
     "loan_provision_ratio": "LOAN_PROVISION_RATIO",
 }
+# 判断“这一年是否已取到数据”的关键列；优先股、永续债不在其中（取不到不算缺）。
+REQUIRED_COLUMNS = (
+    "impairment_loss", "operate_profit", "income_tax", "parent_netprofit", "loan_advance",
+    "gross_loans", "npl", "overdue_loans", "loan_provision_ratio",
+)
 
 
 def fiscal_years(now: datetime, count: int = YEARS) -> list[int]:
     """最近 count 个可能已披露的年报年份：5 月起含上年年报，否则再往前退一年。"""
     latest = now.year - 1 if now.month >= 5 else now.year - 2
     return list(range(latest, latest - count, -1))
+
+
+def _date_batches(years: list[int], size: int = DATES_PER_REQUEST) -> list[list[int]]:
+    """把年份按接口单次上限切成若干批（11 个年报 → 5 + 5 + 1 三批）。"""
+    ordered = sorted(years)
+    return [ordered[index : index + size] for index in range(0, len(ordered), size)]
 
 
 def bank_codes(bank_dir: Path | None = None) -> list[str]:
@@ -104,19 +120,26 @@ def _annual_rows(rows: Iterable[Mapping[str, Any]]) -> dict[int, Mapping[str, An
 def _statements(
     statement: str, code: str, years: list[int], get: Callable[..., Any]
 ) -> dict[int, Mapping]:
-    """一次请求取多家年份的 F10 年度报表（银行口径 companyType=3）。"""
-    payload = get(
-        F10_URL.format(statement=statement),
-        {
-            "companyType": COMPANY_TYPE_BANK,
-            "reportDateType": "1",
-            "reportType": "1",
-            "dates": ",".join(f"{year}-12-31" for year in sorted(years)),
-            "code": _symbol(code),
-        },
-        timeout=60,
-    )
-    return _annual_rows(payload.get("data") or [])
+    """分批请求 F10 年度报表（银行口径 companyType=3）再合并成 {年份: 行}。
+
+    接口的 `dates` 一次最多返回 5 个日期（验收方 2026-11-25 实测：传 7 个只回最近 5 个），
+    所以 11 个年报要按每批 ≤5 个分批请求；分批只在这里实现一次，利润表与资产负债表共用。
+    """
+    rows: dict[int, Mapping[str, Any]] = {}
+    for batch in _date_batches(years):
+        payload = get(
+            F10_URL.format(statement=statement),
+            {
+                "companyType": COMPANY_TYPE_BANK,
+                "reportDateType": "1",
+                "reportType": "1",
+                "dates": ",".join(f"{year}-12-31" for year in batch),
+                "code": _symbol(code),
+            },
+            timeout=60,
+        )
+        rows.update(_annual_rows(payload.get("data") or []))
+    return rows
 
 
 def _indicators(code: str, years: list[int], get: Callable[..., Any]) -> dict[int, Mapping]:
@@ -211,6 +234,11 @@ def collect_rows(code: str, years: list[int], *, get: Callable[..., Any]) -> lis
     ]
 
 
+def _filled_count(row: Mapping[str, Any]) -> int:
+    """这一行在关键列上取到了几格；用来判断新取的数据是否比旧行更全。"""
+    return sum(1 for column in REQUIRED_COLUMNS if str(row.get(column) or "").strip())
+
+
 def _year_number(value: Any) -> int:
     try:
         return int(str(value).strip())
@@ -218,12 +246,21 @@ def _year_number(value: Any) -> int:
         return 0
 
 
-def _known_years(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[int]]:
-    """表里已有的年份：按代码归集，用来判断哪些年份还需要抓。"""
+def _row_key(row: Mapping[str, Any]) -> tuple[str, int]:
+    """一行的键：代码 + 财年。"""
+    return str(row.get("code") or "").strip(), _year_number(row.get("fiscal_year"))
+
+
+def _years_with_data(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[int]]:
+    """已有数据的年份：按代码归集，用来判断哪些年份还需要抓。
+
+    只有关键列都取到才算“有数据”；上次留下的空行（例如接口只回 5 个日期那次）
+    不算，下次会重抓并补上。优先股、永续债取不到不算缺（v2.2 不用这两列）。
+    """
     known: dict[str, set[int]] = {}
     for row in rows:
         code = str(row.get("code") or "").strip()
-        if code:
+        if code and _filled_count(row) == len(REQUIRED_COLUMNS):
             known.setdefault(code, set()).add(_year_number(row.get("fiscal_year")))
     return known
 
@@ -255,8 +292,9 @@ def _write_table(
             "definition_note": (
                 "最近 11 个年报：信用减值损失（2019 年前为资产减值损失）、营业利润、所得税、"
                 "归母净利润、贷款总额（GROSSLOANS）、不良贷款、逾期贷款、拨贷比、优先股、"
-                "永续债；loan_advance 为发放贷款及垫款（净值，仅供核对）。只追加新年份，"
-                "取不到的格子留空并在 missing 列写原因；不参与任何正式结论。"
+                "永续债；loan_advance 为发放贷款及垫款（净值，仅供核对）。只追加还没取到"
+                "数据的年份，已有数据的行不覆盖；取不到的格子留空并在 missing 列写原因；"
+                "不参与任何正式结论。"
             ),
         },
     )
@@ -268,9 +306,12 @@ def update_credit_cycle(
     now: datetime | None = None,
     get: Callable[..., Any] | None = None,
     note: Callable[[str], None] | None = None,
-    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """补齐周期表：只取表里还没有的年份；单家失败记原因并继续，不填补。"""
+    """补齐周期表：只取表里还没数据的年份；单家失败记原因并继续，取不到就留空。
+
+    上次留下的空行（接口只回 5 个日期那次）重跑时会重抓：新数据比旧行更全才替换，
+    已有数据的行一律不动。
+    """
     clock = clock_now(default=now)
     fetch = get or get_json
     say = note or (lambda message: None)
@@ -279,9 +320,9 @@ def update_credit_cycle(
     years = fiscal_years(clock)
     codes = bank_codes(directory)
     existing = read_table(path) if path.exists() else []
-    known = _known_years(existing)
+    known = _years_with_data(existing)
     say(f"银行名单：{len(codes)} 家（含池外），目标年份 {years[-1]}–{years[0]}")
-    added: list[dict[str, Any]] = []
+    fetched: list[dict[str, Any]] = []
     failures: dict[str, str] = {}
     for index, code in enumerate(codes, start=1):
         wanted = [year for year in years if year not in known.get(code, set())]
@@ -289,27 +330,41 @@ def update_credit_cycle(
             continue
         say(f"取数 {index}/{len(codes)}：{code}（{len(wanted)} 个年份）")
         try:
-            added.extend(collect_rows(code, wanted, get=fetch))
+            fetched.extend(collect_rows(code, wanted, get=fetch))
         except Exception as exc:  # noqa: BLE001 - 单家失败记原因，继续其余（取不到就留空）
             failures[code] = f"{type(exc).__name__}: {exc}"
             say(f"取数失败 {code}：{failures[code]}")
+    merged = {_row_key(row): dict(row) for row in existing}
+    added = filled = 0
+    for row in fetched:
+        key = _row_key(row)
+        previous = merged.get(key)
+        if previous is None:
+            merged[key] = row
+            added += 1
+        elif _filled_count(row) > _filled_count(previous):
+            merged[key] = row
+            filled += 1
     rows = sorted(
-        existing + added,
+        merged.values(),
         key=lambda row: (str(row.get("code") or ""), _year_number(row.get("fiscal_year"))),
     )
     written = False
-    if added and not dry_run:
+    if added or filled:
         _write_table(path, rows, clock=clock, years=years, failures=failures)
         written = True
-    say(f"银行周期表：新增 {len(added)} 行，共 {len(rows)} 行{'（未写盘）' if not written else ''}")
+    say(
+        f"银行周期表：写入 {added + filled} 行（其中补齐往年空行 {filled}），"
+        f"共 {len(rows)} 行{'（未写盘）' if not written else ''}"
+    )
     return {
         "file": str(path),
         "banks": len(codes),
         "years": years,
-        "rows_added": len(added),
+        "rows_added": added + filled,
+        "rows_filled": filled,
         "rows_total": len(rows),
         "written": written,
-        "dry_run": dry_run,
         "failures": failures,
     }
 

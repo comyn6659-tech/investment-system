@@ -13,6 +13,7 @@ data/bank-pool/
 ├── manifest.json                     # 当前快照指针
 ├── report.json                       # 银行池试运行机器可读报告
 ├── valuation-rehearsal.json          # 银行估值预演（不写入正式账本）
+├── credit-cycle.csv.gz               # 42 家银行最近 11 个年报的周期数据（见「银行周期表」一节）
 ├── snapshot-qps-dc9c12160476db8b/
 │   ├── manifest.json                 # as_of、窗口、表级哈希、来源
 │   ├── bank-indicators.csv.gz        # 42 家银行 2016 年起季度与年度指标（1,773 行）
@@ -79,6 +80,27 @@ data/bank-pool/
 - **2026-11-14 决策④批准 v2.1**：`data/policies/bank-valuation-v2.1.json`（status=approved，
   参数与草案逐项相同）；银行池 11 家 CLI/卡片给正式结论，并首次写入结论账本 11 条；
   非银行池只给三档价值与无法判断。第八批通用股息折现银行路线与 `bank-check-v1-draft` 已被取代。
+
+## 银行周期表（T11a；只取数，不参与正式结论）
+
+- 文件：`credit-cycle.csv.gz` 与同名 `.meta.json`（来源、接口、抓取时间、本次失败清单）。
+- 范围：`valuation-inputs.csv.gz` 里的 42 家银行（含池外），每家最近 11 个年报——算 10 个年度
+  平均贷款要“当年 + 上一年”，所以多取一年；5 月起含上年年报。
+- 字段：`code`、`fiscal_year`、`impairment_loss`（信用减值损失；2019 年前为资产减值损失，
+  用 `impairment_item` 记下用的是哪个科目）、`operate_profit`、`income_tax`、`parent_netprofit`、
+  `gross_loans`（贷款总额）、`npl`（不良贷款）、`overdue_loans`（逾期贷款）、
+  `loan_provision_ratio`（拨贷比）、`preferred_shares`、`perpetual_bond`、
+  `loan_advance`（发放贷款及垫款，净值，仅供核对）、`missing`（每个空格的原因）。
+- 来源：东方财富 F10 银行利润表 `lrbAjaxNew`、资产负债表 `zcfzbAjaxNew`（`companyType=3`，
+  取年报；`dates` 一次最多回 5 个日期，代码按每批 ≤5 个分批请求再合并），主要指标
+  `RPT_F10_FINANCE_MAINFINADATA`（`OVERDUE_LOANS`、`NON_PERFORMING_LOAN`、
+  `LOAN_PROVISION_RATIO`、`GROSSLOANS`）。
+- 更新：手动 `./update --bank-cycle`；年度重跑银行池、财报季刷新后（`earnings_update=applied`）
+  自动顺带更新。**只追加还没取到数据的年份**，已有数据的行不覆盖；上次留下的空年份
+  （例如接口单次只回 5 个日期那次）重跑时会补上，CLI 里也计在「新增」行数里。取不到的格子
+  留空并在 `missing` 列写原因，不填补、不猜。
+- 用途：只给银行估值 v2.2 草案的影子运行算正常化信用成本与拨备缺口，不改 v2.1 正式结论。
+  优先股、永续债取不到就留空：v2.2 的普通股每股净资产沿用 v2.1 已有口径，不依赖这两列。
 
 ## 校验
 
