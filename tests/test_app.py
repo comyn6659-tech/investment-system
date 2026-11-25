@@ -151,14 +151,20 @@ def test_ranking_cards_cover_every_shown_row_and_the_bank_section(card):
     overall = card("现在有哪些候选买点").markdown
     item_codes = {match.group("code") for line in overall.splitlines() if (match := ITEM_RE.match(line))}
     grouped_codes = {code for block in _ranking_blocks(overall) for _t, items in block for code, _d in items}
-    assert item_codes == grouped_codes and "【银行池】" in overall
-    assert "银行部分" in overall and "银行候选买点" in overall
+    assert item_codes == grouped_codes
+    assert "银行部分" in overall
+    if "银行候选买点" in overall:
+        assert "【银行池】" in overall
+        bank_lines = [line for line in overall.splitlines() if line.startswith("- 601166 兴业银行")]
+        assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
+    else:
+        assert "银行池当前没有候选买点" in overall
     assert "入池不等于买入" in overall
-    bank_lines = [line for line in overall.splitlines() if line.startswith("- 601166 兴业银行")]
-    assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
     bank_card_text = card("银行池里谁离买点最近").markdown
-    for word in ("银行池", "候选买点", "距买点线", BANK_VALUATION_REVIEW_NOTE):
+    for word in ("银行池", "候选买点", "距买点线"):
         assert word in bank_card_text, word
+    if "候选买点（现价不高于买点线" in bank_card_text:
+        assert BANK_VALUATION_REVIEW_NOTE in bank_card_text
 
 
 # --- 类型先行 ---------------------------------------------------------------
@@ -334,10 +340,12 @@ def test_bank_card_market_bet_line_and_detail(card):
     assert int(match.group(1)) + int(match.group(2)) == 100  # 整数百分比，两者相加 100%
     assert "按现价隐含回报 " in text and "模型资金成本 " in text
     outside = card("平安银行怎么样").markdown
-    assert "只按约 " in outside and " 算才值这个价（市场隐含减值 " in outside
+    # 平安银行正常化 ROE 只有 2% 左右，v2.2 基准价值已低于现价，不再说市场要求减值。
+    assert "现价不低于模型合理价，市场没有要求减值" in outside
     assert "按披露数据算的拨备缺口" in text and "按披露数据算的拨备缺口" in outside
     assert "调整后每股净资产 " in text and "正常化净资产收益率 " in text
-    assert "敏感度（基准价值）：银行溢价 1pp" in text and "超额回报回落期" in text
+    assert "敏感度（基准价值）：银行溢价 1pp" in text
+    assert "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）" in text
     detail = card("招商银行怎么样", detail=True).markdown
     for label in ("隐含减值 h＝1 − 现价 ÷ 基准价值", "基准价值", "逐年信用成本：",
                   "拨备前利润 PPOP", "正常化归母净利润"):

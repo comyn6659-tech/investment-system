@@ -209,7 +209,9 @@ class WebApp:
                 ]
                 rows += [
                     self._overview_row(
-                        row, bank=True, fair_value=bases.get(row["code"])
+                        row,
+                        bank=True,
+                        fair_value=(row.get("values") or {}).get("base"),
                     )
                     for row in data.get("bank_ranking") or []
                 ]

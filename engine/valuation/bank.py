@@ -1,7 +1,7 @@
 """银行专用估值 v2.2：按周期平均信用成本把盈利调实、按披露数据扣拨备缺口，再算三档价值与买点线。
 
-本模块只算数：正常化 ROE、调整后净资产、三档价值、买点线（悲观价值）、敏感度，
-以及历史位置与正式结论；卡片文字与记账分别由 engine/app 与 engine/ledger 负责。
+本模块只算数（正常化 ROE、调整后净资产、三档价值、买点线、敏感度、历史位置与正式结论）；
+卡片文字与记账分别由 engine/app 与 engine/ledger 负责。
 """
 
 from __future__ import annotations
@@ -208,8 +208,7 @@ def _common_equity(inputs: BankValuationInputs) -> float | None:
 
 
 def _normalized_profit(cycle: CreditCycle, credit_cost: float | None) -> float | None:
-    if any(value is None for value in (credit_cost, cycle.average_loans, cycle.ppop,
-                                       cycle.tax_rate, cycle.parent_ratio)):
+    if any(value is None for value in (credit_cost, cycle.average_loans, cycle.ppop, cycle.tax_rate, cycle.parent_ratio)):
         return None
     pretax = cycle.ppop - credit_cost * cycle.average_loans
     return pretax * (1.0 - cycle.tax_rate) * cycle.parent_ratio
@@ -246,8 +245,12 @@ def _rates(policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str,
 
 def _value_at(adjusted_bvps: float | None, roe: float | None, k: float, g: float,
               years: int) -> float | None:
-    """剩余收益模型：调整后每股净资产 + 线性回落到 0 的超额回报现值。"""
-    if adjusted_bvps is None or roe is None or k <= g or years <= 0:
+    """剩余收益模型：回报高于资金成本时才假设超额回报回落，回报低时不假设回升（修订 1）。"""
+    if adjusted_bvps is None or roe is None or k <= g:
+        return None
+    if roe <= k:
+        return adjusted_bvps * (roe - g) / (k - g)
+    if years <= 0:
         return None
     excess = roe - k
     total = 0.0
@@ -296,14 +299,13 @@ def _eligibility(inputs: BankValuationInputs, cycle: CreditCycle, values: dict[s
         reasons.append("银行证据不齐全")
     if cycle.insufficient:
         eligible = False
-        reasons.append(f"周期数据不足（可用 {len(cycle.costs)} 年，至少 "
-                       f"{policy['parameters']['credit_cost']['min_years']} 年）")
+        reasons.append(f"周期数据不足（可用 {len(cycle.costs)} 年，至少 {policy['parameters']['credit_cost']['min_years']} 年）")
     if inputs.loss_years_7 is None or inputs.loss_years_7 > int(policy["eligibility"]["max_loss_years_7"]):
         eligible = False
         reasons.append("最近 7 年有亏损")
-    if any(values.get(name) is None or values[name] <= 0 for name in ("pessimistic", "base", "optimistic")):
+    if any(values.get(name) is None for name in ("pessimistic", "base", "optimistic")):
         eligible = False
-        reasons.append("三档价值存在非正值或算不出，无法解释")
+        reasons.append("三档价值算不出，无法解释")
     if price is None:
         eligible = False
         reasons.append("缺现价")
@@ -400,6 +402,7 @@ def value_bank(
     values = _three_values(adjusted_bvps, roes, k, g, years)
     pessimistic = values["pessimistic"]
     optimistic = values["optimistic"]
+    falloff_applicable = roes["base"] is not None and roes["base"] > k
     eligible, reasons = _eligibility(inputs, cycle, values, inputs.price, policy)
     if adjusted_bvps is None:
         reasons.extend(derived["provision_gap_missing"]
@@ -440,6 +443,7 @@ def value_bank(
         "sensitivities": _sensitivities(policy, equity_policy, macro, adjusted_bvps, roes["base"], g),
         "growth": g,
         "falloff_years": years,
+        "falloff_applicable": falloff_applicable,
         "risk_free": rf,
         "equity_risk_premium": erp,
         "bank_premium": premium_value,

@@ -25,13 +25,12 @@ def bank_ranking_rows(service) -> list[dict[str, Any]]:
             continue
         threshold = valuation.get("threshold_price")
         price = valuation.get("price")
+        # 正常化 ROE ≤ k 时悲观价值可能为负；负的买点线无法用百分比表示距买点线。
         distance = (
             (float(price) / float(threshold) - 1.0) * 100.0
-            if price is not None and threshold not in (None, 0)
+            if price is not None and threshold is not None and threshold > 0
             else None
         )
-        if distance is None:
-            continue
         rows.append(
             {
                 "code": code,
@@ -48,7 +47,7 @@ def bank_ranking_rows(service) -> list[dict[str, Any]]:
                 "cycle": cycle_text("bank"),
             }
         )
-    rows.sort(key=lambda item: item["distance"])
+    rows.sort(key=lambda item: (item["distance"] is None, item["distance"] or 0.0))
     return rows
 
 
@@ -82,7 +81,7 @@ def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
         "",
         "入池不等于买入：银行池只说明通过质量筛选，不代表现在便宜。",
         "说明：排序只按「现价距买点线」，不代表公司质量或收益预期；无法判断的标的不参与排行。",
-        f"来源与日期：价格 腾讯财经（{data_date}）；银行专用估值政策 v2.2（已批准 2026-11-25，复核 2027-05-31）。",
+        f"来源与日期：价格 腾讯财经（{data_date}）；银行专用估值政策 v2.2（2026-11-25 起用；股东决定直接替换，AI 审查后确认）。",
         "不构成投资建议。",
     ]
     return {

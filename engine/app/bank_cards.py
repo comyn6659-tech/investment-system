@@ -40,7 +40,7 @@ from engine.valuation.reverse import ImpliedImpairment, bank_reverse
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 MARKET_BET_PREFIX = "市场在赌什么："
 POLICY_NAME = "银行专用估值政策 v2.2"
-POLICY_APPROVAL = "已批准 2026-11-25，复核 2027-05-31"
+POLICY_APPROVAL = "2026-11-25 起用；股东决定直接替换，AI 审查后确认"
 
 
 def is_bank(service, target: Target | None) -> bool:
@@ -270,6 +270,18 @@ def _credit_cost_text(cycle: dict[str, Any]) -> str:
     return f"逐年信用成本：{'、'.join(parts)}"
 
 
+def _falloff_sensitivity_text(
+    valuation: dict[str, Any], sensitivity: dict[str, Any]
+) -> str:
+    """回落期敏感度：正常化 ROE ≤ k 时不假设回升，回落期没有意义，直接写不适用。"""
+    if not valuation.get("falloff_applicable"):
+        return "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）"
+    return (
+        f"回落期 5 年 → {money(sensitivity.get('falloff_short'))} 元；"
+        f"15 年 → {money(sensitivity.get('falloff_long'))} 元"
+    )
+
+
 def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
     """v2.2 的数字区：调整后净资产、正常化净资产收益率、三档价值、买点线与两组敏感度。"""
     cycle = valuation.get("cycle") or {}
@@ -295,9 +307,7 @@ def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
         "敏感度（基准价值）："
         f"银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
         f"3pp → {money(sensitivity.get('premium_high'))} 元",
-        "敏感度（基准价值）："
-        f"超额回报回落期 5 年 → {money(sensitivity.get('falloff_short'))} 元；"
-        f"15 年 → {money(sensitivity.get('falloff_long'))} 元",
+        "敏感度（基准价值）：" + _falloff_sensitivity_text(valuation, sensitivity),
     ]
 
 
@@ -307,6 +317,13 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
     roe = valuation.get("roe") or {}
     values = valuation.get("values") or {}
     sensitivity = valuation.get("sensitivities") or {}
+    falloff = (
+        f"- 每股价值公式：调整后每股净资产＋Σ 超额回报现值；回落期 {valuation.get('falloff_years')} 年"
+        f"（第 1 年的超额回报线性回落到第 T 年的 0）；g {pct(valuation.get('growth'))}"
+        if valuation.get("falloff_applicable") else
+        "- 每股价值公式：调整后每股净资产 ×（正常化 ROE − g）÷（k − g）；"
+        f"正常化 ROE ≤ k，不假设回升；g {pct(valuation.get('growth'))}"
+    )
     return [
         f"- 普通股净资产：{money(valuation.get('common_equity'))} 元（归母净资产 − 其他权益工具）",
         f"- 普通股口径每股净资产：{money(valuation.get('bvps'))} 元（=（归母净资产 − 其他权益工具）÷ 股本）",
@@ -324,14 +341,12 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
         f"／{money((valuation.get('normalized_profit') or {}).get('optimistic'))} 元",
         f"- 正常化净资产收益率（基准/悲观/乐观）：{pct(roe.get('base'), 2)}／{pct(roe.get('pessimistic'), 2)}"
         f"／{pct(roe.get('optimistic'), 2)}",
-        f"- 每股价值公式：调整后每股净资产＋Σ 超额回报现值；回落期 {valuation.get('falloff_years')} 年"
-        f"（第 1 年的超额回报线性回落到第 T 年的 0）；g {pct(valuation.get('growth'))}",
+        falloff,
         f"- 基准价值 {money(values.get('base'))} 元；悲观 {money(values.get('pessimistic'))} 元"
         f"（买点线）；乐观 {money(values.get('optimistic'))} 元",
         f"- 敏感度：银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
         f"3pp → {money(sensitivity.get('premium_high'))} 元；"
-        f"回落期 5 年 → {money(sensitivity.get('falloff_short'))} 元；"
-        f"15 年 → {money(sensitivity.get('falloff_long'))} 元",
+        f"{_falloff_sensitivity_text(valuation, sensitivity)}",
     ]
 
 
@@ -346,7 +361,7 @@ def _bank_formal_lines(
     conclusion = valuation.get("conclusion")
     distance = (
         (float(price) / float(threshold) - 1.0) * 100.0
-        if price is not None and threshold not in (None, 0) else None
+        if price is not None and threshold is not None and threshold > 0 else None
     )
     if conclusion == "candidate_buy_point":
         headline, reason = "候选买点", "现价不高于买点线（悲观价值）。"

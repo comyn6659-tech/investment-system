@@ -170,23 +170,37 @@ def test_overview_payload_groups_by_type_and_carries_filters(web):
     assert payload["data_date"] and payload["card_markdown"].splitlines()[0].startswith("**结论：")
 
 
-def test_overview_fair_value_equals_latest_formal_conclusion(web):
+def test_overview_fair_value_uses_latest_conclusion_and_v22_for_banks(web):
+    from engine.app.bank_ranking import bank_ranking_rows
+
     status, payload = get_json(_api(web["url"], "api/overview"))
     assert status == 200
     latest: dict[str, dict] = {}
     for record in _ledger_rows():
         latest[str(record.get("code")).zfill(6)] = record
+    bank_rows = {row["code"]: row for row in bank_ranking_rows(web["app"].service)}
     for row in payload["rows"]:
-        record = latest.get(row["code"])
-        expected = None
-        if record is not None and record.get("record_type") != "reversal" \
-                and record.get("conclusion") in ("candidate_buy_point", "wait", "avoid"):
-            expected = (record.get("values") or {}).get("base")
+        if row["code"] in bank_rows:
+            expected = (bank_rows[row["code"]].get("values") or {}).get("base")
+        else:
+            record = latest.get(row["code"])
+            expected = None
+            if record is not None and record.get("record_type") != "reversal" \
+                    and record.get("conclusion") in ("candidate_buy_point", "wait", "avoid"):
+                expected = (record.get("values") or {}).get("base")
         assert row["fair_value"] == expected, row["code"]
         if expected is None or row["price"] is None:
             assert row["price_over_fair_value"] is None, row["code"]
         else:
             assert row["price_over_fair_value"] == pytest.approx(row["price"] / expected * 100.0), row["code"]
+    # 交通银行账本里最新一条仍是 v2.1 的旧合理价 10.85；总览必须用 v2.2 基准价值 7.59。
+    old = (latest.get("601328") or {}).get("values") or {}
+    if (latest.get("601328") or {}).get("policy_version") != "bank-valuation-v2.2":
+        jiaotong = next(row for row in payload["rows"] if row["code"] == "601328")
+        assert jiaotong["fair_value"] == pytest.approx(
+            bank_rows["601328"]["values"]["base"]
+        )
+        assert jiaotong["fair_value"] != old.get("base")
     # 没有正式结论时，合理价与现价/合理价都留空
     blank = web["app"]._overview_row(
         {"code": "600486", "name": "扬农化工", "price": 10.0, "entry": None,

@@ -19,12 +19,12 @@ YEARS = tuple(range(2015, 2026))
 IMPAIRMENT = (10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0)
 
 
-def _cycle_rows(*, overdue: float = 30.0) -> dict[str, list[dict]]:
-    """两家银行的周期夹具：贷款恒为 1000，减值从 10 递增到 30（单位为与贷款相同的亿元）。"""
+def _cycle_rows(*, overdue: float = 30.0, impairment: tuple[float, ...] = IMPAIRMENT) -> dict[str, list[dict]]:
+    """两家银行的周期夹具：贷款恒为 1000，减值按给定序列（单位为与贷款相同的亿元）。"""
     rows = []
-    for year, impairment in zip(YEARS, IMPAIRMENT):
+    for year, loss in zip(YEARS, impairment):
         rows.append({
-            "code": "600036", "fiscal_year": str(year), "impairment_loss": str(impairment),
+            "code": "600036", "fiscal_year": str(year), "impairment_loss": str(loss),
             "operate_profit": "100", "income_tax": "20", "parent_netprofit": "75",
             "loan_advance": "1000", "npl": "20", "overdue_loans": str(overdue),
             "loan_provision_ratio": "2.0",
@@ -33,10 +33,12 @@ def _cycle_rows(*, overdue: float = 30.0) -> dict[str, list[dict]]:
     return {"600036": rows, "601166": second}
 
 
-def _fixture(monkeypatch):
+def _fixture(monkeypatch, *, impairment: tuple[float, ...] = IMPAIRMENT):
     from engine.valuation import bank as bank_module
 
-    monkeypatch.setattr(bank_module, "_cycle_rows", lambda: _cycle_rows())
+    monkeypatch.setattr(
+        bank_module, "_cycle_rows", lambda: _cycle_rows(impairment=impairment)
+    )
     policy = bank_module.load_policy()
     equity_policy = load_equity_policy(ROOT / "data/policies/equity-policy-v1.1.json")
     series = equity_policy.node("discount_rate.risk_free")["series_file"]
@@ -52,7 +54,9 @@ def _fixture(monkeypatch):
 
 
 def _expected_value(adjusted_bvps, roe, k, g, years):
-    """测试里独立写一遍公式：调整后每股净资产 + 线性回落的超额回报现值。"""
+    """测试里独立写一遍公式：ROE > k 时线性回落；ROE ≤ k 时不回升（修订 1）。"""
+    if roe <= k:
+        return adjusted_bvps * (roe - g) / (k - g)
     total = 0.0
     book = adjusted_bvps
     for step in range(1, years + 1):
@@ -82,11 +86,60 @@ def test_bank_hand_calculation_normalized_roe_gap_and_three_values(monkeypatch):
     assert out["adjusted_bvps"] == pytest.approx(9.0)
 
     k, g = out["cost_of_equity"], out["growth"]
+    # 三档正常化 ROE 都低于 k：不假设回升，价值＝调整后每股净资产×(ROE−g)÷(k−g)。
+    assert out["falloff_applicable"] is False
     for name in ("pessimistic", "base", "optimistic"):
-        expected = _expected_value(9.0, out["roe"][name], k, g, 10)
+        assert out["roe"][name] <= k, name
+        expected = 9.0 * (out["roe"][name] - g) / (k - g)
         assert out["values"][name] == pytest.approx(expected), name
     assert out["threshold_price"] == out["values"]["pessimistic"]
     assert out["risk_free"] + out["equity_risk_premium"] + 0.02 == pytest.approx(k)
+    # 回落期敏感度对 ROE ≤ k 没有意义，两个档位与基准价值相同（卡片写「不适用」）。
+    assert out["sensitivities"]["falloff_short"] == pytest.approx(out["values"]["base"])
+    assert out["sensitivities"]["falloff_long"] == pytest.approx(out["values"]["base"])
+
+
+def test_bank_positive_excess_return_still_falls_back(monkeypatch):
+    """正常化 ROE > k 时仍按线性回落；同一家银行的悲观档（ROE < k）不回落。"""
+    bank_module, policy, equity_policy, macro, inputs = _fixture(monkeypatch)
+    # 普通股净资产 800（=900−100），三档 ROE 为 76.5/800、81.75/800、87/800。
+    inputs = replace(inputs, parent_equity=900.0)
+    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
+    k, g = out["cost_of_equity"], out["growth"]
+
+    assert out["adjusted_bvps"] == pytest.approx(8.0)
+    assert out["falloff_applicable"] is True
+    assert out["roe"]["base"] > k and out["roe"]["optimistic"] > k
+    assert out["roe"]["pessimistic"] < k
+    for name in ("base", "optimistic"):
+        assert out["values"][name] == pytest.approx(
+            _expected_value(8.0, out["roe"][name], k, g, 10)
+        )
+        assert out["values"][name] > 8.0
+    assert out["values"]["pessimistic"] == pytest.approx(
+        8.0 * (out["roe"]["pessimistic"] - g) / (k - g)
+    )
+    assert out["values"]["pessimistic"] < 8.0
+    assert out["sensitivities"]["falloff_short"] != out["sensitivities"]["falloff_long"]
+
+
+def test_revision_one_hand_check_for_pingan_and_jiaotong():
+    """平安、交通两家的三档价值按修订 1 手算；两家都不再是候选买点。"""
+    from engine.valuation import bank as bank_module
+
+    for code, name in (("000001", "平安银行"), ("601328", "交通银行")):
+        out = bank_module.valuation_for(code)
+        assert out["name"] == name
+        assert out["falloff_applicable"] is False
+        k, g = out["cost_of_equity"], out["growth"]
+        for key in ("pessimistic", "base", "optimistic"):
+            expected = out["adjusted_bvps"] * (out["roe"][key] - g) / (k - g)
+            assert out["values"][key] == pytest.approx(expected), (name, key)
+        assert out["values"]["base"] < out["adjusted_bvps"]
+        assert out["price"] > out["values"]["pessimistic"], name
+    # 平安银行正常化 ROE 只有 2% 左右：悲观档超额回报为负，仍按永续算，不假设回升。
+    pingan = bank_module.valuation_for("000001")
+    assert pingan["roe"]["pessimistic"] < 0 and pingan["values"]["pessimistic"] < 0
 
 
 def test_bank_provision_gap_reduces_adjusted_book_value(monkeypatch):
@@ -158,6 +211,8 @@ def test_bank_policy_v22_is_approved_and_replaces_v21():
     assert parameters["credit_cost"]["best_years"] == 3
     assert parameters["excess_return_falloff"]["years"] == 10
     assert parameters["excess_return_falloff"]["years_sensitivity"] == [5, 15]
+    assert "不回落" in parameters["excess_return_falloff"]["rule"]
+    assert "修订 1" in parameters["excess_return_falloff"]["rule_source"]
     assert parameters["cost_of_equity"]["bank_premium"] == 0.02
     assert parameters["cost_of_equity"]["premium_sensitivity"] == [0.01, 0.03]
     for name, node in parameters.items():
