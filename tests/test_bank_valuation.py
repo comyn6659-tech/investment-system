@@ -54,9 +54,11 @@ def _fixture(monkeypatch, *, impairment: tuple[float, ...] = IMPAIRMENT):
 
 
 def _expected_value(adjusted_bvps, roe, k, g, years):
-    """测试里独立写一遍公式：ROE > k 时线性回落；ROE ≤ k 时不回升（修订 1）。"""
+    """测试里独立写一遍公式：ROE > k 时线性回落；0 < ROE ≤ k 时 ROE ÷ k；ROE ≤ 0 不给价（修订 2）。"""
+    if roe is None or roe <= 0:
+        return None
     if roe <= k:
-        return adjusted_bvps * (roe - g) / (k - g)
+        return adjusted_bvps * roe / k
     total = 0.0
     book = adjusted_bvps
     for step in range(1, years + 1):
@@ -86,11 +88,11 @@ def test_bank_hand_calculation_normalized_roe_gap_and_three_values(monkeypatch):
     assert out["adjusted_bvps"] == pytest.approx(9.0)
 
     k, g = out["cost_of_equity"], out["growth"]
-    # 三档正常化 ROE 都低于 k：不假设回升，价值＝调整后每股净资产×(ROE−g)÷(k−g)。
+    # 三档正常化 ROE 都低于 k：不假设回升，价值＝调整后每股净资产×ROE÷k，增长不计价值（修订 2）。
     assert out["falloff_applicable"] is False
     for name in ("pessimistic", "base", "optimistic"):
         assert out["roe"][name] <= k, name
-        expected = 9.0 * (out["roe"][name] - g) / (k - g)
+        expected = _expected_value(9.0, out["roe"][name], k, g, 10)
         assert out["values"][name] == pytest.approx(expected), name
     assert out["threshold_price"] == out["values"]["pessimistic"]
     assert out["risk_free"] + out["equity_risk_premium"] + 0.02 == pytest.approx(k)
@@ -117,29 +119,72 @@ def test_bank_positive_excess_return_still_falls_back(monkeypatch):
         )
         assert out["values"][name] > 8.0
     assert out["values"]["pessimistic"] == pytest.approx(
-        8.0 * (out["roe"]["pessimistic"] - g) / (k - g)
+        8.0 * out["roe"]["pessimistic"] / k
     )
     assert out["values"]["pessimistic"] < 8.0
     assert out["sensitivities"]["falloff_short"] != out["sensitivities"]["falloff_long"]
 
 
-def test_revision_one_hand_check_for_pingan_and_jiaotong():
-    """平安、交通两家的三档价值按修订 1 手算；两家都不再是候选买点。"""
+def test_revision_two_hand_check_for_pingan_and_jiaotong():
+    """平安、交通两家的三档价值按修订 2 手算：0 < ROE ≤ k 用 ROE ÷ k，ROE ≤ 0 不给价。"""
     from engine.valuation import bank as bank_module
 
     for code, name in (("000001", "平安银行"), ("601328", "交通银行")):
         out = bank_module.valuation_for(code)
         assert out["name"] == name
         assert out["falloff_applicable"] is False
-        k, g = out["cost_of_equity"], out["growth"]
+        k = out["cost_of_equity"]
         for key in ("pessimistic", "base", "optimistic"):
-            expected = out["adjusted_bvps"] * (out["roe"][key] - g) / (k - g)
+            roe = out["roe"][key]
+            expected = None if roe is None or roe <= 0 else out["adjusted_bvps"] * roe / k
             assert out["values"][key] == pytest.approx(expected), (name, key)
         assert out["values"]["base"] < out["adjusted_bvps"]
-        assert out["price"] > out["values"]["pessimistic"], name
-    # 平安银行正常化 ROE 只有 2% 左右：悲观档超额回报为负，仍按永续算，不假设回升。
+    # 平安银行悲观档正常化 ROE < 0：不给价，没有买点线；基准与乐观按 ROE ÷ k。
     pingan = bank_module.valuation_for("000001")
-    assert pingan["roe"]["pessimistic"] < 0 and pingan["values"]["pessimistic"] < 0
+    assert pingan["roe"]["pessimistic"] < 0
+    assert pingan["values"]["pessimistic"] is None and pingan["threshold_price"] is None
+    assert pingan["values"]["base"] == pytest.approx(5.4, abs=0.05)
+    assert pingan["values"]["optimistic"] == pytest.approx(18.2, abs=0.05)
+    # 验收方原型：交通银行约 6.7 / 8.8 / 10.5。
+    jiaotong = bank_module.valuation_for("601328")
+    assert jiaotong["values"]["pessimistic"] == pytest.approx(6.7, abs=0.05)
+    assert jiaotong["values"]["base"] == pytest.approx(8.8, abs=0.05)
+    assert jiaotong["values"]["optimistic"] == pytest.approx(10.5, abs=0.05)
+
+
+def test_bank_non_positive_roe_tiers_get_no_price_and_undetermined(monkeypatch):
+    """正常化 ROE ≤ 0 的档位不给价、卡片写明原因；悲观档无价时买点线不存在、结论无法判断。"""
+    from engine.app import bank_cards
+    from engine.valuation.reverse import bank_reverse
+
+    impairment = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0, 400.0, 400.0, 0.0, 0.0)
+    bank_module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, impairment=impairment)
+    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
+
+    # 悲观档 ROE −25%、基准档 ROE −1.7%，都不给价；乐观档 ROE 8.3% 按 ROE ÷ k。
+    assert out["roe"]["pessimistic"] < 0 and out["roe"]["base"] < 0
+    assert out["values"]["pessimistic"] is None and out["values"]["base"] is None
+    assert out["values"]["optimistic"] == pytest.approx(
+        9.0 * out["roe"]["optimistic"] / out["cost_of_equity"]
+    )
+    assert out["threshold_price"] is None
+    assert out["conclusion"] == "undetermined"
+    assert any("悲观档正常化后不盈利" in reason for reason in out["reasons"])
+    assert any("买点线不存在" in reason for reason in out["reasons"])
+
+    lines = bank_cards._v22_number_lines(out)
+    tiers = next(line for line in lines if line.startswith("三档价值"))
+    assert tiers.count("正常化后不盈利，不给价") == 2
+    buy_point = next(line for line in lines if line.startswith("买点线"))
+    assert "买点线不存在" in buy_point
+    assert bank_cards._buy_point_line(out) == "买点线不存在（悲观档正常化后不盈利，不给价）"
+    premium, falloff = bank_cards._sensitivity_texts(out, out["sensitivities"])
+    assert premium == "银行溢价 1pp / 3pp → 正常化后不盈利，不给价"
+    assert "不适用（回报低于资金成本，不假设回升）" in falloff
+    market_bet = bank_cards._market_bet_line(bank_reverse(out), out)
+    assert "基准档正常化后不盈利，不给价，无法反推市场隐含减值" in market_bet
+    detail = "\n".join(bank_cards._valuation_detail_lines(out))
+    assert "正常化 ROE ≤ 0，不给价" in detail
 
 
 def test_bank_provision_gap_reduces_adjusted_book_value(monkeypatch):
@@ -211,8 +256,10 @@ def test_bank_policy_v22_is_approved_and_replaces_v21():
     assert parameters["credit_cost"]["best_years"] == 3
     assert parameters["excess_return_falloff"]["years"] == 10
     assert parameters["excess_return_falloff"]["years_sensitivity"] == [5, 15]
-    assert "不回落" in parameters["excess_return_falloff"]["rule"]
-    assert "修订 1" in parameters["excess_return_falloff"]["rule_source"]
+    rule = parameters["excess_return_falloff"]["rule"]
+    assert "ROE ÷ k" in rule and "不给价" in rule
+    assert "修订 2" in parameters["excess_return_falloff"]["rule_source"]
+    assert "ROE ÷ k" in policy["method"]["note"]
     assert parameters["cost_of_equity"]["bank_premium"] == 0.02
     assert parameters["cost_of_equity"]["premium_sensitivity"] == [0.01, 0.03]
     for name, node in parameters.items():

@@ -38,7 +38,13 @@ from engine.valuation.numbers import to_float
 from engine.valuation.reverse import ImpliedImpairment, bank_reverse
 
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
+FORMAL_HEADLINES = {
+    "candidate_buy_point": ("候选买点", "现价不高于买点线（悲观价值）。"),
+    "wait": ("等待", "现价高于买点线、不高于乐观价值。"),
+    "avoid": ("回避", "现价高于乐观价值，按规则判回避。"),
+}
 MARKET_BET_PREFIX = "市场在赌什么："
+NO_PRICE_TEXT = "正常化后不盈利，不给价"
 POLICY_NAME = "银行专用估值政策 v2.2"
 POLICY_APPROVAL = "2026-11-25 起用；股东决定直接替换，AI 审查后确认"
 
@@ -185,21 +191,6 @@ def _bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict
     }
 
 
-def _bank_metrics_lines(basics: dict[str, Any]) -> list[str]:
-    """市净率口径与关键指标两行（缺项写「—」，不隐藏口径）。"""
-    pb = basics["pb"]
-    return [
-        f"关键指标：市净率 {pb:.2f} 倍" if pb is not None else "关键指标：市净率 —",
-        "市净率口径：普通股口径 = 价格 ÷ 每股净资产；"
-        "每股净资产 =（归母净资产 − 其他权益工具）÷ 股本"
-        + ("（与银行 v2.2 估值同口径）。" if pb is not None else "；该行普通股每股净资产缺失，市净率暂不展示。"),
-        f"股息率 {pct(basics['dividend_yield'])}｜净资产收益率 {pct(basics['roe'])}"
-        f"｜不良率 {basics['npl'] if basics['npl'] is not None else '—'}%"
-        f"｜拨备覆盖率 {basics['provision'] if basics['provision'] is not None else '—'}%"
-        f"｜核心一级 {basics['cet1'] if basics['cet1'] is not None else '—'}%",
-    ]
-
-
 def _provision_gap_text(valuation: dict[str, Any]) -> str:
     """按披露数据算的拨备缺口；算不出时写缺哪几项，不填空数。"""
     per_share = valuation.get("provision_gap_per_share")
@@ -215,6 +206,9 @@ def _market_bet_line(reverse: ImpliedImpairment, valuation: dict[str, Any]) -> s
     gap_text = _provision_gap_text(valuation)
     if reverse.status == "no_inputs":
         return f"{MARKET_BET_PREFIX}暂无银行估值输入，不给价值数字。"
+    base_roe = (valuation.get("roe") or {}).get("base")
+    if reverse.status == "not_computed" and base_roe is not None and base_roe <= 0:
+        return f"{MARKET_BET_PREFIX}基准档{NO_PRICE_TEXT}，无法反推市场隐含减值；{gap_text}。"
     if reverse.status == "not_computed":
         return f"{MARKET_BET_PREFIX}{'；'.join(reverse.missing) or '数据不足'}，不计算。"
     returns = (
@@ -270,44 +264,64 @@ def _credit_cost_text(cycle: dict[str, Any]) -> str:
     return f"逐年信用成本：{'、'.join(parts)}"
 
 
-def _falloff_sensitivity_text(
+def _sensitivity_texts(
     valuation: dict[str, Any], sensitivity: dict[str, Any]
-) -> str:
-    """回落期敏感度：正常化 ROE ≤ k 时不假设回升，回落期没有意义，直接写不适用。"""
-    if not valuation.get("falloff_applicable"):
-        return "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）"
-    return (
-        f"回落期 5 年 → {money(sensitivity.get('falloff_short'))} 元；"
-        f"15 年 → {money(sensitivity.get('falloff_long'))} 元"
-    )
+) -> tuple[str, str]:
+    """两组敏感度：银行溢价照算；回落期在正常化 ROE ≤ k 时没有意义，写不适用。"""
+    base_roe = (valuation.get("roe") or {}).get("base")
+    if base_roe is not None and base_roe <= 0:
+        premium = f"银行溢价 1pp / 3pp → {NO_PRICE_TEXT}"
+    else:
+        premium = (f"银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
+                   f"3pp → {money(sensitivity.get('premium_high'))} 元")
+    if base_roe is None:
+        falloff = "回落期 5 年 / 15 年 → 不适用（正常化 ROE 缺失）"
+    elif not valuation.get("falloff_applicable"):
+        falloff = "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）"
+    else:
+        falloff = (f"回落期 5 年 → {money(sensitivity.get('falloff_short'))} 元；"
+                   f"15 年 → {money(sensitivity.get('falloff_long'))} 元")
+    return premium, falloff
+
+
+def _tier_text(valuation: dict[str, Any], name: str, *, with_unit: bool = False) -> str:
+    """一档价值：正常化 ROE ≤ 0 时不给价并写明原因；其余缺数写「—」。"""
+    value = (valuation.get("values") or {}).get(name)
+    if value is not None:
+        return f"{money(value)} 元" if with_unit else money(value)
+    roe = (valuation.get("roe") or {}).get(name)
+    return NO_PRICE_TEXT if roe is not None and roe <= 0 else "—"
+
+
+def _buy_point_line(valuation: dict[str, Any]) -> str:
+    """买点线＝悲观价值；悲观档不给价（正常化后不盈利）时买点线不存在。"""
+    threshold = valuation.get("threshold_price")
+    if threshold is not None:
+        return f"买点线 {money(threshold)} 元/股（＝悲观价值，最差连续 3 年信用成本）"
+    pessimistic_roe = (valuation.get("roe") or {}).get("pessimistic")
+    if pessimistic_roe is not None and pessimistic_roe <= 0:
+        return f"买点线不存在（悲观档{NO_PRICE_TEXT}）"
+    return "买点线 — 元/股（＝悲观价值，最差连续 3 年信用成本）"
 
 
 def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
     """v2.2 的数字区：调整后净资产、正常化净资产收益率、三档价值、买点线与两组敏感度。"""
     cycle = valuation.get("cycle") or {}
     roe = valuation.get("roe") or {}
-    values = valuation.get("values") or {}
-    sensitivity = valuation.get("sensitivities") or {}
-    insufficient = (
-        f"；周期数据不足（可用 {cycle.get('years')} 年，至少 7 年），基准情景用可得年份平均"
-        if cycle.get("insufficient") else ""
-    )
+    premium, falloff = _sensitivity_texts(valuation, valuation.get("sensitivities") or {})
+    insufficient = (f"；周期数据不足（可用 {cycle.get('years')} 年，至少 7 年），基准情景用可得年份平均"
+                    if cycle.get("insufficient") else "")
     return [
         f"调整后每股净资产 {money(valuation.get('adjusted_bvps'))} 元"
         f"（普通股每股净资产 {money(valuation.get('bvps'))} 元 − 拨备缺口 ×（1 − 25%）÷ 股本）",
-        f"正常化净资产收益率 {pct(roe.get('base'))}"
-        f"（10 年平均信用成本 {pct(cycle.get('average_credit_cost'))}"
-        f"；最差连续 3 年 {pct(cycle.get('worst_three_credit_cost'))}"
-        f"；最好连续 3 年 {pct(cycle.get('best_three_credit_cost'))}{insufficient}）",
+        f"正常化净资产收益率 {pct(roe.get('base'))}（10 年平均信用成本 {pct(cycle.get('average_credit_cost'))}"
+        f"；最差连续 3 年 {pct(cycle.get('worst_three_credit_cost'))}；最好连续 3 年 {pct(cycle.get('best_three_credit_cost'))}{insufficient}）",
         "三档价值（元/股，按不同信用成本）："
-        f"悲观 {money(values.get('pessimistic'))}（最差连续 3 年信用成本）"
-        f"｜基准 {money(values.get('base'))}（10 年平均信用成本）"
-        f"｜乐观 {money(values.get('optimistic'))}（最好连续 3 年信用成本）",
-        f"买点线 {money(valuation.get('threshold_price'))} 元/股（＝悲观价值，最差连续 3 年信用成本）",
-        "敏感度（基准价值）："
-        f"银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
-        f"3pp → {money(sensitivity.get('premium_high'))} 元",
-        "敏感度（基准价值）：" + _falloff_sensitivity_text(valuation, sensitivity),
+        f"悲观 {_tier_text(valuation, 'pessimistic')}（最差连续 3 年信用成本）｜基准 {_tier_text(valuation, 'base')}（10 年平均信用成本）"
+        f"｜乐观 {_tier_text(valuation, 'optimistic')}（最好连续 3 年信用成本）",
+        _buy_point_line(valuation),
+        "敏感度（基准价值）：" + premium,
+        "敏感度（基准价值）：" + falloff,
     ]
 
 
@@ -315,38 +329,35 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
     """--detail：v2.2 的每个中间数与出处。"""
     cycle = valuation.get("cycle") or {}
     roe = valuation.get("roe") or {}
-    values = valuation.get("values") or {}
-    sensitivity = valuation.get("sensitivities") or {}
-    falloff = (
-        f"- 每股价值公式：调整后每股净资产＋Σ 超额回报现值；回落期 {valuation.get('falloff_years')} 年"
-        f"（第 1 年的超额回报线性回落到第 T 年的 0）；g {pct(valuation.get('growth'))}"
-        if valuation.get("falloff_applicable") else
-        "- 每股价值公式：调整后每股净资产 ×（正常化 ROE − g）÷（k − g）；"
-        f"正常化 ROE ≤ k，不假设回升；g {pct(valuation.get('growth'))}"
-    )
+    premium, falloff = _sensitivity_texts(valuation, valuation.get("sensitivities") or {})
+    base_roe = roe.get("base")
+    growth = pct(valuation.get("growth"))
+    if base_roe is not None and base_roe <= 0:
+        formula = f"- 每股价值公式：正常化 ROE ≤ 0，不给价（正常化后不盈利）；g {growth}"
+    elif valuation.get("falloff_applicable"):
+        formula = (f"- 每股价值公式：调整后每股净资产＋Σ 超额回报现值；回落期 {valuation.get('falloff_years')} 年"
+                   f"（第 1 年的超额回报线性回落到第 T 年的 0）；g {growth}")
+    else:
+        formula = (f"- 每股价值公式：调整后每股净资产 × 正常化 ROE ÷ k"
+                   f"（正常化 ROE ≤ k，增长不计价值）；g {growth}")
     return [
         f"- 普通股净资产：{money(valuation.get('common_equity'))} 元（归母净资产 − 其他权益工具）",
         f"- 普通股口径每股净资产：{money(valuation.get('bvps'))} 元（=（归母净资产 − 其他权益工具）÷ 股本）",
-        f"- 拨备缺口：{money(valuation.get('provision_gap'))} 元"
-        "（＝问题贷款 max（不良，逾期）× 45% − 拨贷比 × 贷款总额，缺口小于 0 记 0）"
+        f"- 拨备缺口：{money(valuation.get('provision_gap'))} 元（＝问题贷款 max（不良，逾期）× 45% − 拨贷比 × 贷款总额，缺口小于 0 记 0）"
         f"；每股 {money(valuation.get('provision_gap_per_share'))} 元",
-        f"- 不良贷款 {money(cycle.get('latest_npl'))} 元；逾期贷款 "
-        f"{money(cycle.get('latest_overdue'))} 元；拨贷比 "
-        f"{pct(float(cycle.get('latest_provision_ratio') or 0) / 100.0, 2)}",
+        f"- 不良贷款 {money(cycle.get('latest_npl'))} 元；逾期贷款 {money(cycle.get('latest_overdue'))} 元；"
+        f"拨贷比 {pct(float(cycle.get('latest_provision_ratio') or 0) / 100.0, 2)}",
         _credit_cost_text(cycle),
         f"- 拨备前利润 PPOP＝营业利润＋减值损失＝{money(cycle.get('ppop'))} 元；"
         f"最新财年税率 {pct(cycle.get('tax_rate'))}；归母比例 {pct(cycle.get('parent_ratio'))}",
         f"- 正常化归母净利润（基准/悲观/乐观）：{money((valuation.get('normalized_profit') or {}).get('base'))}"
         f"／{money((valuation.get('normalized_profit') or {}).get('pessimistic'))}"
         f"／{money((valuation.get('normalized_profit') or {}).get('optimistic'))} 元",
-        f"- 正常化净资产收益率（基准/悲观/乐观）：{pct(roe.get('base'), 2)}／{pct(roe.get('pessimistic'), 2)}"
-        f"／{pct(roe.get('optimistic'), 2)}",
-        falloff,
-        f"- 基准价值 {money(values.get('base'))} 元；悲观 {money(values.get('pessimistic'))} 元"
-        f"（买点线）；乐观 {money(values.get('optimistic'))} 元",
-        f"- 敏感度：银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
-        f"3pp → {money(sensitivity.get('premium_high'))} 元；"
-        f"{_falloff_sensitivity_text(valuation, sensitivity)}",
+        f"- 正常化净资产收益率（基准/悲观/乐观）：{pct(roe.get('base'), 2)}／{pct(roe.get('pessimistic'), 2)}／{pct(roe.get('optimistic'), 2)}",
+        formula,
+        f"- 基准价值 {_tier_text(valuation, 'base', with_unit=True)}；"
+        f"悲观 {_tier_text(valuation, 'pessimistic', with_unit=True)}（买点线）；乐观 {_tier_text(valuation, 'optimistic', with_unit=True)}",
+        f"- 敏感度：{premium}；{falloff}",
     ]
 
 
@@ -359,18 +370,9 @@ def _bank_formal_lines(
     price_date = valuation.get("price_date")
     threshold = valuation.get("threshold_price")
     conclusion = valuation.get("conclusion")
-    distance = (
-        (float(price) / float(threshold) - 1.0) * 100.0
-        if price is not None and threshold is not None and threshold > 0 else None
-    )
-    if conclusion == "candidate_buy_point":
-        headline, reason = "候选买点", "现价不高于买点线（悲观价值）。"
-    elif conclusion == "wait":
-        headline, reason = "等待", "现价高于买点线、不高于乐观价值。"
-    elif conclusion == "avoid":
-        headline, reason = "回避", "现价高于乐观价值，按规则判回避。"
-    else:
-        headline, reason = "无法判断", "银行数据不完整，暂不给正式结论。"
+    distance = ((float(price) / float(threshold) - 1.0) * 100.0
+                if price is not None and threshold is not None and threshold > 0 else None)
+    headline, reason = FORMAL_HEADLINES[conclusion]
     indicator = basics["indicator"]
     pb_text = f"{basics['pb']:.2f} 倍" if basics["pb"] is not None else "—"
     return [
@@ -380,17 +382,14 @@ def _bank_formal_lines(
         f"**结论：{headline}** — {reason}",
         _market_bet_line(reverse, valuation),
         "",
-        f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元"
-        f"｜距买点线 {pct_number(distance)}",
+        f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元｜距买点线 {pct_number(distance)}",
         *([service.market.batch.report_note(code)] if service.market.batch.report_note(code) else []),
         f"正式结论（{POLICY_NAME}，{POLICY_APPROVAL}）",
         f"提示：{BANK_VALUATION_REVIEW_NOTE}。",
         "关键指标："
-        f"市净率 {pb_text}｜"
-        f"股息率 {pct(basics['dividend_yield'])}｜"
-        f"不良率 {indicator.get('npl_ratio') or '—'}%｜拨备覆盖率 "
-        f"{indicator.get('provision_coverage') or '—'}%｜核心一级 "
-        f"{indicator.get('core_tier1_ratio') or '—'}%",
+        f"市净率 {pb_text}｜股息率 {pct(basics['dividend_yield'])}｜"
+        f"不良率 {indicator.get('npl_ratio') or '—'}%｜拨备覆盖率 {indicator.get('provision_coverage') or '—'}%｜"
+        f"核心一级 {indicator.get('core_tier1_ratio') or '—'}%",
         "市净率口径：普通股口径 = 价格 ÷ 每股净资产；"
         "每股净资产 =（归母净资产 − 其他权益工具）÷ 股本（与银行 v2.2 估值同口径）。",
         *_v22_number_lines(valuation),
@@ -493,33 +492,52 @@ def bank_pool_condition_lines(service, code: str) -> list[str]:
     return lines
 
 
+def _undetermined_reason_lines(valuation: dict[str, Any]) -> list[str]:
+    """池内银行无法判断时写明原因（如悲观档正常化后不盈利，买点线不存在）。"""
+    reasons = [str(reason) for reason in valuation.get("reasons") or []]
+    return [f"无法判断原因：{'；'.join(reasons)}"] if reasons else []
+
+
 def _bank_value_only_lines(
     service, code: str, basics: dict[str, Any], reverse: ImpliedImpairment
 ) -> list[str]:
-    """非正式结论（不在银行池或数据不完整）：只给公开指标与 v2.2 价值数字。"""
+    """非正式结论（不在银行池、数据不完整或价值不可解释）：只给公开指标与 v2.2 价值数字。"""
     valuation = basics["valuation"]
     in_pool = basics["in_pool"]
     if not in_pool:
         conclusion_text = "池外，不给正式结论（银行池外只展示价值数字与敏感度）。"
-    else:
+        why_text = "为什么：非银行池未通过银行池规则，只展示公开指标与 v2.2 价值数字，不给买卖结论。"
+    elif not valuation.get("data_complete"):
         conclusion_text = "银行数据不完整，暂不给正式结论。"
+        why_text = "为什么：银行证据不齐全或周期数据不足，只展示公开指标与 v2.2 价值数字，不给买卖结论。"
+    else:
+        conclusion_text = "银行价值不可解释，暂不给正式结论。"
+        why_text = "为什么：银行估值按现行规则算不出可解释的价值，只展示公开指标与 v2.2 价值数字，不给买卖结论。"
+    pb = basics["pb"]
     return [
         type_line(classify_company_type(code, service.pool_sets)),
         hint_line(),
         "",
         f"**结论：无法判断** — {conclusion_text}",
+        *(_undetermined_reason_lines(valuation) if in_pool else []),
         _market_bet_line(reverse, valuation),
         *([f"提示：{BANK_VALUATION_REVIEW_NOTE}。"] if in_pool else []),
         "",
         f"是否在银行池：{'是' if in_pool else '否'}（银行池共 {len(service.pool_sets['bank'])} 家）"
         f"｜现价 {money(basics['price'])} 元（{basics['price_date'] or '日期未知'}）",
-        *_bank_metrics_lines(basics),
+        f"关键指标：市净率 {pb:.2f} 倍" if pb is not None else "关键指标：市净率 —",
+        "市净率口径：普通股口径 = 价格 ÷ 每股净资产；每股净资产 =（归母净资产 − 其他权益工具）÷ 股本"
+        + ("（与银行 v2.2 估值同口径）。" if pb is not None else "；该行普通股每股净资产缺失，市净率暂不展示。"),
+        f"股息率 {pct(basics['dividend_yield'])}｜净资产收益率 {pct(basics['roe'])}"
+        f"｜不良率 {basics['npl'] if basics['npl'] is not None else '—'}%"
+        f"｜拨备覆盖率 {basics['provision'] if basics['provision'] is not None else '—'}%"
+        f"｜核心一级 {basics['cet1'] if basics['cet1'] is not None else '—'}%",
         *_v22_number_lines(valuation),
         bank_history.one_line(code),
-        "为什么：非银行池未通过银行池规则，只展示公开指标与 v2.2 价值数字，不给买卖结论。",
+        why_text,
         *bank_pool_condition_lines(service, code),
         f"它是什么：{'银行池成员' if in_pool else '银行（不在银行池）'}｜所有制 {basics['ownership']}"
-        f"｜周期属性 {cycle_text('bank')}｜等级 —（非银行池不评等级）",
+        f"｜周期属性 {cycle_text('bank')}｜{'等级 B（银行池最高等级）' if in_pool else '等级 —（非银行池不评等级）'}",
         "局限：关注类：暂无结构化数据；信用减值含非贷款资产减值，结果偏保守；报表坏账可能低估；只能前向验证。",
         f"来源与日期：行情 腾讯财经（{basics['price_date'] or '—'}）；财务 东方财富 2025 年报 / 2026 三季报；"
         f"{POLICY_NAME}（{POLICY_APPROVAL}）。",

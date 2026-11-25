@@ -189,13 +189,9 @@ def _cycle_metrics(rows: list[dict[str, Any]], policy: dict[str, Any]) -> Credit
         average_cost=sum(values) / len(values) if values else None,
         worst_three_cost=_consecutive_average(values, int(node["worst_years"]), pick="worst"),
         best_three_cost=_consecutive_average(values, int(node["best_years"]), pick="best"),
-        latest=latest,
-        average_loans=average_loans,
-        ppop=ppop,
-        tax_rate=tax_rate,
-        parent_ratio=parent_ratio,
-        missing=tuple(missing),
-        insufficient=len(values) < int(node["min_years"]),
+        latest=latest, average_loans=average_loans, ppop=ppop,
+        tax_rate=tax_rate, parent_ratio=parent_ratio,
+        missing=tuple(missing), insufficient=len(values) < int(node["min_years"]),
     )
 
 
@@ -245,11 +241,14 @@ def _rates(policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str,
 
 def _value_at(adjusted_bvps: float | None, roe: float | None, k: float, g: float,
               years: int) -> float | None:
-    """剩余收益模型：回报高于资金成本时才假设超额回报回落，回报低时不假设回升（修订 1）。"""
-    if adjusted_bvps is None or roe is None or k <= g:
+    """剩余收益模型（草案修订 2）：只有正的超额回报按回落期逐年回落；
+    0 < ROE ≤ k 时价值 ＝ 调整后每股净资产 × ROE ÷ k（增长不计价值）；ROE ≤ 0 不给价。"""
+    if adjusted_bvps is None or roe is None:
+        return None
+    if roe <= 0:
         return None
     if roe <= k:
-        return adjusted_bvps * (roe - g) / (k - g)
+        return adjusted_bvps * roe / k
     if years <= 0:
         return None
     excess = roe - k
@@ -287,29 +286,37 @@ def _sensitivities(policy: dict[str, Any], equity_policy: EquityPolicy, macro: d
     return values
 
 
+def _value_missing_reasons(
+    roes: dict[str, float | None], values: dict[str, float | None]
+) -> list[str]:
+    """价值缺失的原因：正常化 ROE ≤ 0 的档位不给价，其余写价值算不出；悲观档缺失就没有买点线。"""
+    reasons = [
+        f"{label}正常化后不盈利，不给价"
+        if roes.get(name) is not None and roes[name] <= 0 else f"{label}价值算不出"
+        for name, label in (("pessimistic", "悲观档"), ("base", "基准档"), ("optimistic", "乐观档"))
+        if values.get(name) is None
+    ]
+    if values.get("pessimistic") is None:
+        reasons.append("买点线不存在")
+    return reasons
+
+
 def _eligibility(inputs: BankValuationInputs, cycle: CreditCycle, values: dict[str, float | None],
-                 price: float | None, policy: dict[str, Any]) -> tuple[bool, list[str]]:
+                 roes: dict[str, float | None], price: float | None,
+                 policy: dict[str, Any]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
-    eligible = True
     if not inputs.in_bank_pool:
-        eligible = False
         reasons.append("不在已批准银行池（银行池 11 家）")
     if not inputs.data_complete:
-        eligible = False
         reasons.append("银行证据不齐全")
     if cycle.insufficient:
-        eligible = False
         reasons.append(f"周期数据不足（可用 {len(cycle.costs)} 年，至少 {policy['parameters']['credit_cost']['min_years']} 年）")
     if inputs.loss_years_7 is None or inputs.loss_years_7 > int(policy["eligibility"]["max_loss_years_7"]):
-        eligible = False
         reasons.append("最近 7 年有亏损")
-    if any(values.get(name) is None for name in ("pessimistic", "base", "optimistic")):
-        eligible = False
-        reasons.append("三档价值算不出，无法解释")
+    reasons.extend(_value_missing_reasons(roes, values))
     if price is None:
-        eligible = False
         reasons.append("缺现价")
-    return eligible, reasons
+    return not reasons, reasons
 
 
 def _conclusion(eligible: bool, price: float | None, pessimistic: float | None,
@@ -337,8 +344,7 @@ def _cycle_output(cycle: CreditCycle) -> dict[str, Any]:
         "best_three_credit_cost": cycle.best_three_cost,
         "latest_year": int(latest["fiscal_year"]) if latest else None,
         "ppop": cycle.ppop,
-        "tax_rate": cycle.tax_rate,
-        "parent_ratio": cycle.parent_ratio,
+        "tax_rate": cycle.tax_rate, "parent_ratio": cycle.parent_ratio,
         "average_loans": cycle.average_loans,
         "latest_npl": _number(latest, "npl"),
         "latest_overdue": _number(latest, "overdue_loans"),
@@ -354,14 +360,10 @@ def _bank_derived(inputs: BankValuationInputs, policy: dict[str, Any],
     common_equity = _common_equity(inputs)
     gap, gap_missing = _provision_gap(cycle, policy)
     corporate_tax = float(node["provision_gap"]["corporate_tax_rate"])
-    adjusted_equity = (
-        common_equity - gap * (1.0 - corporate_tax)
-        if common_equity is not None and gap is not None else None
-    )
-    adjusted_bvps = (
-        adjusted_equity / inputs.shares
-        if adjusted_equity is not None and inputs.shares not in (None, 0) else None
-    )
+    adjusted_equity = (common_equity - gap * (1.0 - corporate_tax)
+                       if common_equity is not None and gap is not None else None)
+    adjusted_bvps = (adjusted_equity / inputs.shares
+                     if adjusted_equity is not None and inputs.shares not in (None, 0) else None)
     normalized_profit = {
         name: _normalized_profit(cycle, cost)
         for name, cost in (("base", cycle.average_cost),
@@ -392,8 +394,7 @@ def value_bank(
     rf, erp, premium_value, k = _rates(policy, equity_policy, macro, premium)
     node = policy["parameters"]
     g = min(float(node["growth"]["base"]), rf)
-    years = int(node["excess_return_falloff"]["years"]
-                if falloff_years is None else falloff_years)
+    years = int(node["excess_return_falloff"]["years"] if falloff_years is None else falloff_years)
     cycle = _cycle_metrics(_cycle_rows().get(inputs.code, []), policy)
     derived = _bank_derived(inputs, policy, cycle)
     adjusted_bvps = derived["adjusted_bvps"]
@@ -403,20 +404,16 @@ def value_bank(
     pessimistic = values["pessimistic"]
     optimistic = values["optimistic"]
     falloff_applicable = roes["base"] is not None and roes["base"] > k
-    eligible, reasons = _eligibility(inputs, cycle, values, inputs.price, policy)
+    eligible, reasons = _eligibility(inputs, cycle, values, roes, inputs.price, policy)
     if adjusted_bvps is None:
         reasons.extend(derived["provision_gap_missing"]
                        or ("普通股净资产缺失，算不出调整后净资产",))
         eligible = False
-    pb_current = (
-        inputs.price / inputs.bvps
-        if inputs.price is not None and inputs.bvps not in (None, 0) else None
-    )
+    pb_current = (inputs.price / inputs.bvps
+                  if inputs.price is not None and inputs.bvps not in (None, 0) else None)
     implicit_g = float(node["implicit_return"]["growth"])
-    implicit = (
-        implicit_g + (roes["base"] - implicit_g) / pb_current
-        if roes["base"] is not None and pb_current not in (None, 0) and pb_current > 0 else None
-    )
+    implicit = (implicit_g + (roes["base"] - implicit_g) / pb_current
+                if roes["base"] is not None and pb_current not in (None, 0) and pb_current > 0 else None)
     return {
         "code": inputs.code,
         "name": inputs.name,

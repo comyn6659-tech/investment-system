@@ -390,8 +390,12 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        assert conclusion in labels, (code, conclusion)
-        assert f"**结论：{labels[conclusion]}**" in text, (code, text[:80])
+        if conclusion == "undetermined":
+            # 正常化 ROE ≤ 0 的档位不给价；悲观档不给价时买点线不存在（草案修订 2）。
+            assert "买点线不存在" in text and "无法判断原因" in text, (code, text[:80])
+        else:
+            assert conclusion in labels, (code, conclusion)
+            assert f"**结论：{labels[conclusion]}**" in text, (code, text[:80])
         assert "银行专用估值政策 v2.2" in text
 
 
