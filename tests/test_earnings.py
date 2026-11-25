@@ -251,3 +251,80 @@ def test_applied_seasons_reads_current_snapshot_manifest(tmp_path):
     assert "2026-interim" in seasons and "2026-q3" in seasons
     assert seasons == sorted(seasons, key=lambda value: (value[:4], {"interim": 0, "q3": 1}[value[5:]]))
     assert all(item["snapshot_id"] == "(dry-run)" for item in result["snapshots"])
+# --- 结论变化：银行估值草案期间不写正式账本 --------------------------------
+def _old_formal(code: str, *, instrument: str, policy_version: str) -> dict:
+    from engine.ledger.conclusions import ConclusionRecord
+
+    return ConclusionRecord(
+        instrument_id=instrument,
+        code=code,
+        analysis_date="2026-11-14",
+        policy_version=policy_version,
+        policy_digest="digest",
+        snapshot_id="snap-old",
+        price=100.0,
+        price_date="2026-11-13",
+        values={"pessimistic": 80.0, "base": 100.0, "optimistic": 120.0},
+        grade="A",
+        margin_of_safety=0.2,
+        conclusion="wait",
+        binding_condition="安全边际",
+        recorded_at="2026-11-14T12:00:00+08:00",
+    )
+
+
+def test_conclusion_step_skips_bank_ledger_while_bank_policy_is_draft(tmp_path, monkeypatch):
+    """每日更新的结论步骤：银行政策未批准时不重跑、不写银行账本，个股照常。"""
+    from datetime import date
+
+    from engine.ledger.conclusions import ConclusionLedger
+    from engine.monitor import conclusions as conclusions_module
+    from engine.valuation.market import MarketContext
+
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    ledger = ConclusionLedger(ledger_path)
+    ledger.append([
+        _old_formal("600036", instrument="EQUITY:600036.SH", policy_version="bank-valuation-v2.1"),
+        _old_formal("600519", instrument="EQUITY:600519.SH", policy_version="equity-policy-v1.1"),
+    ])
+    before = len(ledger.load())
+
+    def fake_stock(code: str, **kwargs) -> dict:
+        return {
+            "record": {
+                "instrument_id": "EQUITY:600519.SH", "code": "600519", "snapshot_id": "snap-new",
+                "price": 90.0, "price_as_of": "2026-11-17",
+                "values": {"pessimistic": 85.0, "base": 110.0, "optimistic": 130.0},
+                "grade": {"grade": "A", "margin_of_safety": 0.2}, "status": "complete",
+                "trial_conclusion": {"conclusion": "candidate_buy_point",
+                                     "thresholds": {"binding_condition_text": "安全边际"}},
+                "reason_codes": [],
+            },
+            "block": {"conclusion": "candidate_buy_point"},
+        }
+
+    def fake_bank(code: str, **kwargs) -> dict:
+        return {"conclusion": "candidate_buy_point", "name": "招商银行", "values": {}}
+
+    monkeypatch.setattr(conclusions_module, "evaluate_equity", fake_stock)
+    monkeypatch.setattr(conclusions_module, "bank_valuation_for", fake_bank)
+    store = MonitoringStore(tmp_path)
+    result = conclusions_module.refresh_conclusions(
+        market=MarketContext(use_live_quotes=False),
+        analysis_date=date(2027, 5, 6),
+        ledger_path=ledger_path,
+        bank_codes={"600036"},
+        store=store,
+        now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
+    )
+    rows = ledger.load()
+    # 个股照常追加一条；银行一行不加（仍只有原来的两条）。
+    assert len(rows) == before + 1
+    assert rows[-1]["code"] == "600519"
+    assert sum(1 for row in rows if row["code"] == "600036") == 1
+    assert result["changed"] == 1
+    assert result["bank_skipped"]["count"] == 1
+    assert "独立审查未通过" in result["bank_skipped"]["reason"]
+    assert not any(item["code"] == "600036" for item in result["changes"])
+    assert not any("600036" in str(item.get("detail", "")) for item in store.changes())
+

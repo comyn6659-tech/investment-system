@@ -446,14 +446,20 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v22_enabled(project_root):
-    approved = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.2.json").read_text(encoding="utf-8"))
-    assert approved["status"] == "approved" and approved["approved"] is True
+def test_bank_valuation_v22_is_draft_and_ask_gives_no_value(project_root):
+    """v2.2 未通过独立审查：政策是草案，问答不给银行正式结论，也不展示 v2.2 数字。"""
+    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.2.json").read_text(encoding="utf-8"))
+    assert policy["status"] == "draft_unapproved" and policy["approved"] is False
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     payload = json.loads(run.stdout)
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
+    assert payload["data"]["conclusion"] == "undetermined"
+    assert "银行估值重做中，暂不给价值与结论" in payload["markdown"]
+    for term in ("三档价值", "距买点线", "敏感度（基准价值）", "市场在赌什么",
+                 "正常化净资产收益率", "拨备缺口"):
+        assert term not in payload["markdown"], term
 
 def test_index_and_etf_names_resolve_to_out_of_scope():
     service = _service()

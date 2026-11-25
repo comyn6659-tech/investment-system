@@ -15,7 +15,12 @@ from typing import Any, Callable, Collection, Mapping
 
 from engine.clock import now as clock_now
 from engine.ledger.conclusions import ConclusionLedger
-from engine.ledger.records import record_bank, record_equity
+from engine.ledger.records import (
+    BANK_FORMAL_PAUSED_REASON,
+    bank_formal_enabled,
+    record_bank,
+    record_equity,
+)
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.notify import NotifyResult, notify
 from engine.valuation.bank import valuation_for as bank_valuation_for
@@ -142,14 +147,22 @@ def _recheck_latest(
     analysis_date: date,
     ledger_path: Path,
     bank_codes: Collection[str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """逐家重跑正式结论；返回（结论变化的公司、出错的公司），单家失败不阻断。"""
+    bank_formal: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """逐家重跑正式结论；返回（结论变化的公司、出错的公司、跳过的银行）。
+
+    银行估值政策未批准时，银行正式结论不重跑、不写账本，只在结果里记原因。
+    """
     banks = set(bank_codes)
     changes: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    skipped_banks: list[str] = []
     for _instrument, record in sorted(latest.items()):
         code = str(record.get("code") or "").zfill(6)
         old = str(record.get("conclusion") or "")
+        if code in banks and not bank_formal:
+            skipped_banks.append(code)
+            continue
         try:
             if code in banks:
                 item = _bank_change(
@@ -172,7 +185,7 @@ def _recheck_latest(
             continue
         item["name"] = market.batch.name_for(code)
         changes.append(item)
-    return changes, errors
+    return changes, errors, skipped_banks
 
 
 def refresh_conclusions(
@@ -197,7 +210,8 @@ def refresh_conclusions(
     latest = formal_latest(ledger_path)
     if not latest:
         return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
-    changes, errors = _recheck_latest(
+    bank_formal = bank_formal_enabled()
+    changes, errors, skipped_banks = _recheck_latest(
         latest,
         market=market,
         policy=load_equity_policy(POLICY_PATH),
@@ -205,6 +219,7 @@ def refresh_conclusions(
         analysis_date=analysis_date,
         ledger_path=ledger_path,
         bank_codes=bank_codes,
+        bank_formal=bank_formal,
     )
 
     entries: list[dict[str, Any]] = []
@@ -240,6 +255,11 @@ def refresh_conclusions(
         "changes": [
             {"code": item["code"], "old": item["old"], "new": item["new"]} for item in changes
         ],
+        "bank_skipped": {
+            "count": len(skipped_banks),
+            "codes": skipped_banks,
+            "reason": "" if bank_formal else BANK_FORMAL_PAUSED_REASON,
+        },
         "errors": errors,
         "added_changes": added_changes,
         "notifications": [item.__dict__ for item in notifications],

@@ -1,18 +1,19 @@
-"""银行卡片：银行数据读取、银行专用估值取数、卡片文字；所有函数第一个参数是服务对象。
+"""银行卡片：银行专用估值与报表事实排成文字；所有函数第一个参数是服务对象。
 
-结论由 engine/valuation/bank.py 算，记账由 engine/ledger/records.py 写，本模块只把结果排成文字。
+结论由 engine/valuation/bank.py 算，记账由 engine/ledger/records.py 写；
+银行数据读取见 engine/app/bank_data.py。银行估值政策未批准（草案）时卡片只展示
+报表事实（市净率、ROE、不良率、拨备覆盖率、股息率、核心一级），不展示 v2.2 的
+价值、买点线、敏感度与「市场在赌什么」，也不写正式账本。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from engine.app.bank_data import bank_basics, bank_inputs
 from engine.app.cards import help_card
-from engine.app.company_type import (
-    classify as classify_company_type,
-    hint_line,
-    type_line,
-)
+from engine.app.company_type import classify as classify_company_type
+from engine.app.company_type import hint_line, type_line
 from engine.app.formatting import (
     BANK_VALUATION_REVIEW_NOTE,
     money,
@@ -21,20 +22,11 @@ from engine.app.formatting import (
     plain_condition_label,
 )
 from engine.app.intent import Intent
-from engine.app.paths import (
-    BANK_INDICATORS,
-    BANK_INPUTS,
-    BANK_OWNERSHIP,
-    BANK_SNAPSHOT,
-)
 from engine.app.plain import cycle_text
 from engine.app.resolve import Target
 from engine.app.stock_cards import company_result, stock_card
-from engine.ledger.records import record_bank
-from engine.pools import read_table
+from engine.ledger.records import bank_formal_enabled, record_bank
 from engine.valuation import bank as bank_history
-from engine.valuation.bank import valuation_for as bank_valuation_for
-from engine.valuation.numbers import to_float
 from engine.valuation.reverse import ImpliedImpairment, bank_reverse
 
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
@@ -46,10 +38,16 @@ FORMAL_HEADLINES = {
 MARKET_BET_PREFIX = "市场在赌什么："
 NO_PRICE_TEXT = "正常化后不盈利，不给价"
 POLICY_NAME = "银行专用估值政策 v2.2"
-POLICY_APPROVAL = "2026-11-25 起用；股东决定直接替换，AI 审查后确认"
+POLICY_APPROVED_TEXT = "已批准"
+BANK_PENDING_CONCLUSION = "银行估值重做中，暂不给价值与结论"
+BANK_PENDING_NOTE = (
+    "说明：银行估值 v2.2 草案 2026-11-25 独立审查未通过，按修订 3 重做；"
+    "重做并审查通过前只展示报表事实，不展示价值、买点线与敏感度。"
+)
 
 
 def is_bank(service, target: Target | None) -> bool:
+    """代码在银行池、有银行估值输入，或行业名带「银行」。"""
     if target is None:
         return False
     if target.code in service.pool_sets["bank"]:
@@ -58,137 +56,6 @@ def is_bank(service, target: Target | None) -> bool:
         return True
     industry = service.market.batch.industry_for(target.code)
     return "银行" in (industry or "")
-
-
-def bank_equity(service, code: str) -> float | None:
-    if not hasattr(service, "_bank_balance"):
-        service._bank_balance = {
-            str(row["SECURITY_CODE"]).zfill(6): row
-            for row in read_table(BANK_SNAPSHOT / "balance-2025.csv.gz")
-        }
-    row = service._bank_balance.get(code) or {}
-    value = row.get("TOTAL_PARENT_EQUITY")
-    try:
-        return float(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
-
-
-def bank_indicator(service, code: str) -> dict[str, Any]:
-    if not hasattr(service, "_bank_indicator_rows"):
-        grouped: dict[str, list[dict]] = {}
-        for row in read_table(BANK_INDICATORS):
-            grouped.setdefault(str(row.get("code")).zfill(6), []).append(row)
-        latest: dict[str, dict] = {}
-        fill_fields = ("npl_ratio", "provision_coverage", "core_tier1_ratio")
-        for key, items in grouped.items():
-            items.sort(key=lambda row: str(row.get("report_date") or ""))
-            current = dict(items[-1])
-            for field in fill_fields:
-                if current.get(field) not in (None, ""):
-                    continue
-                for previous in reversed(items[:-1]):
-                    if previous.get(field) not in (None, ""):
-                        current[field] = previous[field]
-                        current[f"{field}_fallback_date"] = previous.get("report_date")
-                        break
-            latest[key] = current
-        service._bank_indicator_rows = latest
-    return service._bank_indicator_rows.get(code) or {}
-
-
-def bank_ownership(service, code: str) -> str | None:
-    if not hasattr(service, "_bank_ownership_map"):
-        service._bank_ownership_map = {
-            str(row["code"]).zfill(6): str(row.get("ownership") or "")
-            for row in read_table(BANK_OWNERSHIP)
-        }
-    return service._bank_ownership_map.get(code)
-
-
-def bank_inputs(service) -> dict[str, dict]:
-    import csv
-    import gzip
-
-    if not hasattr(service, "_bank_rows"):
-        with gzip.open(BANK_INPUTS, "rt", encoding="utf-8") as handle:
-            service._bank_rows = {str(row["code"]).zfill(6): row for row in csv.DictReader(handle)}
-    return service._bank_rows
-
-
-def _bank_equity_basis(service, code: str, inputs: dict | None) -> tuple[float | None, str]:
-    """归属母公司净资产；缺年报数时按「净利润 ÷ 加权 ROE」推算并注明口径。"""
-    equity = bank_equity(service, code)
-    if equity is not None or not inputs:
-        return equity, "2025 年报归母净资产"
-    net_profit = to_float(inputs.get("base_net_profit"))
-    roe = to_float(inputs.get("roe_latest"))
-    if net_profit is None or roe is None or roe <= 0:
-        return None, "2025 年报归母净资产"
-    return net_profit / roe, "2025 归母净利润 ÷ 加权净资产收益率推算"
-
-
-def _bank_return_metrics(
-    inputs: dict | None, *, price: float | None, shares: float | None
-) -> tuple[float | None, float | None]:
-    """股息率与最新 ROE：输入不全就留空，不做近似，也不吞掉说不清的错误。"""
-    dividend_yield = None
-    roe = None
-    if not inputs:
-        return dividend_yield, roe
-    net_profit = to_float(inputs.get("base_net_profit"))
-    payout = to_float(inputs.get("payout_3y"))
-    if net_profit is None or payout is None:
-        return dividend_yield, roe
-    roe = to_float(inputs.get("roe_latest"))
-    if price and shares:
-        dividend_yield = (net_profit / shares) * payout / price
-    return dividend_yield, roe
-
-
-def _bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[str, Any]:
-    """一张卡片要用的全部银行数字：价格、股本、净资产、v2.2 估值、市净率、股息率与关键指标。"""
-    quote = service.market.quote_for(code)
-    price = quote.get("price") or (float(inputs["price"]) if inputs and inputs.get("price") else None)
-    price_date = quote.get("price_date") or (inputs.get("price_date") if inputs else None)
-    shares = (
-        float(inputs["shares"])
-        if inputs and inputs.get("shares")
-        else service.market.batch.shares_for(code)
-    )
-    equity, equity_basis = _bank_equity_basis(service, code, inputs)
-    dividend_yield, roe = _bank_return_metrics(inputs, price=price, shares=shares)
-    valuation = bank_valuation_for(code, price=price, price_date=price_date)
-    bank_row = service.pool_rows["bank"].get(code) or {}
-    indicator = bank_indicator(service, code)
-    ownership = (
-        bank_ownership(service, code)
-        or bank_row.get("ownership")
-        or service.ownership.get(code)
-        or "未标记"
-    )
-    return {
-        "inputs": inputs,
-        "in_pool": in_pool,
-        "price": price,
-        "price_date": price_date,
-        "shares": shares,
-        "equity": equity,
-        "equity_basis": equity_basis,
-        "valuation": valuation,
-        "bvps": (valuation or {}).get("bvps") or to_float((inputs or {}).get("bvps")),
-        "pb": (
-            price / float((valuation or {}).get("bvps"))
-            if price is not None and (valuation or {}).get("bvps") else None
-        ),
-        "dividend_yield": dividend_yield,
-        "roe": roe,
-        "indicator": indicator,
-        "npl": indicator.get("npl_ratio") or bank_row.get("npl_ratio"),
-        "provision": indicator.get("provision_coverage") or bank_row.get("provision_coverage"),
-        "cet1": indicator.get("core_tier1_ratio") or bank_row.get("core_tier1_ratio"),
-        "ownership": ownership,
-    }
 
 
 def _provision_gap_text(valuation: dict[str, Any]) -> str:
@@ -361,11 +228,42 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
     ]
 
 
+def _indicator_facts_line(basics: dict[str, Any]) -> str:
+    """报表事实一行：股息率、ROE、不良率、拨备覆盖率、核心一级。"""
+    return (
+        f"股息率 {pct(basics['dividend_yield'])}｜净资产收益率 {pct(basics['roe'])}"
+        f"｜不良率 {basics['npl'] if basics['npl'] is not None else '—'}%"
+        f"｜拨备覆盖率 {basics['provision'] if basics['provision'] is not None else '—'}%"
+        f"｜核心一级 {basics['cet1'] if basics['cet1'] is not None else '—'}%"
+    )
+
+
+def _pb_rule_line(basics: dict[str, Any]) -> str:
+    """市净率口径：只有口径，不引用 v2.2。"""
+    pb = basics["pb"]
+    return (
+        "市净率口径：普通股口径 = 价格 ÷ 每股净资产；"
+        "每股净资产 =（归母净资产 − 其他权益工具）÷ 股本"
+        + ("。" if pb is not None else "；该行普通股每股净资产缺失，市净率暂不展示。")
+    )
+
+
+def _fact_detail_lines(basics: dict[str, Any]) -> list[str]:
+    """--detail：报表事实（股本、归母净资产、派息率），不含 v2.2 中间数。"""
+    inputs = basics["inputs"]
+    return [
+        f"- 总股本：{basics['shares']:,.0f}" if basics["shares"] else "- 总股本：—",
+        f"- 快照 2025 年报归母净资产（仅参考）：{basics['equity']:,.0f} 元（{basics['equity_basis']}）"
+        if basics["equity"] else "- 快照 2025 年报归母净资产（仅参考）：—",
+        f"- 近 3 年派息率：{float(inputs['payout_3y']):.1%}" if inputs and inputs.get("payout_3y") else "- 近 3 年派息率：—",
+    ]
+
+
 def _bank_formal_lines(
     service, code: str, valuation: dict[str, Any], basics: dict[str, Any],
     reverse: ImpliedImpairment,
 ) -> list[str]:
-    """银行池正式结论卡片的正文（结论、价格、指标、v2.2 数字、来源）。"""
+    """银行池正式结论卡片的正文（结论、价格、指标、v2.2 数字、来源）。仅在政策已批准时使用。"""
     price = valuation.get("price")
     price_date = valuation.get("price_date")
     threshold = valuation.get("threshold_price")
@@ -384,7 +282,7 @@ def _bank_formal_lines(
         "",
         f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元｜距买点线 {pct_number(distance)}",
         *([service.market.batch.report_note(code)] if service.market.batch.report_note(code) else []),
-        f"正式结论（{POLICY_NAME}，{POLICY_APPROVAL}）",
+        f"正式结论（{POLICY_NAME}，{POLICY_APPROVED_TEXT}）",
         f"提示：{BANK_VALUATION_REVIEW_NOTE}。",
         "关键指标："
         f"市净率 {pb_text}｜股息率 {pct(basics['dividend_yield'])}｜"
@@ -398,7 +296,7 @@ def _bank_formal_lines(
         f"它是什么：银行池成员｜所有制 {basics['ownership']}｜周期属性 {cycle_text('bank')}｜等级 B（银行池最高等级）",
         "局限：关注类：暂无结构化数据；信用减值含非贷款资产减值，结果偏保守；报表坏账可能低估；只能前向验证。",
         f"来源与日期：行情 腾讯财经（{price_date or '—'}）；财务 东方财富 2025 年报 / 2026 三季报；"
-        f"{POLICY_NAME}（{POLICY_APPROVAL}）。",
+        f"{POLICY_NAME}（{POLICY_APPROVED_TEXT}）。",
         "不构成投资建议。",
     ]
 
@@ -406,15 +304,11 @@ def _bank_formal_lines(
 def _detail_lines(
     basics: dict[str, Any], valuation: dict[str, Any], reverse: ImpliedImpairment
 ) -> list[str]:
-    """--detail：共享的银行明细（股本、净资产、派息、v2.2 中间数、反推）。"""
-    inputs = basics["inputs"]
+    """--detail：共享的银行明细（报表事实、v2.2 中间数、反推）。"""
     return [
         "",
         "【详情】",
-        f"- 总股本：{basics['shares']:,.0f}" if basics["shares"] else "- 总股本：—",
-        f"- 快照 2025 年报归母净资产（仅参考）：{basics['equity']:,.0f} 元（{basics['equity_basis']}）"
-        if basics["equity"] else "- 快照 2025 年报归母净资产（仅参考）：—",
-        f"- 近 3 年派息率：{float(inputs['payout_3y']):.1%}" if inputs and inputs.get("payout_3y") else "- 近 3 年派息率：—",
+        *_fact_detail_lines(basics),
         *_valuation_detail_lines(valuation),
         *_reverse_detail_lines(reverse),
     ]
@@ -428,6 +322,7 @@ def bank_formal_card(
     *,
     detail: bool = False,
 ) -> dict[str, Any]:
+    """银行池正式结论卡片；只在银行估值政策已批准时调用。"""
     code = target.code
     reverse = bank_reverse(valuation)
     lines = _bank_formal_lines(service, code, valuation, basics, reverse)
@@ -492,16 +387,66 @@ def bank_pool_condition_lines(service, code: str) -> list[str]:
     return lines
 
 
-def _undetermined_reason_lines(valuation: dict[str, Any]) -> list[str]:
-    """池内银行无法判断时写明原因（如悲观档正常化后不盈利，买点线不存在）。"""
-    reasons = [str(reason) for reason in valuation.get("reasons") or []]
-    return [f"无法判断原因：{'；'.join(reasons)}"] if reasons else []
+def _bank_fact_lines(service, code: str, basics: dict[str, Any]) -> list[str]:
+    """草案未批准时的银行卡片：只展示报表事实，不展示 v2.2 价值、买点线与「市场在赌什么」。"""
+    in_pool = basics["in_pool"]
+    pb = basics["pb"]
+    return [
+        type_line(classify_company_type(code, service.pool_sets)),
+        hint_line(),
+        "",
+        f"**结论：{BANK_PENDING_CONCLUSION}** — 只展示报表事实，不作买卖依据。",
+        *([f"提示：{BANK_VALUATION_REVIEW_NOTE}。"] if in_pool else []),
+        "",
+        f"是否在银行池：{'是' if in_pool else '否'}（银行池共 {len(service.pool_sets['bank'])} 家）"
+        f"｜现价 {money(basics['price'])} 元（{basics['price_date'] or '日期未知'}）",
+        f"关键指标：市净率 {pb:.2f} 倍" if pb is not None else "关键指标：市净率 —",
+        _pb_rule_line(basics),
+        _indicator_facts_line(basics),
+        *bank_pool_condition_lines(service, code),
+        f"它是什么：{'银行池成员' if in_pool else '银行（不在银行池）'}｜所有制 {basics['ownership']}"
+        f"｜周期属性 {cycle_text('bank')}｜{'等级 B（银行池最高等级）' if in_pool else '等级 —（非银行池不评等级）'}",
+        "局限：关注类：暂无结构化数据；报表坏账可能低估；只能前向验证。",
+        BANK_PENDING_NOTE,
+        f"来源与日期：行情 腾讯财经（{basics['price_date'] or '—'}）；财务 东方财富 2025 年报 / 2026 三季报。",
+        "不构成投资建议。",
+    ]
+
+
+def _undetermined_card_data(service, code: str, basics: dict[str, Any]) -> dict[str, Any]:
+    """没有正式结论的银行卡片 data：结论为无法判断，只带报表事实。"""
+    return {
+        "code": code,
+        "conclusion": "undetermined",
+        "company_type": classify_company_type(code, service.pool_sets),
+        "in_bank_pool": basics["in_pool"],
+        "pb": basics["pb"],
+        "dividend_yield": basics["dividend_yield"],
+        "roe": basics["roe"],
+        "npl": basics["npl"],
+        "provision": basics["provision"],
+        "cet1": basics["cet1"],
+        "ownership": basics["ownership"],
+    }
+
+
+def _bank_fact_card(
+    service, code: str, basics: dict[str, Any], *, detail: bool
+) -> dict[str, Any]:
+    """草案未批准时的银行卡片结果；data 里结论为无法判断，不含任何 v2.2 数字。"""
+    lines = _bank_fact_lines(service, code, basics)
+    if detail:
+        lines += ["", "【详情】", *_fact_detail_lines(basics)]
+    return {
+        "markdown": "\n".join(lines),
+        "data": _undetermined_card_data(service, code, basics),
+    }
 
 
 def _bank_value_only_lines(
     service, code: str, basics: dict[str, Any], reverse: ImpliedImpairment
 ) -> list[str]:
-    """非正式结论（不在银行池、数据不完整或价值不可解释）：只给公开指标与 v2.2 价值数字。"""
+    """政策已批准时的非正式结论（不在银行池或数据不完整）：只给公开指标与 v2.2 价值数字。"""
     valuation = basics["valuation"]
     in_pool = basics["in_pool"]
     if not in_pool:
@@ -528,10 +473,7 @@ def _bank_value_only_lines(
         f"关键指标：市净率 {pb:.2f} 倍" if pb is not None else "关键指标：市净率 —",
         "市净率口径：普通股口径 = 价格 ÷ 每股净资产；每股净资产 =（归母净资产 − 其他权益工具）÷ 股本"
         + ("（与银行 v2.2 估值同口径）。" if pb is not None else "；该行普通股每股净资产缺失，市净率暂不展示。"),
-        f"股息率 {pct(basics['dividend_yield'])}｜净资产收益率 {pct(basics['roe'])}"
-        f"｜不良率 {basics['npl'] if basics['npl'] is not None else '—'}%"
-        f"｜拨备覆盖率 {basics['provision'] if basics['provision'] is not None else '—'}%"
-        f"｜核心一级 {basics['cet1'] if basics['cet1'] is not None else '—'}%",
+        _indicator_facts_line(basics),
         *_v22_number_lines(valuation),
         bank_history.one_line(code),
         why_text,
@@ -540,35 +482,30 @@ def _bank_value_only_lines(
         f"｜周期属性 {cycle_text('bank')}｜{'等级 B（银行池最高等级）' if in_pool else '等级 —（非银行池不评等级）'}",
         "局限：关注类：暂无结构化数据；信用减值含非贷款资产减值，结果偏保守；报表坏账可能低估；只能前向验证。",
         f"来源与日期：行情 腾讯财经（{basics['price_date'] or '—'}）；财务 东方财富 2025 年报 / 2026 三季报；"
-        f"{POLICY_NAME}（{POLICY_APPROVAL}）。",
+        f"{POLICY_NAME}（{POLICY_APPROVED_TEXT}）。",
         "不构成投资建议。",
     ]
+
+
+def _undetermined_reason_lines(valuation: dict[str, Any]) -> list[str]:
+    """池内银行无法判断时写明原因（如悲观档正常化后不盈利，买点线不存在）。"""
+    reasons = [str(reason) for reason in valuation.get("reasons") or []]
+    return [f"无法判断原因：{'；'.join(reasons)}"] if reasons else []
 
 
 def _bank_value_only_card(
     service, code: str, basics: dict[str, Any], *, detail: bool
 ) -> dict[str, Any]:
+    if not bank_formal_enabled():
+        return _bank_fact_card(service, code, basics, detail=detail)
     valuation = basics["valuation"]
     reverse = bank_reverse(valuation)
     lines = _bank_value_only_lines(service, code, basics, reverse)
     if detail:
         lines += _detail_lines(basics, valuation, reverse)
-    company_type = classify_company_type(code, service.pool_sets)
     return {
         "markdown": "\n".join(lines),
-        "data": {
-            "code": code,
-            "conclusion": "undetermined",
-            "company_type": company_type,
-            "in_bank_pool": basics["in_pool"],
-            "pb": basics["pb"],
-            "dividend_yield": basics["dividend_yield"],
-            "roe": basics["roe"],
-            "npl": basics["npl"],
-            "provision": basics["provision"],
-            "cet1": basics["cet1"],
-            "ownership": basics["ownership"],
-        },
+        "data": _undetermined_card_data(service, code, basics),
     }
 
 
@@ -580,21 +517,23 @@ def bank_card(service, target: Target | None, *, detail: bool = False) -> dict[s
     in_pool = code in service.pool_sets["bank"]
     if inputs is None and not in_pool:
         return stock_card(service, target, detail=detail, bank_without_inputs=True)
-    basics = _bank_basics(service, code, inputs, in_pool)
+    basics = bank_basics(service, code, inputs, in_pool)
     basics["company_type"] = classify_company_type(code, service.pool_sets)
     valuation = basics["valuation"]
-    if in_pool and valuation and valuation.get("conclusion") in FORMAL_CONCLUSIONS:
+    if (
+        bank_formal_enabled()
+        and in_pool
+        and valuation
+        and valuation.get("conclusion") in FORMAL_CONCLUSIONS
+    ):
         return bank_formal_card(service, target, valuation, basics, detail=detail)
     return _bank_value_only_card(service, code, basics, detail=detail)
 
 
 __all__ = [
+    "BANK_PENDING_CONCLUSION",
     "bank_card",
-    "bank_equity",
     "bank_formal_card",
-    "bank_indicator",
-    "bank_inputs",
-    "bank_ownership",
     "bank_pool_condition_lines",
     "is_bank",
 ]

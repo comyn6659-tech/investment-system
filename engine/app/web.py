@@ -17,7 +17,8 @@ from engine.app.company_type import classify as classify_company_type
 from engine.app.company_type import ordered_types
 from engine.app.intent import Intent
 from engine.app.plain import cycle_text
-from engine.app import bank_cards, pool_cards, status_cards, stock_cards
+from engine.app import bank_data, pool_cards, status_cards, stock_cards
+from engine.app.bank_cards import BANK_PENDING_CONCLUSION
 from engine.app.formatting import CONCLUSION_LABELS, POOL_LABELS
 from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
 from engine.app.service import AskService
@@ -29,6 +30,7 @@ from engine.ledger.conclusions import (
 )
 from engine.valuation.batch import POOL_DIR as POOL_VALUATION_DIR
 from engine.ledger.recompute import recompute
+from engine.ledger.records import bank_formal_enabled
 
 POOL_TITLES = {"quality": "好公司池", "income": "稳定收息池", "bank": "银行池"}
 POOL_ORDER = ("quality", "income", "bank")
@@ -175,6 +177,9 @@ class WebApp:
         fair_value: float | None = None,
     ) -> dict[str, Any]:
         pools = ["银行池"] if bank else list(row.get("pools") or [])
+        conclusion_label = _label(row.get("conclusion"))
+        if bank and not bank_formal_enabled():
+            conclusion_label = BANK_PENDING_CONCLUSION
         return {
             "code": row["code"],
             "name": row["name"],
@@ -190,7 +195,7 @@ class WebApp:
             "price_over_fair_value": _price_over_fair_value(row.get("price"), fair_value),
             "distance": row.get("distance"),
             "conclusion": row.get("conclusion"),
-            "conclusion_label": _label(row.get("conclusion")),
+            "conclusion_label": conclusion_label,
             "grade": row.get("grade"),
             "binding": row.get("binding"),
         }
@@ -207,12 +212,9 @@ class WebApp:
                     self._overview_row(row, fair_value=bases.get(row["code"]))
                     for row in data.get("ranking") or []
                 ]
+                # 银行估值重做中：不展示 v2.2 合理价，只留报表事实与统一结论。
                 rows += [
-                    self._overview_row(
-                        row,
-                        bank=True,
-                        fair_value=(row.get("values") or {}).get("base"),
-                    )
+                    self._overview_row(row, bank=True, fair_value=None)
                     for row in data.get("bank_ranking") or []
                 ]
                 self._overview_cache = {
@@ -240,7 +242,7 @@ class WebApp:
     # --- 三个池 ---------------------------------------------------------
     def _ownership_for(self, pool: str, code: str, row: dict[str, Any]) -> str:
         if pool == "bank":
-            return str(row.get("ownership") or bank_cards.bank_ownership(self.service, code) or "未标记")
+            return str(row.get("ownership") or bank_data.bank_ownership(self.service, code) or "未标记")
         return str(self.service.ownership.get(code) or row.get("ownership") or "未标记")
 
     def _cycle_for(self, pool: str, code: str) -> str:

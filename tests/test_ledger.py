@@ -123,15 +123,26 @@ def _legacy(row: dict) -> dict:
 
 @pytest.fixture(scope="module")
 def new_records(tmp_path_factory) -> list[dict]:
-    """离线生成两条新结论：一条银行、一条个股，均带完整追溯字段。"""
+    """离线生成一条新个股结论（带完整追溯字段）；银行在草案政策下不写账本，另有用例。"""
     ledger_path = tmp_path_factory.mktemp("new-conclusions") / "equity-conclusions.jsonl"
     service = AskService(
         allow_update=False, write_ledger=True, ledger_path=ledger_path,
         use_live_quotes=True, analysis_date=date(2026, 11, 15),
     )
-    service.ask("招商银行怎么样")
     service.ask("600519 怎么样")
     return ConclusionLedger(ledger_path).load()
+
+
+def test_bank_draft_policy_writes_no_formal_ledger(tmp_path):
+    """银行估值 v2.2 是未批准草案：问银行写账本的路径必须一行不写，也不报错。"""
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    service = AskService(
+        allow_update=False, write_ledger=True, ledger_path=ledger_path,
+        use_live_quotes=True, analysis_date=date(2026, 11, 15),
+    )
+    result = service.ask("招商银行怎么样")
+    assert result.data.get("conclusion") == "undetermined"
+    assert not ledger_path.exists()
 
 
 @pytest.fixture(scope="module")
@@ -142,7 +153,7 @@ def snapshot():
 # --- 追溯与复算 -------------------------------------------------------------
 def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
     rows = new_records
-    assert {row["code"] for row in rows} >= {"600036", "600519"}
+    assert {row["code"] for row in rows} == {"600519"}
     for row in rows:
         trace = row["trace"]
         assert trace["schema_version"] == "conclusion-trace/1"
@@ -150,7 +161,7 @@ def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
         assert policy["policy_id"] == row["policy_version"]
         assert policy["sha256"] == ledger_paths.file_sha256(ROOT / policy["path"])
         financial = trace["financial"]
-        assert financial["kind"] in ("batch_snapshot", "bank_valuation_inputs")
+        assert financial["kind"] == "batch_snapshot"
         assert (ROOT / financial["path"]).exists()
         for item in financial.get("files") or []:
             assert (ROOT / item["path"]).exists()
@@ -184,7 +195,7 @@ def test_tampered_and_legacy_records_cannot_be_consistent(new_records):
     assert result["status"] == "inconsistent"
     assert "values.base" in result["mismatched_fields"]
 
-    result = recompute(_legacy(rows[1]))
+    result = recompute(_legacy(rows[0]))
     assert result["status"] == "not_recomputable"
     assert "未记录批量财务快照 ID" in result["reason"]
     assert "无法证明" in result["reason"]
@@ -192,9 +203,9 @@ def test_tampered_and_legacy_records_cannot_be_consistent(new_records):
 
 def test_recompute_command_exit_codes(tmp_path, new_records):
     rows = new_records
-    consistent = rows[1]
+    consistent = rows[0]
     inconsistent = _tampered_base(rows[0], 1.0)
-    legacy = _legacy(rows[1])
+    legacy = _legacy(rows[0])
     ledger = tmp_path / "ledger.jsonl"
     ledger.write_text(
         "".join(

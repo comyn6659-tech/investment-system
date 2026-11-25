@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.app.bank_cards import bank_indicator, bank_inputs, bank_ownership
+from engine.app.bank_data import bank_indicator, bank_inputs, bank_ownership
 from engine.app.formatting import BANK_VALUATION_REVIEW_NOTE
 from engine.pools.tables import read_table
 from engine.valuation.macro import load_macro_series, resolve_policy_series_file
@@ -239,15 +239,18 @@ def test_bank_cycle_insufficient_is_undetermined(monkeypatch):
     assert out["conclusion"] == "undetermined"
 
 
-def test_bank_policy_v22_is_approved_and_replaces_v21():
+def test_bank_policy_v22_is_draft_after_review_rejection():
     policy = json.loads(
         (ROOT / "data/policies/bank-valuation-v2.2.json").read_text(encoding="utf-8")
     )
-    assert policy["status"] == "approved" and policy["approved"] is True
+    assert policy["status"] == "draft_unapproved" and policy["approved"] is False
     assert policy["supersedes"] == ["bank-valuation-v2.1"]
+    assert "approved_by" not in policy and "approval_date" not in policy
     approval = policy["approval"]
-    assert approval["approved_at"] == "2026-11-25" and approval["next_review"] == "2027-05-31"
-    assert "11-25" in approval["decision"] and "其他 AI 审查" in approval["decision"]
+    assert "approved_by" not in approval and "approved_at" not in approval
+    assert approval["review_status"] == "independent_review_rejected"
+    assert "独立审查未通过" in approval["decision"]
+    assert any("2026-11-25 独立审查未通过，按修订 3 重做" in note for note in policy["notes"])
     parameters = policy["parameters"]
     assert parameters["provision_gap"]["lgd"] == 0.45
     assert parameters["provision_gap"]["corporate_tax_rate"] == 0.25
@@ -276,10 +279,13 @@ def test_bank_history_position_uses_same_source(card):
     inputs = read_table(ROOT / "data/bank-pool/valuation-v2/inputs.csv.gz")
     ok = [row for row in inputs if row["history_status"] == "ok"]
     assert ok and all(int(float(row["history_months"])) >= 60 for row in ok)
-    text = card("招商银行怎么样").markdown
+    # 银行卡片已不展示历史位置（只留报表事实），直接核数据层的同一取数。
+    from engine.valuation import bank as bank_module
+
+    text = bank_module.one_line("600036")
     for word in ("市净率处于近 10 年", "股息率处于", "东方财富市场市净率", "未做换算"):
         assert word in text, word
-    assert "不足 5 年" in card("兰州银行怎么样").markdown
+    assert "不足 5 年" in bank_module.one_line("001227")
 
 
 def test_all_in_scope_banks_have_indicator_and_ownership(service):
@@ -301,5 +307,5 @@ def test_review_note_and_bank_policy_status(card, service):
     from engine.app import status_cards
 
     payload = status_cards.status_data(service)
-    assert payload["bank_valuation"]["approved_at"] == "2026-11-25"
-    assert payload["bank_valuation"]["review_date"] == "2027-05-31"
+    assert payload["bank_valuation"]["approved_at"] is None
+    assert payload["bank_valuation"]["review_date"] is None

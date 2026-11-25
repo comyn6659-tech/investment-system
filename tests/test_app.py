@@ -32,6 +32,7 @@ from engine.app.company_type import (
     ordered_types,
     type_line,
 )
+from engine.app.bank_cards import BANK_PENDING_CONCLUSION
 from engine.app.formatting import AVOID_REVIEW_NOTE, BANK_VALUATION_REVIEW_NOTE
 from engine.app.intent import INDEX_ETF_REMOVED, SUPPORTED_QUESTIONS
 from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
@@ -51,7 +52,7 @@ FORMAL_LABEL = "正式结论（政策 equity-policy-v1.1，已批准）"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 GROUP_RE = re.compile(r"^【(?P<type>.+?)】（(?P<count>\d+) 家）$")
-ITEM_RE = re.compile(r"^- (?P<code>\d{6}) .+：现价")
+ITEM_RE = re.compile(r"^- (?P<code>\d{6}) .+：现价(?!.*市净率)")
 DISTANCE_RE = re.compile(r"(?:距买点线\s*)?([+-]\d+\.\d+)%")
 
 
@@ -129,7 +130,7 @@ def _ranking_blocks(markdown: str) -> list[list[tuple[str, list[tuple[str, float
 
 
 @pytest.mark.parametrize("question", [
-    "现在有哪些候选买点", "好公司里谁离买点最近", "收息池里谁离买点最近", "银行池里谁离买点最近",
+    "现在有哪些候选买点", "好公司里谁离买点最近", "收息池里谁离买点最近",
 ])
 def test_ranking_is_grouped_by_type_and_sorted_inside_group(card, pool_sets, question):
     text = card(question).markdown
@@ -147,24 +148,39 @@ def test_ranking_is_grouped_by_type_and_sorted_inside_group(card, pool_sets, que
             assert distances == sorted(distances), f"{question} 的 {company_type} 组内没有按距买点线排序"
 
 
+BANK_V22_HIDDEN = (
+    "调整后每股净资产", "正常化净资产收益率", "三档价值", "敏感度（基准价值）",
+    "市场在赌什么", "按现价隐含回报", "拨备缺口", "距买点线",
+)
+
+
+def _assert_no_v22_bank_numbers(text: str) -> None:
+    """银行卡片只许出现报表事实：v2.2 的价值、买点线、敏感度、正常化 ROE、拨备缺口都不许有。"""
+    for term in BANK_V22_HIDDEN:
+        assert term not in text, term
+    assert not re.search(r"买点线 \d", text)
+
+
 def test_ranking_cards_cover_every_shown_row_and_the_bank_section(card):
     overall = card("现在有哪些候选买点").markdown
     item_codes = {match.group("code") for line in overall.splitlines() if (match := ITEM_RE.match(line))}
     grouped_codes = {code for block in _ranking_blocks(overall) for _t, items in block for code, _d in items}
     assert item_codes == grouped_codes
-    assert "银行部分" in overall
-    if "银行候选买点" in overall:
-        assert "【银行池】" in overall
-        bank_lines = [line for line in overall.splitlines() if line.startswith("- 601166 兴业银行")]
-        assert bank_lines and all(BANK_VALUATION_REVIEW_NOTE in line for line in bank_lines)
-    else:
-        assert "银行池当前没有候选买点" in overall
+    assert f"银行部分（银行专用估值）：{BANK_PENDING_CONCLUSION}" in overall
+    # 银行行只许有报表事实，不许出现 v2.2 数字。
+    bank_lines = [
+        line for line in overall.splitlines()
+        if line.startswith("- ") and "市净率" in line and "不良率" in line
+    ]
+    assert len(bank_lines) == 3
+    for line in bank_lines:
+        _assert_no_v22_bank_numbers(line)
+        assert "拨备覆盖率" in line and "核心一级" in line and "股息率" in line
     assert "入池不等于买入" in overall
     bank_card_text = card("银行池里谁离买点最近").markdown
-    for word in ("银行池", "候选买点", "距买点线"):
+    for word in ("银行池", BANK_PENDING_CONCLUSION, "报表事实", "市净率", "不良率"):
         assert word in bank_card_text, word
-    if "候选买点（现价不高于买点线" in bank_card_text:
-        assert BANK_VALUATION_REVIEW_NOTE in bank_card_text
+    _assert_no_v22_bank_numbers(bank_card_text)
 
 
 # --- 类型先行 ---------------------------------------------------------------
@@ -251,22 +267,24 @@ def test_stock_card_structure_and_detail(card):
 
 def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
-    limit_note = ("局限：关注类：暂无结构化数据；信用减值含非贷款资产减值，结果偏保守；"
-                  "报表坏账可能低估；只能前向验证。")
+    limit_note = "局限：关注类：暂无结构化数据；报表坏账可能低估；只能前向验证。"
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级", limit_note,
-                  "调整后每股净资产", "正常化净资产收益率", "敏感度",
-                  f"提示：{BANK_VALUATION_REVIEW_NOTE}。"):
+                  BANK_PENDING_CONCLUSION, "报表事实", f"提示：{BANK_VALUATION_REVIEW_NOTE}。"):
         assert label in text
+    _assert_no_v22_bank_numbers(text)
+    for word in ("已批准", "起用"):
+        assert word not in text, word
     for term in set(BANNED_TERMS) | set(INTERNAL_TERMS):
         assert term not in text, term
 
     for question, ownership in (("平安银行怎么样", "民企"), ("宁波银行怎么样", "地方国企")):
         outside = card(question).markdown
-        assert "**结论：无法判断**" in outside, question
+        assert BANK_PENDING_CONCLUSION in outside, question
         assert "是否在银行池：否" in outside, question
-        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "按现价隐含回报"):
+        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "报表事实"):
             assert label in outside, (question, label)
-        assert ownership in outside and "池外，不给正式结论" in outside and "价值数字" in outside, question
+        assert ownership in outside and "池外" in outside, question
+        _assert_no_v22_bank_numbers(outside)
         for label in ("候选买点", "等待", "回避"):
             assert label not in outside, (question, label)
         for term in INTERNAL_TERMS + (BANK_VALUATION_REVIEW_NOTE,):
@@ -326,30 +344,31 @@ def test_stock_card_market_bet_line_and_pool_streak(card):
 
 
 def test_market_bet_line_sits_right_below_conclusion(card):
-    lines = card("招商银行怎么样").markdown.splitlines()
+    lines = card("贵州茅台怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
     assert lines[index + 1].startswith("市场在赌什么：")
     assert "结论" not in lines[index + 1].replace("市场在赌什么", "")
 
 
-def test_bank_card_market_bet_line_and_detail(card):
-    text = card("招商银行怎么样").markdown
-    assert "市场在赌什么：按现价，账面净资产只按约 " in text
-    match = re.search(r"只按约 (\d+)% 算才值这个价（市场隐含减值 (\d+)%）", text)
-    assert match, text
-    assert int(match.group(1)) + int(match.group(2)) == 100  # 整数百分比，两者相加 100%
-    assert "按现价隐含回报 " in text and "模型资金成本 " in text
-    outside = card("平安银行怎么样").markdown
-    # 平安银行正常化 ROE 只有 2% 左右，v2.2 基准价值已低于现价，不再说市场要求减值。
-    assert "现价不低于模型合理价，市场没有要求减值" in outside
-    assert "按披露数据算的拨备缺口" in text and "按披露数据算的拨备缺口" in outside
-    assert "调整后每股净资产 " in text and "正常化净资产收益率 " in text
-    assert "敏感度（基准价值）：银行溢价 1pp" in text
-    assert "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）" in text
+def test_bank_card_hides_v22_numbers_and_market_bet(card):
+    """银行估值重做中：卡片与 --detail 都不出现 v2.2 数字，也不出现「市场在赌什么」。"""
+    for question in ("招商银行怎么样", "平安银行怎么样"):
+        text = card(question).markdown
+        assert "市场在赌什么" not in text, question
+        _assert_no_v22_bank_numbers(text)
     detail = card("招商银行怎么样", detail=True).markdown
-    for label in ("隐含减值 h＝1 − 现价 ÷ 基准价值", "基准价值", "逐年信用成本：",
-                  "拨备前利润 PPOP", "正常化归母净利润"):
-        assert label in detail, label
+    assert "【详情】" in detail and "总股本" in detail and "归母净资产" in detail
+    assert "近 3 年派息率" in detail
+    _assert_no_v22_bank_numbers(detail)
+
+
+def test_bank_ranking_card_lists_report_facts_only(card):
+    """银行池排行不再排行：只列 11 家报表事实，不出现 v2.2 数字。"""
+    text = card("银行池里谁离买点最近").markdown
+    assert f"**结论：{BANK_PENDING_CONCLUSION}**" in text
+    fact_lines = [line for line in text.splitlines() if "市净率" in line and "不良率" in line]
+    assert len(fact_lines) == 11
+    _assert_no_v22_bank_numbers(text)
 
 
 def test_bank_without_valuation_inputs_gets_one_sentence(service):
@@ -385,18 +404,17 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     assert all(row.get("record_type", "formal") == "formal" and row.get("policy_version") == "bank-valuation-v2.1" for row in bank_rows)
 
     payload = json.loads((ROOT / "data" / "bank-pool" / "report.json").read_text(encoding="utf-8"))
-    labels = {"candidate_buy_point": "候选买点", "wait": "等待", "avoid": "回避"}
     for item in payload["in_pool"]:
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        if conclusion == "undetermined":
-            # 正常化 ROE ≤ 0 的档位不给价；悲观档不给价时买点线不存在（草案修订 2）。
-            assert "买点线不存在" in text and "无法判断原因" in text, (code, text[:80])
-        else:
-            assert conclusion in labels, (code, conclusion)
-            assert f"**结论：{labels[conclusion]}**" in text, (code, text[:80])
-        assert "银行专用估值政策 v2.2" in text
+        # 政策未批准（草案）：池内 11 家一律不给价值与结论，只展示报表事实。
+        assert conclusion == "undetermined", (code, conclusion)
+        assert f"**结论：{BANK_PENDING_CONCLUSION}**" in text, (code, text[:80])
+        assert "报表事实" in text and "市净率" in text
+        _assert_no_v22_bank_numbers(text)
+        for word in ("已批准", "起用"):
+            assert word not in text, (code, word)
 
 
 def test_index_and_etf_questions_get_one_scope_sentence(card):
