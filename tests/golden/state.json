@@ -1,13 +1,13 @@
 {
   "status": {
-    "quote_date": "2026-11-23",
+    "quote_date": "2026-11-26",
     "quote_rows": 5225,
     "stale": null,
     "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
     "equity_policy": {
-      "policy_id": "equity-policy-v1.1",
+      "policy_id": "equity-policy-v1.2",
       "status": "approved",
-      "approved_at": "2026-11-12",
+      "approved_at": "2026-11-27",
       "review_date": "2027-05-31"
     },
     "pool_rules": {
@@ -15,13 +15,13 @@
       "next_review_date": "2027-11-13"
     },
     "bank_valuation": {
-      "approved_at": "2026-11-14",
-      "review_date": "2027-05-31"
+      "approved_at": "2026-11-27",
+      "review_date": null
     },
     "update": {
-      "run_at": "2026-11-24T13:29:58+08:00",
+      "run_at": "2026-11-26T18:34:34+08:00",
       "status": "ok",
-      "light": true,
+      "light": false,
       "gap_counts": {
         "found": 0,
         "remaining": 0
@@ -50,14 +50,545 @@
       },
       "exclusions": 0,
       "changes": {
-        "count": 15,
+        "items": [
+          {
+            "record_id": "chg-ebc289b76507ead6",
+            "date": "2026-11-26",
+            "type": "结论变化",
+            "code": "603697",
+            "name": "有友食品",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-fe95990b8d3e0514"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.2"
+            },
+            "recorded_at": "2026-11-26T18:34:34+08:00"
+          },
+          {
+            "record_id": "chg-0aefdb54f3282ae7",
+            "date": "2026-11-25",
+            "type": "结论变化",
+            "code": "002690",
+            "name": "美亚光电",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-0cb097b76317b643"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-25T18:31:56+08:00"
+          },
+          {
+            "record_id": "chg-5b6a38b514547263",
+            "date": "2026-11-25",
+            "type": "结论变化",
+            "code": "603337",
+            "name": "杰克科技",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-4284e756d8950d23"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-25T18:31:56+08:00"
+          },
+          {
+            "record_id": "chg-5d5065efebacd38c",
+            "date": "2026-11-24",
+            "type": "结论变化",
+            "code": "000719",
+            "name": "中原传媒",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-dc011d1abfa8fdf5"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-24T21:42:03+08:00"
+          },
+          {
+            "record_id": "chg-1bb1fe01f7173b21",
+            "date": "2026-11-24",
+            "type": "结论变化",
+            "code": "000920",
+            "name": "沃顿科技",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-a2b2095b6434f2bb"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-24T21:42:03+08:00"
+          },
+          {
+            "record_id": "chg-b7f4539b432d876d",
+            "date": "2026-11-23",
+            "type": "结论变化",
+            "code": "000920",
+            "name": "沃顿科技",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-a519bbd03d8a4fa5"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-23T18:30:00+08:00"
+          },
+          {
+            "record_id": "chg-8efacb769fd7dcf1",
+            "date": "2026-11-23",
+            "type": "结论变化",
+            "code": "002275",
+            "name": "桂林三金",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-b8ffba761ea87fdf"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-23T18:30:00+08:00"
+          },
+          {
+            "record_id": "chg-1164f441af106bed",
+            "date": "2026-11-23",
+            "type": "结论变化",
+            "code": "002690",
+            "name": "美亚光电",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-8c1b399d8b1e6725"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-23T18:30:00+08:00"
+          },
+          {
+            "record_id": "chg-e6bd65555a60e2a5",
+            "date": "2026-11-23",
+            "type": "结论变化",
+            "code": "603337",
+            "name": "杰克科技",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-daf4e256dd0fca48"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-23T18:30:00+08:00"
+          },
+          {
+            "record_id": "chg-06e93d4699a2fab5",
+            "date": "2026-11-22",
+            "type": "结论变化",
+            "code": "000920",
+            "name": "沃顿科技",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-01c81168ad101898"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-22T19:40:55+08:00"
+          },
+          {
+            "record_id": "chg-b36d4213c0d209cb",
+            "date": "2026-11-22",
+            "type": "结论变化",
+            "code": "002275",
+            "name": "桂林三金",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-1233a7dc046ce511"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-22T19:40:55+08:00"
+          },
+          {
+            "record_id": "chg-d08104283891c6ed",
+            "date": "2026-11-22",
+            "type": "结论变化",
+            "code": "002508",
+            "name": "老板电器",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-44e3b7a0117b907e"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-22T19:40:55+08:00"
+          },
+          {
+            "record_id": "chg-d9486f3e439c608e",
+            "date": "2026-11-22",
+            "type": "结论变化",
+            "code": "002690",
+            "name": "美亚光电",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-1172abbe3e3f7d55"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-22T19:40:55+08:00"
+          },
+          {
+            "record_id": "chg-8cd5c93184987478",
+            "date": "2026-11-22",
+            "type": "结论变化",
+            "code": "603337",
+            "name": "杰克科技",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-047815821b92c0e5"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-22T19:40:55+08:00"
+          },
+          {
+            "record_id": "chg-0c84703c7b08d71e",
+            "date": "2026-11-19",
+            "type": "结论变化",
+            "code": "002404",
+            "name": "嘉欣丝绸",
+            "detail": "回避 → 等待",
+            "evidence": {
+              "new": "wait",
+              "old": "avoid",
+              "outcome": {
+                "added": [
+                  "concl-5fc0b7b8f9aa2529"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-19T18:36:01+08:00"
+          },
+          {
+            "record_id": "chg-85712409c2523049",
+            "date": "2026-11-18",
+            "type": "结论变化",
+            "code": "002508",
+            "name": "老板电器",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-0286bda330ed7f1e"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-18T18:30:02+08:00"
+          },
+          {
+            "record_id": "chg-fb97aaa4593e96c6",
+            "date": "2026-11-17",
+            "type": "扫描失败",
+            "code": "",
+            "name": "",
+            "detail": "红线周度扫描：1/232 家本周未完成，不默认通过、也不剔除，下次重试",
+            "evidence": {
+              "incomplete": [
+                {
+                  "code": "600285",
+                  "missing": [
+                    "pledge"
+                  ],
+                  "name": "羚锐制药",
+                  "notes": [
+                    "质押比例（RuntimeError: 请求失败（重试 3 次）：https://datacenter-web.eastmoney.com/api/data/v1/get：The read operation timed out）"
+                  ]
+                }
+              ],
+              "policy_id": "pool-monitoring-v1"
+            },
+            "recorded_at": "2026-11-17T17:37:34+08:00"
+          },
+          {
+            "record_id": "chg-7549c2ad86d86508",
+            "date": "2026-11-17",
+            "type": "结论变化",
+            "code": "002690",
+            "name": "美亚光电",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-fe23eb32e0952df1"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-17T15:01:51+08:00"
+          },
+          {
+            "record_id": "chg-a6277c9aa5ef9d8d",
+            "date": "2026-11-17",
+            "type": "结论变化",
+            "code": "600993",
+            "name": "马应龙",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-4b7d13ce2a8d4ce9"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-17T15:01:51+08:00"
+          },
+          {
+            "record_id": "chg-12f37cbacc6986b9",
+            "date": "2026-11-17",
+            "type": "结论变化",
+            "code": "600406",
+            "name": "国电南瑞",
+            "detail": "等待 → 回避",
+            "evidence": {
+              "new": "avoid",
+              "old": "wait",
+              "outcome": {
+                "added": [
+                  "concl-abd3559f2cda4918"
+                ],
+                "skipped": [],
+                "status": "added"
+              },
+              "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+            },
+            "recorded_at": "2026-11-17T14:06:57+08:00"
+          }
+        ],
+        "count": 20,
         "window_days": 365,
-        "total": 15
+        "total": 20,
+        "source": "data/ledger/changes.jsonl（只追加，至少保留 1 年）"
       }
     }
   },
   "changes": {
     "items": [
+      {
+        "record_id": "chg-ebc289b76507ead6",
+        "date": "2026-11-26",
+        "type": "结论变化",
+        "code": "603697",
+        "name": "有友食品",
+        "detail": "回避 → 等待",
+        "evidence": {
+          "new": "wait",
+          "old": "avoid",
+          "outcome": {
+            "added": [
+              "concl-fe95990b8d3e0514"
+            ],
+            "skipped": [],
+            "status": "added"
+          },
+          "policy": "equity-policy-v1.1 / bank-valuation-v2.2"
+        },
+        "recorded_at": "2026-11-26T18:34:34+08:00"
+      },
+      {
+        "record_id": "chg-0aefdb54f3282ae7",
+        "date": "2026-11-25",
+        "type": "结论变化",
+        "code": "002690",
+        "name": "美亚光电",
+        "detail": "回避 → 等待",
+        "evidence": {
+          "new": "wait",
+          "old": "avoid",
+          "outcome": {
+            "added": [
+              "concl-0cb097b76317b643"
+            ],
+            "skipped": [],
+            "status": "added"
+          },
+          "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+        },
+        "recorded_at": "2026-11-25T18:31:56+08:00"
+      },
+      {
+        "record_id": "chg-5b6a38b514547263",
+        "date": "2026-11-25",
+        "type": "结论变化",
+        "code": "603337",
+        "name": "杰克科技",
+        "detail": "回避 → 等待",
+        "evidence": {
+          "new": "wait",
+          "old": "avoid",
+          "outcome": {
+            "added": [
+              "concl-4284e756d8950d23"
+            ],
+            "skipped": [],
+            "status": "added"
+          },
+          "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+        },
+        "recorded_at": "2026-11-25T18:31:56+08:00"
+      },
+      {
+        "record_id": "chg-5d5065efebacd38c",
+        "date": "2026-11-24",
+        "type": "结论变化",
+        "code": "000719",
+        "name": "中原传媒",
+        "detail": "回避 → 等待",
+        "evidence": {
+          "new": "wait",
+          "old": "avoid",
+          "outcome": {
+            "added": [
+              "concl-dc011d1abfa8fdf5"
+            ],
+            "skipped": [],
+            "status": "added"
+          },
+          "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+        },
+        "recorded_at": "2026-11-24T21:42:03+08:00"
+      },
+      {
+        "record_id": "chg-1bb1fe01f7173b21",
+        "date": "2026-11-24",
+        "type": "结论变化",
+        "code": "000920",
+        "name": "沃顿科技",
+        "detail": "回避 → 等待",
+        "evidence": {
+          "new": "wait",
+          "old": "avoid",
+          "outcome": {
+            "added": [
+              "concl-a2b2095b6434f2bb"
+            ],
+            "skipped": [],
+            "status": "added"
+          },
+          "policy": "equity-policy-v1.1 / bank-valuation-v2.1"
+        },
+        "recorded_at": "2026-11-24T21:42:03+08:00"
+      },
       {
         "record_id": "chg-b7f4539b432d876d",
         "date": "2026-11-23",
@@ -377,9 +908,9 @@
         "recorded_at": "2026-11-17T14:06:57+08:00"
       }
     ],
-    "count": 15,
+    "count": 20,
     "window_days": 365,
-    "total": 15,
+    "total": 20,
     "source": "data/ledger/changes.jsonl（只追加，至少保留 1 年）"
   }
 }
