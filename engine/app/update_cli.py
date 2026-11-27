@@ -317,22 +317,23 @@ def equity_report_command(as_json: bool) -> int:
     rows: list[dict[str, Any]] = []
     for code in codes:
         quote = market.quote_for(code)
+        pools = tuple(
+            name for name in ("quality", "income", "bank") if code in sets.get(name, set())
+        )
         result = evaluate_equity(
             code, batch=market.batch, policy=policy, macro=macro,
-            analysis_date=clock.date(), price=quote.get("price"),
+            analysis_date=clock.today(), price=quote.get("price"),
             price_date=quote.get("price_date"), use_live_quotes=market.use_live_quotes,
-            pools=tuple(name for name in ("quality", "income", "bank") if code in sets.get(name, set())),
+            pools=pools,
         )
-        rows.append({
-            "code": code, "name": result["name"], "pools": result["pools"],
-            "record": result["record"],
-        })
+        rows.append({"code": code, "name": result["name"], "pools": pools,
+                     "record": result["record"]})
     if as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2, default=str))
         return 0
     lines = [
         EQUITY_REPORT_TITLE,
-        f"- 政策：{policy.policy_id}｜分析日 {clock.date().isoformat()}｜覆盖 {len(rows)} 家（两个池去重、非银行）",
+        f"- 政策：{policy.policy_id}｜分析日 {clock.today().isoformat()}｜覆盖 {len(rows)} 家（两个池去重、非银行）",
         f"- 列义：{EQUITY_REPORT_COLUMNS}",
         "",
     ]

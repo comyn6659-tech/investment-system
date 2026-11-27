@@ -124,6 +124,39 @@ def _reversal_codes(record: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(codes))
 
 
+# 改判原因里的条件名：历史卡片只给股东看中文，不写内部字段名。
+_CONDITION_PLAIN = {
+    "available_fiscal_years": "可得财年数",
+    "loss_years": "亏损年数",
+    "ocf_to_profit": "经营现金流与利润的匹配",
+    "net_debt_to_ebitda": "有息负债水平",
+    "approximation_impact": "近似项影响",
+    "dividend_coverage": "分红覆盖",
+    "route_not_evaluable": "这条路线资料不齐",
+}
+
+
+def _grade_reason(record: dict[str, Any]) -> str:
+    """等级 C / 状态 partial 的改判原因：用未满足条件与观察值拼成中文。"""
+    grade_node = record.get("grade") or {}
+    unmet = [str(name) for name in (grade_node.get("unmet_conditions") or [])]
+    conditions = {
+        str(item.get("name")): item
+        for item in (grade_node.get("conditions_A") or []) + (grade_node.get("conditions_B") or [])
+    }
+    parts: list[str] = []
+    for name in unmet:
+        label = _CONDITION_PLAIN.get(name)
+        condition = conditions.get(name) or {}
+        if label is None:
+            continue
+        note = str(condition.get("note") or "").strip()
+        parts.append(f"{label}（{note}）" if note and note not in ("无",) else label)
+    if not parts:
+        return "确定性等级 C，按政策不给正式结论"
+    return "确定性等级 C：未满足 " + "、".join(parts)
+
+
 def _reversal_reason(record: dict[str, Any]) -> str:
     route = record.get("route") or {}
     if route.get("status") == "family_not_implemented":
@@ -145,6 +178,9 @@ def _reversal_reason(record: dict[str, Any]) -> str:
                 f"{category}路线首版未实现，按已批准政策改判为无法判断。"
             )
         return f"{family}路线首版未实现（{category}）；按已批准政策改判为无法判断。"
+    status = str(record.get("status") or "")
+    if status == "complete" and (record.get("grade") or {}).get("grade") == "C":
+        return _grade_reason(record)
     reason = str(record.get("status_reason") or "").strip()
     if reason:
         return reason
