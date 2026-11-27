@@ -1,6 +1,7 @@
-"""银行专用估值 v2.2（修订 3）：按损失占拨备前利润的比例正常化，再算三档价值与买点线。
+"""银行专用估值 v2.2（修订 3＋4）：按损失占拨备前利润的比例正常化，再算三档价值与买点线。
 
-本模块只算数：正常化 ROE、悲观/乐观两档、三档价值、买点线、敏感度、市场隐含 ROE 与结论。
+本模块只算数：基准/悲观/乐观三档 ROE、三档价值、买点线、敏感度、市场隐含指标与结论。
+ROE 统一用年报加权平均净资产收益率（修订 4），悲观按比例外推，压力损失从悲观价值全额扣。
 账本记录见 engine/valuation/bank_ledger.py，历史分位见 engine/valuation/bank_history.py；
 卡片文字与记账分别由 engine/app 与 engine/ledger 负责。
 """
@@ -15,6 +16,7 @@ from statistics import fmean
 from typing import Any
 
 from engine.pools.tables import read_table
+from engine.valuation.bank_value import market_implied_cost, market_implied_roe, value_at
 from engine.valuation.macro import load_macro_series, normalized_risk_free, resolve_policy_series_file
 from engine.valuation.numbers import to_float
 from engine.valuation.policy import EquityPolicy, load_policy as load_equity_policy
@@ -166,8 +168,8 @@ def _latest_year_fields(latest: dict[str, Any] | None, prior: dict[str, Any] | N
     else:
         fields["operate_profit"] = operate
         fields["ppop"] = operate + loss
+    fields["eps_basic"] = _number(latest, "eps_basic")
     for key, label, column, reader in (
-        ("eps_basic", "基本每股收益", "eps_basic", _number),
         ("gross_loans", "贷款总额", "gross_loans", _number),
         ("provision_ratio", "拨贷比", "loan_provision_ratio", _percent),
         ("weighted_roe", "加权 ROE", "weighted_roe", _percent),
@@ -242,48 +244,50 @@ def _book_value(inputs: BankValuationInputs) -> float | None:
     return equity / inputs.shares
 
 
-def _normalized_profit(cycle: CreditCycle, book: float | None,
-                       shares: float | None) -> dict[str, float | None]:
-    """基准档的正常化利润与正常化 ROE（草案第 1 节）。
+def _normalized_roe(cycle: CreditCycle, reported_roe: float | None) -> dict[str, float | None]:
+    """基准 ROE（草案修订 4 第 1 条）：报告 ROE × 正常化税前利润 ÷ 最新实际营业利润。
 
     正常化税前利润 ＝ min（最新 PPOP ×（1 − 平均损失率），最新实际营业利润）——只往下调；
-    普通股正常化利润 ＝ 正常化税前利润 ×（基本每股收益 × 总股本 ÷ 最新实际营业利润）。
+    报告 ROE 取最新财年加权平均净资产收益率（ROEJQ）。
     """
-    empty = {"pretax": None, "conversion": None, "profit": None, "normalized_roe": None}
-    if any(value is None for value in (cycle.ppop, cycle.average_ratio, cycle.operate_profit,
-                                       cycle.eps_basic, book, shares)):
+    empty = {"pretax": None, "roe": None}
+    if any(value is None for value in (cycle.ppop, cycle.average_ratio,
+                                       cycle.operate_profit, reported_roe)):
         return empty
-    if cycle.operate_profit <= 0 or book <= 0 or shares <= 0:
+    if cycle.operate_profit <= 0:
         return empty
     pretax = min(cycle.ppop * (1.0 - cycle.average_ratio), cycle.operate_profit)
-    conversion = cycle.eps_basic * shares / cycle.operate_profit
-    profit = pretax * conversion
-    return {
-        "pretax": pretax,
-        "conversion": conversion,
-        "profit": profit,
-        "normalized_roe": profit / (book * shares) if book * shares > 0 else None,
-    }
+    return {"pretax": pretax, "roe": reported_roe * pretax / cycle.operate_profit}
 
 
-def _reported_roe(cycle: CreditCycle, book: float | None) -> float | None:
-    """最新财年报告 ROE ＝ 基本每股收益 ÷ 普通股每股净资产（乐观档，草案第 3 节）。"""
-    if cycle.eps_basic is None or book in (None, 0) or book < 0:
-        return None
-    return cycle.eps_basic / book
+def _reported_roe(cycle: CreditCycle) -> float | None:
+    """最新财年报告 ROE ＝ 周期表里的加权平均净资产收益率（ROEJQ，修订 4 第 1 条）。"""
+    return cycle.weighted_roe
 
 
-def _pessimistic_roe(cycle: CreditCycle, normalized_roe: float | None) -> tuple[float | None, bool]:
-    """悲观 ROE：报告 ROE 近 3 年下滑时按同样幅度再外推一轮，否则＝正常化 ROE。
+def _pessimistic_roe(cycle: CreditCycle, base_roe: float | None) -> tuple[float | None, bool, bool]:
+    """悲观 ROE（草案修订 4 第 2 条）：最新报告 ROE 低于 3 年前时按同一比例缩放，否则＝基准 ROE。
 
-    返回（悲观 ROE，是否做了下滑外推）；3 年前或最新加权 ROE 缺失时不外推，由 missing 写明。
+    返回（悲观 ROE，是否按比例外推，ROE 历史是否缺失）；历史缺失或 3 年前不为正时不外推。
     """
-    if normalized_roe is None:
-        return None, False
+    if base_roe is None:
+        return None, False, False
     latest, prior = cycle.weighted_roe, cycle.prior_weighted_roe
-    if latest is None or prior is None or latest >= prior:
-        return normalized_roe, False
-    return normalized_roe - (prior - latest), True
+    if latest is None or prior is None or prior <= 0:
+        return base_roe, False, True
+    if latest >= prior or latest <= 0:
+        return base_roe, False, False
+    return base_roe * (latest / prior), True, False
+
+
+def _pessimistic_value(book: float | None, pessimistic_roe: float | None, stress: float | None,
+                       k: float, g: float, years: int) -> float | None:
+    """悲观价值（修订 4 第 3 条）：价值（B，悲观 ROE）− 冲击损失，损失全额扣、不平移 B。"""
+    value = value_at(book, pessimistic_roe, k, g, years)
+    if value is None or stress is None:
+        return None
+    return value - stress
+
 
 
 def _stress_loss(cycle: CreditCycle, policy: dict[str, Any],
@@ -309,34 +313,13 @@ def _rates(policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str,
     return rf, erp, premium_value, rf + erp + premium_value
 
 
-def _value_at(book: float | None, roe: float | None, k: float, g: float,
-              years: int) -> float | None:
-    """第 4 节的价值公式：ROE > k 时超额回报线性回落；0 < ROE ≤ k 时 B × ROE ÷ k；ROE ≤ 0 不给价。"""
-    if book is None or roe is None or book <= 0:
-        return None
-    if roe <= 0:
-        return None
-    if roe <= k:
-        return book * roe / k
-    if years <= 0:
-        return None
-    excess = roe - k
-    total = 0.0
-    current = book
-    for step in range(1, years + 1):
-        weight = (years - step) / (years - 1) if years > 1 else 0.0
-        total += excess * weight * current / (1.0 + k) ** step
-        current *= 1.0 + g
-    return book + total
-
-
-def _three_values(book: float | None, stressed_book: float | None,
-                  roes: dict[str, float | None], k: float, g: float,
+def _three_values(book: float | None, roes: dict[str, float | None],
+                  stress: float | None, k: float, g: float,
                   years: int) -> dict[str, float | None]:
     return {
-        "pessimistic": _value_at(stressed_book, roes.get("pessimistic"), k, g, years),
-        "base": _value_at(book, roes.get("base"), k, g, years),
-        "optimistic": _value_at(book, roes.get("optimistic"), k, g, years),
+        "pessimistic": _pessimistic_value(book, roes.get("pessimistic"), stress, k, g, years),
+        "base": value_at(book, roes.get("base"), k, g, years),
+        "optimistic": value_at(book, roes.get("optimistic"), k, g, years),
     }
 
 
@@ -350,10 +333,10 @@ def _sensitivities(policy: dict[str, Any], equity_policy: EquityPolicy, macro: d
     values: dict[str, float | None] = {}
     for label, premium_value in (("premium_low", low), ("premium_high", high)):
         k = _rates(policy, equity_policy, macro, premium_value)[3]
-        values[label] = _value_at(book, normalized_roe, k, g, years)
+        values[label] = value_at(book, normalized_roe, k, g, years)
     for label, falloff in (("falloff_short", short), ("falloff_long", long)):
         k = _rates(policy, equity_policy, macro, premium)[3]
-        values[label] = _value_at(book, normalized_roe, k, g, falloff)
+        values[label] = value_at(book, normalized_roe, k, g, falloff)
     return values
 
 
@@ -439,14 +422,6 @@ def _cycle_output(cycle: CreditCycle) -> dict[str, Any]:
     }
 
 
-def _implied_roe(book: float | None, price: float | None, k: float, g: float) -> float | None:
-    """市场隐含长期 ROE ＝ g ＋ 市净率 ×（k − g）（草案第 7 节）。"""
-    if book in (None, 0) or price is None or book <= 0:
-        return None
-    pb = price / book
-    return g + pb * (k - g)
-
-
 def value_bank(
     inputs: BankValuationInputs,
     policy: dict[str, Any],
@@ -463,20 +438,18 @@ def value_bank(
     years = int(node["excess_return_falloff"]["years"] if falloff_years is None else falloff_years)
     cycle = _cycle_metrics(_cycle_rows().get(inputs.code, []), policy)
     book = _book_value(inputs)
-    normalized = _normalized_profit(cycle, book, inputs.shares)
-    reported = _reported_roe(cycle, book)
-    pessimistic, trend_applied = _pessimistic_roe(cycle, normalized["normalized_roe"])
+    reported = _reported_roe(cycle)
+    normalized = _normalized_roe(cycle, reported)
+    pessimistic, trend_applied, trend_missing = _pessimistic_roe(cycle, normalized["roe"])
     stress = _stress_loss(cycle, policy, inputs.shares)
-    stressed_book = book - stress if book is not None and stress is not None else None
-    roes = {"pessimistic": pessimistic, "base": normalized["normalized_roe"], "optimistic": reported}
-    values = _three_values(book, stressed_book, roes, k, g, years)
+    roes = {"pessimistic": pessimistic, "base": normalized["roe"], "optimistic": reported}
+    values = _three_values(book, roes, stress, k, g, years)
     threshold = values["pessimistic"]
     eligible, reasons = _eligibility(inputs, cycle, values, roes, book, policy)
     if stress is None:
         reasons.append("压力情景数据缺失（贷款总额或拨贷比），悲观档算不出")
     pb_current = (inputs.price / book
                   if inputs.price is not None and book not in (None, 0) else None)
-    implied = _implied_roe(book, inputs.price, k, g)
     return {
         "code": inputs.code,
         "name": inputs.name,
@@ -490,28 +463,28 @@ def value_bank(
         "common_equity": _common_equity(inputs),
         "cycle": _cycle_output(cycle),
         "normalized": normalized,
-        "normalized_profit": normalized["profit"],
         "reported_roe": reported,
         "roe": roes,
         "pessimistic_trend_applied": trend_applied,
+        "pessimistic_trend_missing": trend_missing,
         "stress_loss_per_share": stress,
-        "stressed_bvps": stressed_book,
         "values": values,
         "threshold_price": threshold,
         "binding_condition": "pessimistic_value" if threshold is not None else None,
         "margin_of_safety": None,
         "sensitivities": _sensitivities(policy, equity_policy, macro, book,
-                                        normalized["normalized_roe"], g),
+                                        normalized["roe"], g),
         "growth": g,
         "falloff_years": years,
-        "falloff_applicable": normalized["normalized_roe"] is not None
-        and normalized["normalized_roe"] > k,
+        "falloff_applicable": normalized["roe"] is not None and normalized["roe"] > k,
         "risk_free": rf,
         "equity_risk_premium": erp,
         "bank_premium": premium_value,
         "cost_of_equity": k,
         "pb_current": pb_current,
-        "implied_roe": implied,
+        "implied_roe": market_implied_roe(book, inputs.price, k, g, years),
+        "implied_cost_of_equity": market_implied_cost(book, inputs.price, normalized["roe"],
+                                                       g, years),
         "tier_conclusion": _tier_conclusion(inputs.price, threshold, values["optimistic"]),
         "conclusion": _tier_conclusion(inputs.price, threshold, values["optimistic"])
         if eligible else "undetermined",

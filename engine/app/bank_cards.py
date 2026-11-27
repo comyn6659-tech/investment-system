@@ -58,7 +58,7 @@ def is_bank(service, target: Target | None) -> bool:
 
 
 def _market_bet_line(valuation: dict[str, Any]) -> str:
-    """「市场在赌什么」一行：按现价反推市场要求的长期 ROE，与正常化 ROE、最新报告 ROE 并排。"""
+    """「市场在赌什么」一行：按现价反推市场要求的长期 ROE，与基准 ROE、最新报告 ROE 并排。"""
     implied = valuation.get("implied_roe")
     if implied is None:
         missing = (valuation.get("cycle") or {}).get("missing") or ["普通股每股净资产或现价"]
@@ -68,7 +68,7 @@ def _market_bet_line(valuation: dict[str, Any]) -> str:
     return (
         f"{MARKET_BET_PREFIX}按现价，市场隐含的长期 ROE {pct(implied)}"
         f"（{pb_text}，g {pct(valuation.get('growth'))}）；"
-        f"正常化 ROE {pct((valuation.get('roe') or {}).get('base'))}，"
+        f"基准 ROE {pct((valuation.get('roe') or {}).get('base'))}，"
         f"最新报告 ROE {pct(valuation.get('reported_roe'))}。"
     )
 
@@ -86,7 +86,7 @@ def _loss_ratio_text(cycle: dict[str, Any]) -> str:
 def _sensitivity_texts(
     valuation: dict[str, Any], sensitivity: dict[str, Any]
 ) -> tuple[str, str]:
-    """两组敏感度：银行溢价照算；回落期在正常化 ROE ≤ k 时没有意义，写不适用。"""
+    """两组敏感度：银行溢价照算；回落期在基准 ROE ≤ k 时没有意义，写不适用。"""
     base_roe = (valuation.get("roe") or {}).get("base")
     if base_roe is not None and base_roe <= 0:
         premium = f"银行溢价 1pp / 3pp → {NO_PRICE_TEXT}"
@@ -94,7 +94,7 @@ def _sensitivity_texts(
         premium = (f"银行溢价 1pp → {money(sensitivity.get('premium_low'))} 元；"
                    f"3pp → {money(sensitivity.get('premium_high'))} 元")
     if base_roe is None:
-        falloff = "回落期 5 年 / 15 年 → 不适用（正常化 ROE 缺失）"
+        falloff = "回落期 5 年 / 15 年 → 不适用（基准 ROE 缺失）"
     elif not valuation.get("falloff_applicable"):
         falloff = "回落期 5 年 / 15 年 → 不适用（回报低于资金成本，不假设回升）"
     else:
@@ -113,18 +113,18 @@ def _tier_text(valuation: dict[str, Any], name: str, *, with_unit: bool = False)
 
 
 def _buy_point_line(valuation: dict[str, Any]) -> str:
-    """买点线＝悲观价值（悲观 ROE ＋ 一次性压力损失）；悲观档不给价时买点线不存在。"""
+    """买点线＝悲观价值（按悲观 ROE 算出的价值 − 一次性压力损失）；悲观档不给价时买点线不存在。"""
     threshold = valuation.get("threshold_price")
     if threshold is not None:
-        return f"买点线 {money(threshold)} 元/股（＝悲观价值：悲观 ROE ＋ 人行重度压力一次性损失）"
+        return f"买点线 {money(threshold)} 元/股（＝悲观价值：悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
     pessimistic_roe = (valuation.get("roe") or {}).get("pessimistic")
     if pessimistic_roe is not None and pessimistic_roe <= 0:
         return f"买点线不存在（悲观档{NO_PRICE_TEXT}）"
-    return "买点线 — 元/股（＝悲观价值：悲观 ROE ＋ 人行重度压力一次性损失）"
+    return "买点线 — 元/股（＝悲观价值：悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
 
 
 def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
-    """v2.2 的数字区：普通股每股净资产、正常化 ROE、三档价值、买点线与两组敏感度。"""
+    """v2.2 的数字区：普通股每股净资产、基准 ROE、三档价值、买点线与两组敏感度。"""
     cycle = valuation.get("cycle") or {}
     roe = valuation.get("roe") or {}
     premium, falloff = _sensitivity_texts(valuation, valuation.get("sensitivities") or {})
@@ -132,17 +132,19 @@ def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
         f"；周期数据不足（可算 {cycle.get('years')} 年，至少 7 年），按可得年份平均"
         if cycle.get("insufficient") else ""
     )
-    trend = "（近 3 年下滑，再外推一轮）" if valuation.get("pessimistic_trend_applied") else ""
+    trend = "（近 3 年 ROE 下滑，按比例再外推）" if valuation.get("pessimistic_trend_applied") else (
+        "（ROE 历史缺，悲观未外推）" if valuation.get("pessimistic_trend_missing") else "")
     return [
         f"普通股每股净资产 {money(valuation.get('bvps'))} 元"
         "（＝（归母净资产 − 优先股 − 永续债）÷ 股本）",
-        f"正常化净资产收益率 {pct(roe.get('base'))}"
+        f"基准净资产收益率（正常化）{pct(roe.get('base'))}"
         f"（10 年平均损失率 {pct(cycle.get('average_loss_ratio'))}"
         f"；最差一年 {pct(cycle.get('worst_loss_ratio'))}{insufficient}）",
         "三档价值（元/股）："
         f"悲观 {_tier_text(valuation, 'pessimistic')}"
-        f"（悲观 ROE {pct(roe.get('pessimistic'))}{trend}；压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股）"
-        f"｜基准 {_tier_text(valuation, 'base')}（正常化 ROE）"
+        f"（悲观 ROE {pct(roe.get('pessimistic'))}{trend}；"
+        f"压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股，全额从悲观价值扣）"
+        f"｜基准 {_tier_text(valuation, 'base')}（基准 ROE）"
         f"｜乐观 {_tier_text(valuation, 'optimistic')}（最新报告 ROE）",
         _buy_point_line(valuation),
         "敏感度（基准价值）：" + premium,
@@ -151,28 +153,29 @@ def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
 
 
 def _normalized_detail_line(valuation: dict[str, Any], cycle: dict[str, Any]) -> str:
-    """正常化利润的中间数：税前利润、转换率、普通股利润与正常化 ROE。"""
+    """基准 ROE 的中间数：正常化税前利润与「报告 ROE × 正常化税前 ÷ 营业利润」。"""
     normalized = valuation.get("normalized") or {}
+    roe = valuation.get("roe") or {}
     return (
         f"- 正常化税前利润 {money(normalized.get('pretax'))} 元"
         f"（min（PPOP {money(cycle.get('ppop'))} ×（1 − 平均损失率），最新营业利润 {money(cycle.get('operate_profit'))}））；"
-        f"转换率 {pct(normalized.get('conversion'), 2)}（基本每股收益 × 总股本 ÷ 营业利润）"
-        f"；普通股正常化利润 {money(valuation.get('normalized_profit'))} 元"
+        f"基准 ROE {pct(roe.get('base'), 2)}"
+        f"（＝最新报告 ROE {pct(valuation.get('reported_roe'), 2)} × 正常化税前 ÷ 最新营业利润）"
     )
 
 
 def _pessimistic_detail_line(valuation: dict[str, Any]) -> str:
-    """悲观档的两个来源：近 3 年下滑外推与一次性信用冲击。"""
-    trend = (
-        "已按近 3 年加权 ROE 下滑幅度再外推一轮"
-        if valuation.get("pessimistic_trend_applied")
-        else "近 3 年加权 ROE 未下滑（或数据不足），悲观 ROE＝正常化 ROE"
-    )
+    """悲观档的两个来源：近 3 年 ROE 按比例外推与一次性信用冲击。"""
+    if valuation.get("pessimistic_trend_applied"):
+        trend = "最新报告 ROE 低于 3 年前，悲观 ROE ＝ 基准 ROE ×（最新 ÷ 3 年前）"
+    elif valuation.get("pessimistic_trend_missing"):
+        trend = "ROE 历史缺，悲观未外推（悲观 ROE 等于基准 ROE）"
+    else:
+        trend = "ROE 未下滑，悲观 ROE 等于基准 ROE"
     return (
         f"- 悲观档：{trend}；悲观 ROE {pct((valuation.get('roe') or {}).get('pessimistic'), 2)}；"
         f"一次性压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股"
-        "（8.25% 不良 × 45% LGD − 拨贷比 × 贷款总额，税后）；"
-        f"压力后每股净资产 {money(valuation.get('stressed_bvps'))} 元"
+        "（8.25% 不良 × 45% LGD − 拨贷比 × 贷款总额，税后；从悲观价值全额扣，不调整 B）"
     )
 
 
@@ -184,7 +187,7 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
     base_roe = roe.get("base")
     growth = pct(valuation.get("growth"))
     if base_roe is not None and base_roe <= 0:
-        formula = f"- 每股价值公式：正常化 ROE ≤ 0，不给价（正常化后不盈利）；g {growth}"
+        formula = f"- 每股价值公式：基准 ROE ≤ 0，不给价（正常化后不盈利）；g {growth}"
     elif valuation.get("falloff_applicable"):
         formula = (
             f"- 每股价值公式：B ＋ Σ 超额回报现值；回落期 {valuation.get('falloff_years')} 年"
@@ -192,7 +195,7 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
         )
     else:
         formula = (
-            f"- 每股价值公式：B × 正常化 ROE ÷ k（正常化 ROE ≤ k，增长不计价值）；g {growth}"
+            f"- 每股价值公式：B × 基准 ROE ÷ k（基准 ROE ≤ k，增长不计价值）；g {growth}"
         )
     return [
         f"- 普通股净资产：{money(valuation.get('common_equity'))} 元（归母净资产 − 其他权益工具）",
@@ -203,7 +206,7 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
         f"（{cycle.get('prior_year')} 年）{pct(cycle.get('prior_weighted_roe'), 2)}",
         _loss_ratio_text(cycle),
         _normalized_detail_line(valuation, cycle),
-        f"- 正常化 ROE {pct(base_roe, 2)}；最新报告 ROE {pct(valuation.get('reported_roe'), 2)}",
+        f"- 基准 ROE {pct(base_roe, 2)}；最新报告 ROE {pct(valuation.get('reported_roe'), 2)}",
         _pessimistic_detail_line(valuation),
         formula,
         f"- 基准价值 {_tier_text(valuation, 'base', with_unit=True)}；"
@@ -212,8 +215,10 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
         f"- 资金成本 k：无风险 {pct(valuation.get('risk_free'), 2)} ＋ 股权风险溢价 "
         f"{pct(valuation.get('equity_risk_premium'), 2)} ＋ 银行溢价 "
         f"{pct(valuation.get('bank_premium'), 2)} ＝ {pct(valuation.get('cost_of_equity'), 2)}",
-        f"- 市场隐含长期 ROE：{pct(valuation.get('implied_roe'), 2)}"
-        "（g ＋ 现价市净率 ×（k − g））",
+        f"- 市场隐含 ROE：{pct(valuation.get('implied_roe'), 2)}"
+        "（解 价值（B，ROE）＝ 现价；ROE ≤ k 时即市净率 × k）",
+        f"- 市场隐含资金成本：{pct(valuation.get('implied_cost_of_equity'), 2)}"
+        "（解 价值（B，基准 ROE，k）＝ 现价）",
         f"- 敏感度：{premium}；{falloff}",
     ]
 
@@ -436,7 +441,7 @@ def _bank_value_only_lines(
     valuation = basics["valuation"]
     in_pool = basics["in_pool"]
     if not in_pool:
-        conclusion_text = "池外，不给正式结论（银行池外只展示价值数字与敏感度）。"
+        conclusion_text = "池外，未通过入池筛选，数字不构成买点。"
         why_text = "为什么：非银行池未通过银行池规则，只展示公开指标与 v2.2 价值数字，不给买卖结论。"
     elif not valuation.get("data_complete"):
         conclusion_text = "银行数据不完整，暂不给正式结论。"
