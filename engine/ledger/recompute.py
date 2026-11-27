@@ -18,7 +18,7 @@ from engine.valuation.pipeline import evaluate_company
 from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
 BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
@@ -180,6 +180,14 @@ def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[s
     return None, f"不支持的财务引用类型：{kind}"
 
 
+def _pool_names(code: str) -> tuple[str, ...]:
+    """重算需要与正式运行同一份池名单：竞争优势期按池取，池外 0 年。"""
+    from engine.monitor.pools import effective_sets
+
+    sets = effective_sets()
+    return tuple(name for name in ("quality", "income", "bank") if code in sets.get(name, set()))
+
+
 def _evaluate_stock_batch(record: dict[str, Any], directory: Path, price: float | None, price_date: str | None) -> dict[str, Any]:
     code = str(record.get("code") or "").zfill(6)
     policy = load_policy(EQUITY_POLICY)
@@ -190,7 +198,10 @@ def _evaluate_stock_batch(record: dict[str, Any], directory: Path, price: float 
         code, name=batch.name_for(code), industry=batch.industry_for(code), snapshot=snapshot,
         as_of=batch.manifest["as_of"],
     )
-    result = evaluate_company(policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code)
+    result = evaluate_company(
+        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code,
+        pools=_pool_names(code),
+    )
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)
 
@@ -204,7 +215,10 @@ def _evaluate_stock_snapshot(record: dict[str, Any], snapshot_id: str) -> dict[s
     macro = load_macro_series(MACRO)
     code = str(record["code"]).zfill(6)
     evidence = load_evidence(code, name=str(record.get("name") or code), industry=None, snapshot=snapshot)
-    result = evaluate_company(policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code)
+    result = evaluate_company(
+        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code,
+        pools=_pool_names(code),
+    )
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)
 
@@ -230,7 +244,7 @@ def _stock_summary(result: dict[str, Any]) -> dict[str, Any]:
             "values": {"pessimistic": values.get("pessimistic"), "base": values.get("base"),
                        "optimistic": values.get("optimistic")},
             "grade": (result.get("grade") or {}).get("grade"),
-            "margin_of_safety": (result.get("grade") or {}).get("margin_of_safety"),
+            "margin_of_safety": None,
             "conclusion": (result.get("trial_conclusion") or {}).get("conclusion"),
             "binding_condition": str(thresholds.get("binding_condition_text") or "")}
 
@@ -270,6 +284,8 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
     policy_version = str(record.get("policy_version") or "")
     if policy_version == "bank-valuation-v2.1":
         return _not_recomputable(record, "只读：v2.1 代码已按股东 11-25 决定删除，不再复算")
+    if policy_version == "equity-policy-v1.1":
+        return _not_recomputable(record, "只读：v1.1 个股代码已按 v1.2 替换删除，不再复算")
     if policy_version == "bank-valuation-v2.2":
         if trace:
             _batch, error = _verify_trace(record, trace)

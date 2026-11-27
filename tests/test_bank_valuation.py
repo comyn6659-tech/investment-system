@@ -56,7 +56,7 @@ def _fixture(monkeypatch, rows, *, row=None, in_pool=True):
 
     monkeypatch.setattr(bank_module, "_cycle_rows", lambda: {rows[0]["code"]: rows})
     policy = bank_module.load_policy()
-    equity_policy = load_equity_policy(ROOT / "data/policies/equity-policy-v1.1.json")
+    equity_policy = load_equity_policy(ROOT / "data/policies/equity-policy-v1.2.json")
     series = equity_policy.node("discount_rate.risk_free")["series_file"]
     macro = load_macro_series(resolve_policy_series_file(series, root=ROOT))
     inputs = bank_module.BankValuationInputs.from_row(row or _inputs_row(), in_bank_pool=in_pool)
@@ -306,7 +306,7 @@ def test_dormant_v22_card_lines_render_revision_four_numbers(monkeypatch):
     report = _bank_report_line(out)
     for word in ("（池内）", "现价 8.00 元", "B 9.00 元", "报告 ROE 9.0%",
                  "基准 ROE 6.8%", "悲观 ROE 6.8%", "压力损失 0.13 元/股",
-                 "三档价值", "市场隐含 ROE", "市场隐含资金成本", "草案结论 等待"):
+                 "三档价值", "市场隐含 ROE", "市场隐含资金成本", "结论 等待"):
         assert word in report, word
 
 
@@ -371,11 +371,11 @@ def test_bank_report_lists_all_banks_with_pingan_first(capsys):
     rows = [line for line in lines if line[:6].isdigit() and line[6] == " "]
     assert len(rows) == 42, len(rows)
     assert rows[0].startswith("000001 平安银行（池外）")
-    assert any("不给正式结论、不写账本" in line for line in lines)
+    assert any("只读，不写账本" in line for line in lines)
     assert any("银行池候选买点" in line for line in lines)
     assert any("市场隐含资金成本" in line for line in lines)
     for line in rows:
-        assert "草案结论" in line
+        assert "结论" in line
         assert "机械档位" not in line
 
     assert update_cli.main(["--bank-report", "--json"]) == 0

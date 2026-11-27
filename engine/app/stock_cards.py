@@ -7,7 +7,6 @@ from typing import Any, Sequence
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
 from engine.app.formatting import (
-    AVOID_REVIEW_NOTE,
     POOL_LABELS,
     conclusion_label,
     money,
@@ -48,6 +47,10 @@ def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str
         price=quote.get("price"),
         price_date=quote.get("price_date"),
         use_live_quotes=service.market.use_live_quotes,
+        pools=tuple(
+            name for name in ("quality", "income", "bank")
+            if code in service.pool_sets.get(name, set())
+        ),
     )
     result["pools"] = [
         POOL_LABELS[name]
@@ -72,23 +75,23 @@ def stock_reason(service, result: dict[str, Any]) -> str:
     conclusion = block.get("conclusion")
     price = block.get("price", {}).get("value")
     entry = block.get("candidate_entry_price", {}).get("value") if block.get("candidate_entry_price") else None
-    pessimism = (block.get("values") or {}).get("pessimistic") or {}
     optimistic = (block.get("values") or {}).get("optimistic") or {}
     if conclusion == "candidate_buy_point":
         return (
             f"现价 {money(price)} 元（{block.get('price_date')}）不高于买点线 "
-            f"{money(entry)} 元，也不高于悲观情景价值 {money(pessimism.get('value'))} 元。"
+            f"{money(entry)} 元（＝盈利能力价值 ＋ 一半增长价值）。"
         )
     if conclusion == "wait":
         distance = block.get("distance_to_candidate_pct")
         tail = f"，高出 {distance:.1f}%" if distance is not None else ""
         return (
             f"现价 {money(price)} 元（{block.get('price_date')}）仍高于买点线 "
-            f"{money(entry)} 元{tail}；未同时满足安全边际与悲观价值约束。"
+            f"{money(entry)} 元{tail}；未到买点，也未高于乐观价值 "
+            f"{money(optimistic.get('value'))} 元。"
         )
     if conclusion == "avoid":
         return (
-            f"现价 {money(price)} 元（{block.get('price_date')}）高于乐观情景价值 "
+            f"现价 {money(price)} 元（{block.get('price_date')}）高于乐观价值 "
             f"{money(optimistic.get('value'))} 元，按政策判「回避」。"
         )
     return plain_headline(service, result)
@@ -136,21 +139,13 @@ def limitation(service, result: dict[str, Any]) -> str:
     record = result["record"]
     unmet = set((record.get("grade") or {}).get("unmet_conditions") or [])
     parts = []
-    terminal = (record.get("terminal_share") or {}).get("base")
-    if terminal is not None and terminal >= 0.5 and "terminal_continuity_guardrail" not in unmet:
-        parts.append(f"价值中有 {terminal:.1%} 来自五年以后的假设，对长期假设敏感")
+    far = (record.get("two_layer") or {}).get("far_value_share")
+    if far is not None and far >= 0.5 and "far_value_share_guardrail" not in unmet:
+        parts.append(f"价值中有 {far:.1%} 来自五年以后的假设，对长期假设敏感")
     approximations = record.get("approximations") or {}
     impact = approximations.get("total_impact_per_share")
     if impact and "approximation_impact" not in unmet:
         parts.append(f"少量近似处理影响了等级（合计 {impact:.2f} 元/股）")
-    cross = record.get("cross_check") or {}
-    divergence = cross.get("divergence")
-    if (
-        divergence is not None
-        and abs(divergence) >= 0.25
-        and "cross_check_divergence" not in unmet
-    ):
-        parts.append(f"两种算法结果差异 {divergence:+.1%}")
     if not parts:
         parts.append("更多原始数字与条件见 --detail")
     return "；".join(parts) + "。"
@@ -202,13 +197,12 @@ def stock_detail(
                 f"  - {condition_labels([item.get('name')])[0]}：{mark}"
                 f"（要求 {item.get('required')}，观测 {item.get('observed')}）"
             )
+    lines += _two_layer_detail_lines(record)
     sensitivity = record.get("sensitivity") or []
     if sensitivity:
-        lines.append("- 敏感性（折现率/终值增长 ±0.5pp）：")
+        lines.append("- 敏感性（合理价）：")
         for item in sensitivity:
-            lines.append(
-                f"  - {item.get('variable')} {item.get('delta')}: 每股价值 {money(item.get('value_per_share'))}"
-            )
+            lines.append(f"  - {_sensitivity_item_text(item)}")
     approximations = record.get("approximations") or {}
     items = approximations.get("items") or []
     if items:
@@ -223,6 +217,75 @@ def stock_detail(
         lines.append(
             f"- 结论账本：{ledger.get('status')} {ledger.get('detail') or ''}".rstrip()
         )
+    return lines
+
+
+_SENSITIVITY_LABELS = {
+    "discount_rate": ("资金成本", "pp"),
+    "competitive_years": ("竞争优势期", "年"),
+}
+
+
+def _amount(block_value: Any) -> float | None:
+    """卡片里的价值块是 {value, unit, currency}；取数值，缺失返回 None。"""
+    if isinstance(block_value, dict):
+        return block_value.get("value")
+    return block_value
+
+
+def _delta_text(item: dict[str, Any]) -> str:
+    """敏感度档位的读法：资金成本 ±1pp、竞争优势期 ±5 年。"""
+    _label, unit = _SENSITIVITY_LABELS.get(str(item.get("variable")), ("参数", ""))
+    delta = float(item.get("delta") or 0.0)
+    sign = "+" if delta > 0 else "−"
+    if unit == "pp":
+        return f"{sign}{abs(delta) * 100:.0f}pp"
+    return f"{sign}{abs(delta):.0f} 年"
+
+
+def _sensitivity_item_text(item: dict[str, Any]) -> str:
+    value = item.get("value_per_share")
+    if value is None:
+        return f"{_delta_text(item)} → {item.get('note') or '不适用'}"
+    return f"{_delta_text(item)} → 合理价 {money(value)} 元"
+
+
+def _sensitivity_line(record: dict[str, Any], variable: str) -> str:
+    label, _unit = _SENSITIVITY_LABELS.get(variable, ("参数", ""))
+    rows = [item for item in (record.get("sensitivity") or []) if item.get("variable") == variable]
+    parts = []
+    for item in rows:
+        value = item.get("value_per_share")
+        parts.append(
+            f"{_delta_text(item)} → {money(value)} 元" if value is not None
+            else f"{_delta_text(item)} → {item.get('note') or '不适用'}"
+        )
+    return f"{label} " + "；".join(parts)
+
+
+def _two_layer_detail_lines(record: dict[str, Any]) -> list[str]:
+    """--detail：两层价值用到的每个数与出处。"""
+    two = record.get("two_layer") or {}
+    if not two:
+        return []
+    bridge = two.get("bridge") or {}
+    lines = [
+        "- 两层价值用到的数：",
+        f"  - 正常化营收 {_scale(two.get('normalized_revenue'))}"
+        "（最近财年营收按今年累计营收同比只往下调）",
+        f"  - 正常化经营利润 {_scale(two.get('normalized_nopat'))}"
+        "（近 3 年平均 EBIT 利润率 ×（1 − 实际税率））",
+        f"  - 起始回报 {pct(two.get('roic_start'), 2)}（近 5 年平均 ROE 近似）"
+        f"；起始增速 {pct(two.get('growth_start'))}（近 5 年营收复合，已封顶）",
+        f"  - 竞争优势期 {two.get('competitive_years')} 年；资金成本 {pct(two.get('wacc'), 2)}"
+        f"；终值增长 {pct(two.get('terminal_growth'))}",
+        f"  - 桥接：可抵扣现金 {_scale(bridge.get('available_cash'))}"
+        f" − 有息负债 {_scale(bridge.get('debt'))}"
+        f" − 少数股东权益 {_scale(bridge.get('minority_equity'))}；"
+        f"股本 {float(bridge.get('shares') or 0) / 1e8:,.2f} 亿股",
+        f"  - 五年以后的价值占企业价值 {pct(two.get('far_value_share'))}",
+    ]
+    lines += [f"  - {note}" for note in two.get("notes") or []]
     return lines
 
 
@@ -261,10 +324,7 @@ def _why_text(service, result: dict[str, Any], *, formal: bool) -> str:
         return (
             "；".join(extras) + "。" if extras else "没有更多原因；加 --detail 可看原始原因码与条件。"
         )
-    binding_label = {
-        "margin_of_safety": "安全边际（现价需低于合理价打折后的价格）",
-        "pessimistic_value": "悲观情景价值",
-    }.get(str(binding.get("name") or ""), str(binding.get("label") or "—"))
+    binding_label = str(binding.get("label") or "—")
     return (
         f"起约束条件 {binding_label}：{money((binding.get('price') or {}).get('value'))} 元"
         f"｜主要未满足条件：{'、'.join(unmet) if unmet else '无'}"
@@ -355,7 +415,7 @@ def _reverse_detail_lines(record: dict[str, Any], reverse: ImpliedCap | None) ->
             f"  - 股权成本 k {pct(reverse.cost_of_equity, 2)}＝无风险利率 {pct(discount.get('risk_free'), 2)}"
             f" ＋ 股权风险溢价 {pct(discount.get('equity_risk_premium'), 2)}"
             f" ＋ 公司特定溢价 {pct(discount.get('company_specific_premium'), 2)}"
-            "（政策 equity-policy-v1.1，已批准）"
+            ""
         )
     if reverse.market_cap is not None:
         lines.append(
@@ -384,6 +444,7 @@ def _stock_card_lines(
 ) -> list[str]:
     """个股卡片正文（不含详情与免责声明之外的收尾）。"""
     block = result["block"]
+    record = result["record"]
     conclusion = block.get("conclusion") or "undetermined"
     formal = conclusion in ("candidate_buy_point", "wait", "avoid")
     pool_text = "、".join(result["pools"]) if result["pools"] else "不在任何池中"
@@ -391,10 +452,11 @@ def _stock_card_lines(
     price = block.get("price") or {}
     entry = block.get("candidate_entry_price") or {}
     grade = block.get("grade") or {}
+    policy_id = (block.get("policy") or {}).get("policy_id") or "—"
     label = (
-        "正式结论（政策 equity-policy-v1.1，已批准）"
+        f"正式结论（政策 {policy_id}，已批准）"
         if formal
-        else "政策结果（政策 equity-policy-v1.1，已批准）：无法判断"
+        else f"政策结果（政策 {policy_id}，已批准）：无法判断"
     )
     lines = [
         type_line(company_type),
@@ -403,10 +465,6 @@ def _stock_card_lines(
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
         _market_bet_line(reverse, bank_without_inputs=bank_without_inputs),
         f"{label}",
-    ]
-    if conclusion == "avoid":
-        lines.append(f"提示：{AVOID_REVIEW_NOTE}。")
-    lines += [
         "",
         f"现价 {money(price.get('value'))} 元（{block.get('price_date') or '日期未知'}）"
         f"｜买点线 {money(entry.get('value'))} 元"
@@ -415,15 +473,23 @@ def _stock_card_lines(
     report_note = service.market.batch.report_note(target.code)
     if report_note:
         lines.append(report_note)
-    if formal and (values.get("pessimistic") or values.get("base") or values.get("optimistic")):
+    if formal and values:
+        growth_value = (record.get("two_layer") or {}).get("growth_value")
         lines.append(
-            "三档价值（元/股）："
-            f"悲观 {money((values.get('pessimistic') or {}).get('value'))}（最悲观假设下每股值多少）"
-            f"｜合理价（基准） {money((values.get('base') or {}).get('value'))}（安全边际的计算依据）"
-            f"｜乐观 {money((values.get('optimistic') or {}).get('value'))}（高于它就判回避）"
+            "两层价值（元/股）："
+            f"盈利能力价值 {money(_amount(values.get('pessimistic')))}（把公司当成不再增长）"
+            f"｜增长价值 {money(growth_value)}"
+            f"｜合理价（基准） {money(_amount(values.get('base')))}"
+            f"｜乐观 {money(_amount(values.get('optimistic')))}（高于它就判回避）"
         )
+        lines.append(
+            f"买点线 {money(entry.get('value'))} 元/股（＝盈利能力价值 ＋ 一半增长价值）"
+        )
+        if record.get("sensitivity"):
+            lines.append(f"敏感度（合理价）：{_sensitivity_line(record, 'discount_rate')}")
+            lines.append(f"敏感度（合理价）：{_sensitivity_line(record, 'competitive_years')}")
     else:
-        lines.append("三档价值：无（本次不给三档价值）")
+        lines.append("两层价值：无（本次不给研究数字）")
     lines += [
         f"为什么：{_why_text(service, result, formal=formal)}",
         f"它是什么：{pool_text}｜所有制 {result['ownership']}｜周期属性 {result['cycle_label']}"

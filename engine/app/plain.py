@@ -7,16 +7,17 @@ from typing import Any
 # 默认卡片禁止出现的内部术语（W4 扫描）
 BANNED_TERMS = (
     "FCFF",
-    "主模型",
-    "机制默认",
-    "终值连续性护栏",
-    "by_default",
     "DCF",
     "WACC",
     "EBIT",
     "EBITDA",
+    "NOPAT",
+    "ROIC",
+    "EPV",
+    "主模型",
+    "机制默认",
+    "by_default",
     "approximation_impact",
-    "terminal_continuity_guardrail",
     "cross_check_divergence",
     "route_not_evaluable",
 )
@@ -32,28 +33,24 @@ FAMILY_PLAIN = {
 }
 
 REASON_PLAIN = {
-    "TERMINAL_GUARDRAIL_EXPLICIT_CASH": (
-        "未来五年预计自由现金流为负，价值几乎全靠五年以后的假设，系统不给结论。"
+    "NORMALIZED_PROFIT_NONPOSITIVE": (
+        "正常化之后的经营利润不为正（按最近一年营收只往下调算），两层价值不成立，系统不给结论。"
     ),
-    "TERMINAL_GUARDRAIL_TERMINAL_SHARE": (
+    "FAR_VALUE_SHARE_GUARDRAIL": (
         "价值主要来自五年以后的假设，长期假设稍有变化结论就会变，系统不给结论。"
     ),
-    "TERMINAL_GUARDRAIL_BY_DEFAULT": (
-        "这家公司不是按通用方法选中的，系统只能用默认参数试算，不能作为结论。"
-    ),
     "PESSIMISTIC_VALUE_NONPOSITIVE": (
-        "按最悲观的经营假设算出的每股价值为负，负价值无法解释，系统不给结论。"
+        "按盈利能力算出的每股价值不为正，负价值无法解释，系统不给结论。"
     ),
-    "BRIDGE_RECONCILIATION_GAP": (
-        "按利润推算的自由现金流与公司实际经营现金流差额较大，存在未解释项，系统只给部分结果。"
-    ),
-    "CROSS_CHECK_DIVERGENCE": "两种算法算出的价值差得较多，需要解释差异。",
     "BASE_YEAR_ANOMALY": (
         "最近一年的营业收入或利润同比变化过大，口径可能断裂，系统不给结论。"
     ),
+    "ROUTE_DEFAULTED_GENERIC": (
+        "这家公司不是按通用方法选中的，系统只能用默认参数试算，不能作为结论。"
+    ),
     "LEVERAGE_GUARDRAIL_EXCEEDED": "有息负债占比较高，超过政策护栏，系统不给结论。",
     "POLICY_GRADE_C": "数据完整度或模型稳定性只到 C 级，系统只展示研究数字，不给正式结论。",
-    "POLICY_STATUS_PARTIAL": "部分数据没有对上（例如现金流勾稽或护栏），本次只算部分完成。",
+    "POLICY_STATUS_PARTIAL": "部分数据没有对上（例如护栏或数据缺口），本次只算部分完成。",
     "MODEL_FAMILY_NOT_IMPLEMENTED": "这类公司需要专门的估值方法，本版还没有实现，系统不给结论。",
     "CYCLICAL_INDUSTRY_LIST_MATCH": "行业属于明显周期行业，本版还没有实现周期位置判断，系统不给结论。",
     "MISSING_BUSINESS_EVIDENCE": "缺少判断所需的业务资料。",
@@ -61,33 +58,19 @@ REASON_PLAIN = {
     "STALE_PRICE": "价格数据太旧，不能用来给结论。",
     "STALE_FINANCIALS": "财务数据太旧，不能用来给结论。",
     "MISSING_POLICY_FIELD": "缺少政策计算需要的字段。",
-    "MISSING_MODEL_INPUT": "模型需要的数据缺失。",
-    "TERMINAL_VALUE_NOT_APPLIED": "本次没有使用五年后的价值，结果只来自明确预测期。",
-    "GROWTH_NOT_FUNDED_BY_RETENTION": "长期增长率超过公司留存利润能支撑的速度。",
-    "EXCESS_DISTRIBUTION": "分红超过当年利润，需要用存量现金或融资支撑。",
-    "SHARE_COUNT_DIVERGENCE": "当前股本与报告期加权股数差异较大，需要说明稀释影响。",
-    "PRICE_UNAVAILABLE_FOR_COMPARISON": "缺少可核实的收盘价，无法与现价比较。",
-    "DIVIDEND_FISCAL_YEAR_MISSING": "部分分红记录缺所属财年，未并入合计。",
-    "SPECIAL_DIVIDEND_SEPARATED": "特别分红单独列出，未当成可持续分红。",
-    "MODEL_CROSS_CHECK_ONLY": "这个模型只作交叉检查，不用来给结论。",
-    "MODEL_RESEARCH_VALUATION": "研究估值已算出，但参数还没有批准。",
-    "RESEARCH_PARAMETERS_UNAPPROVED": "研究参数还没有批准，不能作为买点依据。",
-    "MODEL_NOT_IMPLEMENTED_EQUITY": "个股估值方法还没有实现。",
-    "MODEL_SELECTION_NOT_IMPLEMENTED": "还没有实现模型适用性判断。",
-    "BANK_CAPITAL_CONSTRAINT": "资本充足率或分红路径触及约束。",
 }
 
 UNMET_PLAIN = {
-    "pessimistic_value_nonpositive": "按最悲观假设算出的价值为负",
-    "terminal_continuity_guardrail": "价值太依赖五年以后的假设",
-    "cross_check_divergence": "两种算法结果差异较大",
+    "pessimistic_value_nonpositive": "按盈利能力算出的价值不为正",
+    "far_value_share_guardrail": "价值太依赖五年以后的假设",
+    "normalized_profit_nonpositive": "正常化经营利润不为正",
     "approximation_impact": "少量近似处理影响了等级",
     "ocf_to_profit": "经营现金流与利润的匹配程度",
     "net_debt_to_ebitda": "有息负债相对经营利润偏高",
     "loss_years": "有亏损年份",
     "available_fiscal_years": "可用年报年份",
+    "dividend_coverage": "分红超过经营现金流减资本开支",
     "route_not_evaluable": "这条路线资料不齐",
-    "bank_risk_evidence": "银行资本与资产质量资料",
     "leverage_guardrail": "有息负债超过护栏",
     "base_year_anomaly": "最近一年同比变化过大",
     "data_freshness": "数据太旧",
@@ -96,16 +79,14 @@ UNMET_PLAIN = {
 }
 
 _PRIORITY = (
-    "TERMINAL_GUARDRAIL_EXPLICIT_CASH",
-    "TERMINAL_GUARDRAIL_TERMINAL_SHARE",
+    "NORMALIZED_PROFIT_NONPOSITIVE",
+    "FAR_VALUE_SHARE_GUARDRAIL",
     "PESSIMISTIC_VALUE_NONPOSITIVE",
-    "BRIDGE_RECONCILIATION_GAP",
     "BASE_YEAR_ANOMALY",
-    "TERMINAL_GUARDRAIL_BY_DEFAULT",
+    "ROUTE_DEFAULTED_GENERIC",
     "LEVERAGE_GUARDRAIL_EXCEEDED",
     "STALE_PRICE",
     "STALE_FINANCIALS",
-    "MISSING_BANK_RISK_EVIDENCE",
     "MISSING_BUSINESS_EVIDENCE",
     "POLICY_GRADE_C",
     "POLICY_STATUS_PARTIAL",
@@ -125,17 +106,15 @@ def unmet_plain(name: str) -> str:
 
 
 _CATEGORY = {
-    "TERMINAL_GUARDRAIL_EXPLICIT_CASH": "cash",
-    "TERMINAL_GUARDRAIL_TERMINAL_SHARE": "terminal",
+    "NORMALIZED_PROFIT_NONPOSITIVE": "pessimistic",
+    "FAR_VALUE_SHARE_GUARDRAIL": "terminal",
     "PESSIMISTIC_VALUE_NONPOSITIVE": "pessimistic",
-    "BRIDGE_RECONCILIATION_GAP": "bridge",
     "BASE_YEAR_ANOMALY": "base",
-    "TERMINAL_GUARDRAIL_BY_DEFAULT": "default",
-    "CROSS_CHECK_DIVERGENCE": "cross",
+    "ROUTE_DEFAULTED_GENERIC": "default",
     "LEVERAGE_GUARDRAIL_EXCEEDED": "leverage",
-    "terminal_continuity_guardrail": "terminal",
+    "normalized_profit_nonpositive": "pessimistic",
     "pessimistic_value_nonpositive": "pessimistic",
-    "cross_check_divergence": "cross",
+    "far_value_share_guardrail": "terminal",
     "approximation_impact": "approx",
     "ocf_to_profit": "bridge",
     "base_year_anomaly": "base",
@@ -197,13 +176,10 @@ CONDITION_LABELS = {
     "loss_years": "亏损年数",
     "ocf_to_profit": "经营现金流/净利润",
     "net_debt_to_ebitda": "净有息负债/EBITDA",
-    "cross_check_divergence": "两条路线分歧",
     "approximation_impact": "近似项影响",
+    "dividend_coverage": "分红覆盖（分红 ≤ 经营现金流 − 资本开支）",
     "bank_risk_evidence": "银行资本与资产质量证据",
     "leverage_guardrail": "杠杆护栏",
-    "terminal_continuity_guardrail": "终值连续性护栏",
-    "pessimistic_value_nonpositive": "悲观情景价值非正",
-    "base_year_anomaly": "基期异常变动",
     "data_freshness": "数据新鲜度",
     "route_not_evaluable": "路线不可评估",
     "price_missing": "缺现价",

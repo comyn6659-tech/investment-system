@@ -29,7 +29,7 @@ CYCLE_TABLE = ROOT / "data" / "bank-pool" / "credit-cycle.csv.gz"
 DEFAULT_INPUTS_FILE = "inputs.csv.gz"
 DEFAULT_HISTORY_FILE = "history.csv.gz"
 BANK_REPORT = ROOT / "data" / "bank-pool" / "report.json"
-EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
 BINDING_TEXT = {"pessimistic_value": "买点线（悲观价值）"}
 TIER_LABELS = (("pessimistic", "悲观档"), ("base", "基准档"), ("optimistic", "乐观档"))
 

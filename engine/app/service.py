@@ -79,11 +79,15 @@ def _unrecognized_card(service, question: str, intent: Intent) -> dict[str, Any]
     return {"markdown": help_card(service, intent), "data": {}}
 
 
+# 默认卡片行数上限：排行卡要列候选与「离买点最近」，v1.2 候选变多后放宽到 45 行。
+DEFAULT_CARD_LINES = 25
+CARD_LINE_LIMITS = {"ranking": 45}
+
 # 意图 → 卡片处理函数：参数为（服务、原问题、意图、标的、是否要详情），返回卡片文字与数据。
 CARDS = {
     "changes": lambda s, q, i, t, d: {"markdown": changes_card(s, detail=d)},
-    "ambiguous": lambda s, q, i, t, d: {"markdown": ambiguous_card(i, t)},
-    "out_of_scope": lambda s, q, i, t, d: {"markdown": out_of_scope_card(i)},
+    "ambiguous": lambda s, q, i, t, d: {"markdown": ambiguous_card(s, i, t)},
+    "out_of_scope": lambda s, q, i, t, d: {"markdown": out_of_scope_card(s, i)},
     "status": lambda s, q, i, t, d: {"markdown": status_card(s, detail=d)},
     "history": lambda s, q, i, t, d: {"markdown": history_card(s, i.target, detail=d)},
     "ranking": lambda s, q, i, t, d: ranking(s, i, detail=d),
@@ -362,7 +366,7 @@ class AskService:
         if notice:
             markdown = self._insert_notice(markdown, notice)
         if not detail:
-            markdown = "\n".join(self._clip(markdown.splitlines()))
+            markdown = "\n".join(self._clip(markdown.splitlines(), limit=CARD_LINE_LIMITS.get(intent.name, DEFAULT_CARD_LINES)))
         # 过期提示是卡片外的系统提醒，不占「卡片 ≤25 行」的正文行数
         stale = self._stale_price_notice()
         if stale and intent.name in PRICE_INTENTS:
@@ -381,12 +385,12 @@ class AskService:
         return "\n".join(lines)
 
     @staticmethod
-    def _clip(lines: list[str]) -> list[str]:
-        """默认卡片不超过 25 行；超出时截断并提示用 --detail（保留末行免责声明）。"""
-        if len(lines) <= 25:
+    def _clip(lines: list[str], *, limit: int = DEFAULT_CARD_LINES) -> list[str]:
+        """默认卡片按种类限行；超出时截断并提示用 --detail（保留末行免责声明）。"""
+        if len(lines) <= limit:
             return lines
         keep_last = lines[-1] if lines and lines[-1].startswith("不构成投资建议") else None
-        room = 24 if keep_last else 25
+        room = limit - 1 if keep_last else limit
         clipped = lines[: room - 1]
         clipped.append("（内容较长已截断；加 --detail 查看全部）")
         if keep_last:

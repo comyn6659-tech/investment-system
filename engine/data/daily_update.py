@@ -23,7 +23,6 @@ LOG = ROOT / "data" / "ledger" / "update-log.jsonl"
 SCHEMA_VERSION = "forward-update/1"
 
 GAP_KIND_BY_STEP = {"quotes": "quotes"}
-SHADOW_STEP = "shadow_equity"
 BANK_CYCLE_STEP = "bank_cycle"
 
 
@@ -122,31 +121,6 @@ def _attach_gap_counts(
     return steps
 
 
-def _shadow_step(
-    clock: datetime, market: Any, store: Any, *, dry_run: bool = False,
-) -> dict[str, Any]:
-    """影子运行：正式结论刷新后，用草案政策重算池内非银行公司。
-
-    影子失败只写进本步骤日志，状态不算 failed，不影响正式更新与每日数据入账。
-    """
-    if dry_run:
-        return {"step": SHADOW_STEP, "status": "skipped", "reason": "dry-run 不写影子账本"}
-    try:
-        from engine.monitor.pools import effective_sets
-        from engine.valuation.shadow import run_shadow
-
-        sets = effective_sets(store=store)
-        codes = (sets["quality"] | sets["income"]) - sets["bank"]
-        result = run_shadow(market=market, analysis_date=clock.date(), codes=codes)
-        return {"step": SHADOW_STEP, "status": "ok", **result}
-    except Exception as exc:  # noqa: BLE001 - 影子出错只记日志，不影响正式更新
-        return {
-            "step": SHADOW_STEP,
-            "status": "error",
-            "error": f"{type(exc).__name__}: {exc}",
-        }
-
-
 def _bank_cycle_step(clock: datetime, *, dry_run: bool) -> dict[str, Any]:
     """财报季应用了新报告期后，顺带补齐银行周期表（只追加新年份）。
 
@@ -167,7 +141,7 @@ def _bank_cycle_step(clock: datetime, *, dry_run: bool) -> dict[str, Any]:
 
 
 def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, Any]]:
-    """监测步骤：财报季更新 → 周度红线扫描 → 结论变化 → 影子运行。
+    """监测步骤：财报季更新 → 周度红线扫描 → 结论变化。
 
     只由完整每日更新调用；`./ask` 的轻量更新与 `--skip-network` 不跑。
     估值输入直接取 `engine/valuation`（市场取数、政策、宏观序列），不经问答层。
@@ -204,7 +178,6 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
                 dry_run=dry_run,
             ),
         ),
-        _shadow_step(clock, market, store, dry_run=dry_run),
     ]
     if earnings_step.get("status") == "applied":
         steps.insert(1, _bank_cycle_step(clock, dry_run=dry_run))
@@ -333,23 +306,12 @@ def commit_daily_data(clock: datetime) -> dict[str, Any]:
         return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
 
 
-def _shadow_detail(item: dict[str, Any]) -> str:
-    """影子步骤在更新摘要里的一行说明；出错时只显示原因。"""
-    if item.get("status") != "ok":
-        return str(item.get("error") or item.get("reason") or "")
-    return (
-        f"评估 {item.get('evaluated', 0)} 家，追加 {len(item.get('added') or [])} 条，"
-        f"未变 {len(item.get('skipped') or [])} 家，出错 {len(item.get('errors') or [])} 家"
-    )
-
-
 def summary_text(payload: dict[str, Any]) -> str:
     labels = {
         "quotes": "全市场行情",
         "earnings_update": "财报季批量快照",
         "monitoring_scan": "红线周度扫描",
         "conclusion_changes": "结论变化",
-        SHADOW_STEP: "影子运行",
         BANK_CYCLE_STEP: "银行周期数据",
     }
     lines = [f"前向更新：{payload['status']}（{payload['run_at']}）"]
@@ -381,8 +343,6 @@ def summary_text(payload: dict[str, Any]) -> str:
                 detail = f"检查 {item.get('checked')} 家，变化 {item.get('changed')} 家"
             else:
                 detail = item.get("reason") or ""
-        if item["step"] == SHADOW_STEP:
-            detail = _shadow_detail(item)
         if item["step"] == BANK_CYCLE_STEP:
             detail = (
                 f"新增 {item.get('rows_added', 0)} 行，表内 {item.get('rows_total', 0)} 行"

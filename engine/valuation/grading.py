@@ -1,4 +1,4 @@
-"""确定性等级与结论映射（政策 §5、§6，R4–R6、R13）。"""
+"""确定性等级与结论映射（政策 §5、§6，条目三）。"""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ from typing import Any
 
 from engine.valuation.company import CompanyInputs
 from engine.valuation.policy import EquityPolicy
+from engine.valuation.two_layer import buy_line_value
 
 GRADE_ORDER = ("A", "B", "C")
+UNDETERMINED_RULES = "grade == C or status in (partial, insufficient_data, unsupported, engine_error)"
 
 
 @dataclass(frozen=True)
@@ -33,13 +35,12 @@ class GradeResult:
     conditions_a: tuple[Condition, ...]
     conditions_b: tuple[Condition, ...]
     unmet: tuple[str, ...]
-    margin: float | None
     notes: tuple[str, ...] = ()
     nearest: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "grade": self.grade, "margin_of_safety": self.margin,
+            "grade": self.grade,
             "conditions_A": [c.to_dict() for c in self.conditions_a],
             "conditions_B": [c.to_dict() for c in self.conditions_b],
             "unmet_conditions": list(self.unmet), "notes": list(self.notes),
@@ -53,10 +54,10 @@ def _ocf_ratio(inputs: CompanyInputs) -> float | None:
     return inputs.ocf_5y / inputs.profit_5y
 
 
-def _net_debt_ebitda(inputs: CompanyInputs, net_debt: float | None = None) -> float | None:
+def _net_debt_ebitda(inputs: CompanyInputs) -> float | None:
     if inputs.ebitda is None or inputs.ebitda <= 0:
         return None
-    debt = max(0.0, inputs.debt - inputs.available_cash) if net_debt is None else max(0.0, net_debt)
+    debt = max(0.0, inputs.debt - inputs.available_cash)
     return debt / inputs.ebitda
 
 
@@ -92,25 +93,24 @@ def _approx_condition(
 
 
 def _coverage_condition(
-    inputs: CompanyInputs, dividend_node: dict[str, Any], *,
-    coverage_applies: bool, coverage_ok: bool,
+    inputs: CompanyInputs, dividend_node: dict[str, Any], *, applies: bool,
 ) -> Condition | None:
-    if not coverage_applies:
+    if not applies:
         return None
+    window = dividend_node["window_years"]
+    required = f"近 {window} 年现金分红合计 ≤（经营现金流 − 资本开支）合计"
     if inputs.dividend_missing_years:
         return Condition(
-            "dividend_coverage",
-            f"近 {dividend_node['window_years']} 年现金分红合计 ≤（经营现金流 − 资本开支）合计",
-            None, False, _missing_note(inputs.dividend_missing_years),
+            "dividend_coverage", required, None, False,
+            _missing_note(inputs.dividend_missing_years),
         )
     assert inputs.dividend_3y_total is not None and inputs.ocf_capex_3y_total is not None
     gap = inputs.ocf_capex_3y_total - inputs.dividend_3y_total
     base = abs(inputs.ocf_capex_3y_total) if inputs.ocf_capex_3y_total else None
     return Condition(
-        "dividend_coverage",
-        f"近 {dividend_node['window_years']} 年现金分红合计 ≤（经营现金流 − 资本开支）合计",
+        "dividend_coverage", required,
         {"dividends": inputs.dividend_3y_total, "ocf_minus_capex": inputs.ocf_capex_3y_total, "gap": gap},
-        coverage_ok,
+        gap >= 0 and not inputs.dividend_missing_years,
         "分红总额与（经营现金流 − 资本开支）均按同一 3 个财年合计",
         distance=(gap / base) if base else None,
     )
@@ -119,24 +119,19 @@ def _coverage_condition(
 def _common_conditions(
     node: dict[str, Any], inputs: CompanyInputs, *,
     loss_years: int, missing: tuple[int, ...], label: str,
-    ocf_ratio: float | None, leverage: float | None, divergence: float | None,
+    ocf_ratio: float | None, leverage: float | None,
     approx_pct: float | None, approximation_total_per_share: float | None,
-    approximation_unquantified: tuple[str, ...],
-    dividend_node: dict[str, Any], coverage_applies: bool, coverage_ok: bool,
+    approximation_unquantified: tuple[str, ...], dividend_node: dict[str, Any],
+    coverage_applies: bool,
 ) -> tuple[Condition, ...]:
-    """A/B 两级共用的条件清单：可得财年、亏损、现金转化、杠杆、交叉检查、近似项与分红覆盖。"""
+    """A/B 两级共用的条件清单：可得财年、亏损、现金转化、杠杆、近似项与分红覆盖。"""
+    minimum_years = node.get("min_available_fiscal_years", node["lookback_fiscal_years"])
     items: list[Condition] = [
         Condition(
-            "available_fiscal_years",
-            f">= {node.get('min_available_fiscal_years', node['lookback_fiscal_years'])}",
-            inputs.available_years,
-            inputs.available_years >= node.get("min_available_fiscal_years", node["lookback_fiscal_years"]),
+            "available_fiscal_years", f">= {minimum_years}", inputs.available_years,
+            inputs.available_years >= minimum_years,
             "可得财年不足时不能声称「无亏损」",
-            distance=_relative_distance(
-                inputs.available_years,
-                float(node.get("min_available_fiscal_years", node["lookback_fiscal_years"])),
-                upper=False,
-            ),
+            distance=_relative_distance(inputs.available_years, float(minimum_years), upper=False),
         ),
         Condition(
             "loss_years",
@@ -144,7 +139,8 @@ def _common_conditions(
             loss_years if not missing else None,
             not missing and loss_years <= node["max_loss_years"],
             _missing_note(missing) if missing else ("亏损年份数按可得年报统计" if label == "A" else "B 级 7 年窗口"),
-            distance=None if missing or node["max_loss_years"] == 0 else _relative_distance(loss_years, float(node["max_loss_years"]), upper=True),
+            distance=None if missing or node["max_loss_years"] == 0
+            else _relative_distance(loss_years, float(node["max_loss_years"]), upper=True),
         ),
         Condition(
             "ocf_to_profit",
@@ -155,32 +151,17 @@ def _common_conditions(
             distance=None if inputs.ocf_missing_years else _relative_distance(ocf_ratio, float(node["ocf_to_profit_min"]), upper=False),
         ),
         Condition(
-            "net_debt_to_ebitda",
-            f"< {node['net_debt_to_ebitda_max']:.1f}",
-            leverage,
+            "net_debt_to_ebitda", f"< {node['net_debt_to_ebitda_max']:.1f}", leverage,
             leverage is not None and leverage < node["net_debt_to_ebitda_max"],
             "（有息负债 − 可抵扣现金）/ EBITDA，净口径",
             distance=_relative_distance(leverage, float(node["net_debt_to_ebitda_max"]), upper=True),
-        ),
-        Condition(
-            "cross_check_divergence",
-            f"< {node['cross_check_divergence_max']:.0%}",
-            divergence,
-            divergence is not None and abs(divergence) < node["cross_check_divergence_max"],
-            "第二条路线不可用时无法验证分歧",
-            distance=_relative_distance(
-                abs(divergence) if divergence is not None else None,
-                float(node["cross_check_divergence_max"]), upper=True,
-            ),
         ),
         _approx_condition(
             node["approximation_impact_max"], approx_pct=approx_pct,
             total=approximation_total_per_share, unquantified=approximation_unquantified,
         ),
     ]
-    coverage = _coverage_condition(
-        inputs, dividend_node, coverage_applies=coverage_applies, coverage_ok=coverage_ok,
-    )
+    coverage = _coverage_condition(inputs, dividend_node, applies=coverage_applies)
     if coverage is not None:
         items.append(coverage)
     return tuple(items)
@@ -206,33 +187,23 @@ def _nearest(
 
 def evaluate_grade(
     policy: EquityPolicy, *, inputs: CompanyInputs, base_value: float | None,
-    divergence: float | None, approximation_total_per_share: float | None,
-    approximation_unquantified: tuple[str, ...] = (), family: str = "non_financial",
-    bank_evidence_ok: bool = False, model_id: str = "equity_dcf_fcff",
+    approximation_total_per_share: float | None,
+    approximation_unquantified: tuple[str, ...] = (), model_id: str | None = None,
 ) -> GradeResult:
     a = policy.node("grade.A")
     b = policy.node("grade.B")
     notes: list[str] = []
-    ocf_ratio = _ocf_ratio(inputs)
-    leverage = _net_debt_ebitda(inputs)
-    approx_pct = approximation_total_per_share / base_value if base_value and approximation_total_per_share is not None else None
-
+    approx_pct = (
+        approximation_total_per_share / base_value
+        if base_value and approximation_total_per_share is not None else None
+    )
     dividend_node = policy.node("grade.dividend_coverage")
-    dividend_routes = set(dividend_node["applies_to"])
-    coverage_applies = model_id in dividend_routes or (
-        model_id == "bank_dividend_discount" and "bank_dividend_discount" in dividend_routes
-    )
-    coverage_ok = (
-        inputs.dividend_3y_total is not None
-        and inputs.ocf_capex_3y_total is not None
-        and inputs.dividend_3y_total <= inputs.ocf_capex_3y_total
-        and not inputs.dividend_missing_years
-    )
+    coverage_applies = model_id in set(dividend_node.get("applies_to") or ())
     shared = dict(
-        ocf_ratio=ocf_ratio, leverage=leverage, divergence=divergence,
-        approx_pct=approx_pct, approximation_total_per_share=approximation_total_per_share,
-        approximation_unquantified=approximation_unquantified,
-        dividend_node=dividend_node, coverage_applies=coverage_applies, coverage_ok=coverage_ok,
+        ocf_ratio=_ocf_ratio(inputs), leverage=_net_debt_ebitda(inputs), approx_pct=approx_pct,
+        approximation_total_per_share=approximation_total_per_share,
+        approximation_unquantified=approximation_unquantified, dividend_node=dividend_node,
+        coverage_applies=coverage_applies,
     )
     conditions_a = _common_conditions(
         a, inputs, loss_years=inputs.loss_years, missing=inputs.loss_missing_10, label="A", **shared,
@@ -240,37 +211,27 @@ def evaluate_grade(
     conditions_b = _common_conditions(
         b, inputs, loss_years=inputs.loss_years_7, missing=inputs.loss_missing_7, label="B", **shared,
     )
-    if family == "bank" and not bank_evidence_ok:
-        notes.append("银行路线：未取得资本充足率/不良率/拨备覆盖率，按政策最高只能 C 级")
-        return GradeResult(
-            grade="C", conditions_a=conditions_a, conditions_b=conditions_b,
-            unmet=("bank_risk_evidence",), margin=None, notes=tuple(notes),
-        )
-
     if all(c.passed for c in conditions_a):
         return GradeResult(
             grade="A", conditions_a=conditions_a, conditions_b=conditions_b, unmet=(),
-            margin=float(a["margin_of_safety"]), notes=tuple(notes),
-            nearest=_nearest(policy, conditions_a, only_unmet=False),
+            notes=tuple(notes), nearest=_nearest(policy, conditions_a, only_unmet=False),
         )
-    unmet_b = tuple(c.name for c in conditions_b if not c.passed)
     if all(c.passed for c in conditions_b):
         notes.append("A 级条件未全部满足，但满足 B 级条件")
         return GradeResult(
             grade="B", conditions_a=conditions_a, conditions_b=conditions_b,
-            unmet=tuple(c.name for c in conditions_a if not c.passed),
-            margin=float(b["margin_of_safety"]), notes=tuple(notes),
+            unmet=tuple(c.name for c in conditions_a if not c.passed), notes=tuple(notes),
             nearest=_nearest(policy, conditions_b, only_unmet=False),
         )
-    if family == "bank" and bank_evidence_ok:
-        notes.append("银行路线最高 B 级；本次未达到 B 级条件")
     combined: list[str] = []
-    for name in [c.name for c in conditions_a if not c.passed] + list(unmet_b):
+    for name in [c.name for c in conditions_a if not c.passed] + [
+        c.name for c in conditions_b if not c.passed
+    ]:
         if name not in combined:
             combined.append(name)
     return GradeResult(
         grade="C", conditions_a=conditions_a, conditions_b=conditions_b,
-        unmet=tuple(combined), margin=None, notes=tuple(notes),
+        unmet=tuple(combined), notes=tuple(notes),
         nearest=_nearest(policy, conditions_b, only_unmet=True),
     )
 
@@ -285,76 +246,55 @@ def force_grade_c(result: GradeResult, name: str, *, note: str = "") -> GradeRes
         notes.append(note)
     return GradeResult(
         grade="C", conditions_a=result.conditions_a, conditions_b=result.conditions_b,
-        unmet=tuple(unmet), margin=None, notes=tuple(notes), nearest=result.nearest,
+        unmet=tuple(unmet), notes=tuple(notes), nearest=result.nearest,
     )
 
 
 def conclude(
     policy: EquityPolicy, *, grade: str, status: str, price: float | None,
-    values: dict[str, float] | None, margin: float | None,
+    values: dict[str, float] | None,
 ) -> dict[str, Any]:
+    """结论只看现价与买点线、乐观价值（条目三）：不再按等级打折、不再与悲观价值取低。"""
     node = policy.node("conclusion")
     if status != "complete":
         return {
             "conclusion": "undetermined", "reason": f"结果状态为 {status}：按政策不给正式结论",
             "rule": node["undetermined"]["rule"], "thresholds": None,
         }
-    if grade not in ("A", "B") or values is None or price is None or margin is None:
+    if grade not in ("A", "B") or not values or price is None:
         return {
             "conclusion": "undetermined", "reason": f"确定性等级 {grade}：按政策不给正式结论",
             "rule": node["undetermined"]["rule"], "thresholds": None,
         }
     base = values["base"]
-    pess = values["pessimistic"]
-    opt = values["optimistic"]
-    entry = base * (1.0 - margin)
-    binding = "margin_of_safety" if entry <= pess else "pessimistic_value"
+    pessimistic = values["pessimistic"]
+    optimistic = values["optimistic"]
+    buy_line = buy_line_value(policy, values)
     thresholds = {
-        "price": price, "base_value": base, "pessimistic_value": pess,
-        "optimistic_value": opt, "margin_of_safety": margin,
-        "candidate_entry_price": entry, "candidate_requires_price_below_pessimistic": pess,
-        "avoid_requires_price_above": opt, "binding_condition": binding,
-        "binding_price": min(entry, pess),
-        "binding_condition_text": (
-            "安全边际（基准价值 × (1 − M)）" if binding == "margin_of_safety" else "悲观情景价值"
-        ),
+        "price": price, "buy_line": buy_line, "candidate_entry_price": buy_line,
+        "profitability_value": pessimistic, "base_value": base, "optimistic_value": optimistic,
+        "binding_condition": "buy_line",
+        "binding_condition_text": "买点线（盈利能力价值 ＋ 一半增长价值）",
+        "binding_price": buy_line, "avoid_requires_price_above": optimistic,
     }
-    if price <= entry and price <= pess:
+    if price <= buy_line:
         return {
             "conclusion": "candidate_buy_point",
-            "reason": "价格不高于基准价值×(1−安全边际)，且不高于悲观情景价值",
+            "reason": "现价不高于买点线（盈利能力价值 ＋ 一半增长价值）",
             "rule": node["candidate_buy_point"]["rule"], "thresholds": thresholds,
         }
-    if price > opt:
+    if price > optimistic:
         return {
             "conclusion": "avoid", "reason": "价格高于乐观情景价值",
             "rule": node["avoid"]["rule"], "thresholds": thresholds,
         }
     return {
-        "conclusion": "wait", "reason": "不满足候选买点条件，也未高于乐观情景价值",
+        "conclusion": "wait", "reason": "现价高于买点线，也未高于乐观情景价值",
         "rule": node["wait"]["rule"], "thresholds": thresholds,
     }
 
 
-def margin_sensitivity(
-    policy: EquityPolicy, *, grade: str, status: str, price: float | None,
-    values: dict[str, float] | None,
-) -> list[dict[str, Any]]:
-    grid = policy.node("grade.margin_sensitivity")
-    margins: list[float] = []
-    for key in ("A", "B"):
-        for item in grid[key]:
-            value = float(item)
-            if value not in margins:
-                margins.append(value)
-    out: list[dict[str, Any]] = []
-    for margin in sorted(margins):
-        result = conclude(policy, grade=grade, status=status, price=price, values=values, margin=margin)
-        out.append({"margin_of_safety": margin, "conclusion": result["conclusion"], "is_policy_margin": False})
-    return out
-
-
 __all__ = [
-    "Condition", "GRADE_ORDER", "GradeResult", "conclude",
-    "evaluate_grade", "force_grade_c", "margin_sensitivity",
+    "Condition", "GRADE_ORDER", "GradeResult", "UNDETERMINED_RULES", "conclude",
+    "evaluate_grade", "force_grade_c",
 ]

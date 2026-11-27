@@ -32,7 +32,6 @@ from engine.app.company_type import (
     ordered_types,
     type_line,
 )
-from engine.app.formatting import AVOID_REVIEW_NOTE
 from engine.app.intent import INDEX_ETF_REMOVED, SUPPORTED_QUESTIONS
 from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
 from engine.app.service import AskService
@@ -47,7 +46,7 @@ REPORTS = {
 }
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 TZ = ZoneInfo("Asia/Singapore")
-FORMAL_LABEL = "正式结论（政策 equity-policy-v1.1，已批准）"
+FORMAL_LABEL = "正式结论（政策 equity-policy-v1.2，已批准）"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 GROUP_RE = re.compile(r"^【(?P<type>.+?)】（(?P<count>\d+) 家）$")
@@ -78,8 +77,9 @@ def _card_contract(intent: str, name: str, markdown: str) -> list[str]:
         problems.append(f"{name} 首行不是「{prefix}」：{first!r}")
     if intent in ("stock", "bank") and (len(lines) < 2 or lines[1] != hint_line()):
         problems.append(f"{name} 第二行不是护城河提示")
-    if len(lines) > 25:
-        problems.append(f"{name} 超过 25 行")
+    limit = 45 if intent == "ranking" else 25
+    if len(lines) > limit:
+        problems.append(f"{name} 超过 {limit} 行")
     if "不构成投资建议" not in markdown:
         problems.append(f"{name} 缺免责声明")
     if not re.search(r"20\d\d-\d\d-\d\d", markdown):
@@ -235,19 +235,36 @@ def test_unknown_name_and_missing_subject_hints(card):
 
 # --- 个股、银行、指数卡片 ---------------------------------------------------
 def test_stock_card_structure_and_detail(card):
-    default = card("茅台怎么样")
+    """正式结论的个股卡片：两层价值、买点线说明与两组敏感度都要在同一张卡上。"""
+    default = card("杰克科技怎么样")
     lines = default.markdown.splitlines()
-    assert lines[0].startswith("类型：好公司型＋收息型")
+    assert lines[0].startswith("类型：好公司型")
     assert lines[1].startswith("提示：系统不判断护城河")
-    assert "**结论：等待**" in default.markdown
+    assert "**结论：回避**" in default.markdown
     assert FORMAL_LABEL in default.markdown
-    for prefix in ("现价 ", "为什么：", "它是什么：", "局限：", "来源与日期："):
+    assert "不作为卖出依据" not in default.markdown
+    for prefix in ("现价 ", "两层价值（元/股）：", "买点线 ", "为什么：", "它是什么：", "局限：",
+                   "来源与日期："):
         assert any(line.startswith(prefix) for line in lines), prefix
-    assert any("三档价值（元/股）" in line for line in lines)
+    assert any("盈利能力价值" in line and "增长价值" in line and "合理价（基准）" in line
+               and "乐观" in line for line in lines)
+    assert any("＝盈利能力价值 ＋ 一半增长价值" in line for line in lines)
+    assert sum("敏感度（合理价）" in line for line in lines) == 2
+    assert any("资金成本" in line and "pp" in line for line in lines)
+    assert any("竞争优势期" in line and "年" in line for line in lines)
     assert lines[-1] == "不构成投资建议。"
-    detail = card("茅台怎么样", detail=True).markdown
+    detail = card("杰克科技怎么样", detail=True).markdown
     assert len(detail.splitlines()) > len(lines) and "【详情】" in detail
+    assert "两层价值用到的数" in detail and "正常化营收" in detail
     assert detail.rstrip().endswith("不构成投资建议。")
+
+
+def test_undetermined_stock_card_explains_why_and_hides_numbers(card):
+    text = card("贵州茅台怎么样").markdown
+    assert "**结论：无法判断**" in text
+    assert "近似" in text
+    assert "两层价值：无（本次不给研究数字）" in text
+    assert "增长价值" not in text
 
 
 def test_bank_card_metrics_and_outside_pool_wording(card):
@@ -379,7 +396,6 @@ def test_market_bet_does_not_touch_conclusion_or_ledger_record(service):
     stock_cards.market_bet(service, result)
     assert json.dumps(result["record"], sort_keys=True, default=str) == record_before
     assert json.dumps(result["block"], sort_keys=True, default=str) == block_before
-    assert result["block"]["conclusion"] == "wait"
 
 
 def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
@@ -424,23 +440,23 @@ def test_index_and_etf_questions_get_one_scope_sentence(card):
 
 def test_byd_reason_text_is_explained_once(service, card):
     text = card("比亚迪怎么样").markdown
-    assert text.count("未来五年预计自由现金流为负") == 1
-    assert text.count("按最悲观的经营假设算出的每股价值为负") == 1
-    assert text.count("三档价值：无") == 1
-    for term in ("FCFF", "主模型", "机制默认", "终值连续性护栏"):
+    assert text.count("**结论：无法判断**") == 1
+    assert text.count("两层价值：无") == 1
+    assert "这家公司不是按通用方法选中的" in text
+    for term in ("FCFF", "主模型", "机制默认", "终值连续性护栏", "NOPAT", "ROIC", "EPV"):
         assert term not in text
     for question in ("为什么比亚迪不是好公司", "比亚迪算不算好公司", "比亚迪是好公司吗"):
         result = card(question)
         assert result.intent.name == "membership", question
         assert result.target.code == "002594"
         assert "不在好公司池" in result.markdown and "成绩单" in result.markdown
-        assert "未通过" in result.markdown and "三档价值" not in result.markdown
+        assert "未通过" in result.markdown and "两层价值" not in result.markdown
     # 不适用当前模型的行业要写清原因，不用内部术语
     insurance = card("中国平安").markdown
     assert "保险公司需要专门的估值方法" in insurance and "保险" in insurance
     assert "cyclical" not in insurance
     bridge = card("格力电器现在能买吗").markdown
-    assert "经营现金流" in bridge and "partial" not in bridge
+    assert "**结论：候选买点**" in bridge and "partial" not in bridge
 
 
 def test_cycle_labels(card):
@@ -465,9 +481,9 @@ def test_ledger_write_is_append_only_and_deduped(tmp_path):
     ledger = tmp_path / "equity.jsonl"
     service = AskService(allow_update=False, write_ledger=True, ledger_path=ledger,
                          use_live_quotes=False, analysis_date=date(2026, 11, 14))
-    assert service.ask("茅台怎么样").data["ledger"]["status"] == "added"
+    assert service.ask("杰克科技怎么样").data["ledger"]["status"] == "added"
     assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
-    assert service.ask("茅台怎么样").data["ledger"]["status"] == "skipped"
+    assert service.ask("杰克科技怎么样").data["ledger"]["status"] == "skipped"
     assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
     # 无法判断不写入
     service.ask("京东方A怎么样")
@@ -541,3 +557,20 @@ def test_help_lists_supported_questions(card):
         assert item.split("：")[0] in text
 
 
+
+
+# --- 只读逐家报告 -----------------------------------------------------------
+def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
+    from engine.app.update_cli import equity_report_line
+    from engine.app import stock_cards
+
+    formal = stock_cards.evaluate_stock(service, "603337", write_ledger=False)
+    line = equity_report_line({"code": "603337", "name": formal["name"],
+                               "pools": formal["pools"], "record": formal["record"]})
+    for token in ("603337", "：现价 ", "｜评级 ", "｜状态 ", "｜盈利能力价值 ", "｜买点线 ",
+                  "｜合理价 ", "｜乐观 ", "｜5 年后占比 ", "｜结论 回避"):
+        assert token in line, (token, line)
+    undetermined = stock_cards.evaluate_stock(service, "600519", write_ledger=False)
+    tail = equity_report_line({"code": "600519", "name": undetermined["name"],
+                               "pools": undetermined["pools"], "record": undetermined["record"]})
+    assert "｜结论 无法判断（" in tail and "）" in tail

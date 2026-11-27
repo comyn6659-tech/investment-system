@@ -23,6 +23,13 @@ from engine.app.stock_cards import company_result, evaluate_stock
 POOL_TEXT = {"all": "两个池（去重、非银行）", "quality": "好公司池", "income": "稳定收息池"}
 
 
+def _policy_source_text(service) -> str:
+    """排行卡的来源行：政策标识与批准日期都从政策文件读，不在卡片里另写一份。"""
+    policy = service.policy
+    approval = policy.data.get("approval") or {}
+    return f"政策 {policy.policy_id}（已批准 {approval.get('approved_at')}）"
+
+
 def pool_codes(service, pool: str | None) -> list[str]:
     if pool == "quality":
         return sorted(service.pool_sets["quality"] - service.pool_sets["bank"])
@@ -71,8 +78,8 @@ def _equity_ranking_rows(service, codes: list[str]) -> list[dict[str, Any]]:
 
 def _candidate_lines(candidates: list[dict[str, Any]], *, detail: bool) -> list[str]:
     if not candidates:
-        return ["当前没有同时满足安全边际与悲观价值约束的标的。"]
-    return ["候选买点（现价不高于买点线，且不高于悲观价值）："] + grouped_ranking_lines(
+        return ["当前没有现价不高于买点线的标的。"]
+    return ["候选买点（现价不高于买点线＝盈利能力价值 ＋ 一半增长价值）："] + grouped_ranking_lines(
         candidates,
         limit=None if detail else 10,
         render=lambda row: (
@@ -131,7 +138,7 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
         "",
         "入池不等于买入：池名单只说明历史公开数据满足规则，不代表现在值得买。",
         "说明：排序只按「现价距买点线」，不代表公司质量或收益预期；无法判断的标的不参与排行。",
-        f"来源与日期：价格 腾讯财经（{data_date}）；政策 equity-policy-v1.1（已批准 2026-11-12）；"
+        f"来源与日期：价格 腾讯财经（{data_date}）；{_policy_source_text(service)}；"
         "财务 东方财富批量快照 2026-11-12。",
         "不构成投资建议。",
     ]
@@ -332,7 +339,12 @@ def scorecard_rows(service, pool: str, code: str, result) -> list[tuple[str, str
 def membership(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     target = intent.target
     if target is None or target.kind != "stock":
-        return {"markdown": out_of_scope_card(service, "", Intent("out_of_scope", reason="池名单只针对 A 股个股")), "data": {}}
+        return {
+            "markdown": out_of_scope_card(
+                service, Intent("out_of_scope", reason="池名单只针对 A 股个股")
+            ),
+            "data": {},
+        }
     pool = intent.pool or "quality"
     if pool == "all":
         pool = "quality"

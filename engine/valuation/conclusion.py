@@ -17,9 +17,9 @@ TZ = ZoneInfo("Asia/Singapore")
 POLICY_CONCLUSION_VERSION = "equity-policy-conclusion/1"
 _GRADE_MEANING = "A/B/C 衡量的是数据完整度与模型稳定性，不是公司质量。"
 _VALUE_USAGE = {
-    "pessimistic": "候选买点的第二道约束：现价还须不高于悲观情景价值",
-    "base": "安全边际基准：候选买点要求现价 ≤ 基准价值 × (1 − 安全边际)",
-    "optimistic": "回避线：现价高于乐观情景价值即判「回避」",
+    "pessimistic": "盈利能力价值（悲观档）：不含任何增长，是买点线的起点",
+    "base": "合理价（基准）：买点线的计算依据（买点线 ＝ 盈利能力价值 ＋ 一半增长价值）",
+    "optimistic": "乐观档：现价高于它就判「回避」",
 }
 
 
@@ -62,7 +62,7 @@ def build_policy_conclusion(
     pessimistic = values.get("pessimistic"); value_note = None
     if pessimistic is not None and pessimistic <= 0:
         pessimistic = None
-        value_note = "悲观情景价值非正，负价值不可解释，按政策不展示"
+        value_note = "盈利能力价值非正，负价值不可解释，按政策不展示"
     return {
         "payload_version": POLICY_CONCLUSION_VERSION,
         "analysis_date": analysis_date,
@@ -76,7 +76,6 @@ def build_policy_conclusion(
         "grade": {
             "grade": grade,
             "meaning": _GRADE_MEANING,
-            "margin_of_safety": grade_node.get("margin_of_safety"),
             "unmet_conditions": list(grade_node.get("unmet_conditions") or []),
         },
         "values": {
@@ -174,7 +173,7 @@ def append_evaluation(
             price_date=str(record.get("price_as_of") or ""),
             values={key: float(values[key]) for key in ("pessimistic", "base", "optimistic")},
             grade=str(grade),
-            margin_of_safety=(record.get("grade") or {}).get("margin_of_safety"),
+            margin_of_safety=None,
             conclusion=conclusion,
             binding_condition=str(
                 ((record.get("trial_conclusion") or {}).get("thresholds") or {}).get(

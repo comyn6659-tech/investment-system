@@ -30,9 +30,9 @@ from engine.valuation.freshness import check_freshness
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.1.json"
+APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
 BATCH = BatchStore()
-POLICY = SimpleNamespace(policy_id="equity-policy-v1.1", policy_digest="pol-test")
+POLICY = SimpleNamespace(policy_id="equity-policy-v1.2", policy_digest="pol-test")
 FORMAL = ("candidate_buy_point", "wait", "avoid")
 
 
@@ -45,7 +45,7 @@ def _formal(
         instrument_id=f"EQUITY:{code}.SH",
         code=code,
         analysis_date="2026-11-12",
-        policy_version="equity-policy-v1.1",
+        policy_version="equity-policy-v1.2",
         policy_digest="pol-test",
         snapshot_id=snapshot,
         price=price,
@@ -64,7 +64,7 @@ def _reversal(reversal_of: str, **overrides) -> ConclusionRecord:
         instrument_id="EQUITY:601216.SH",
         code="601216",
         analysis_date="2026-11-13",
-        policy_version="equity-policy-v1.1",
+        policy_version="equity-policy-v1.2",
         policy_digest="pol-test",
         snapshot_id="snap-b",
         price=None,
@@ -129,7 +129,7 @@ def new_records(tmp_path_factory) -> list[dict]:
         allow_update=False, write_ledger=True, ledger_path=ledger_path,
         use_live_quotes=True, analysis_date=date(2026, 11, 15),
     )
-    service.ask("600519 怎么样")
+    service.ask("杰克科技怎么样")
     return ConclusionLedger(ledger_path).load()
 
 
@@ -159,7 +159,7 @@ def snapshot():
 # --- 追溯与复算 -------------------------------------------------------------
 def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
     rows = new_records
-    assert {row["code"] for row in rows} == {"600519"}
+    assert {row["code"] for row in rows} == {"603337"}
     for row in rows:
         trace = row["trace"]
         assert trace["schema_version"] == "conclusion-trace/1"
@@ -296,7 +296,7 @@ def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
     assert reversal["reversal_of"] == latest.record_id
     assert reversal["analysis_date"] == "2026-11-13"
     assert reversal["snapshot_id"] == "snap-b"
-    assert reversal["policy_version"] == "equity-policy-v1.1"
+    assert reversal["policy_version"] == "equity-policy-v1.2"
     assert reversal["reason_codes"] == [
         "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
     ]
@@ -399,7 +399,7 @@ def test_ask_write_keeps_real_ledger_and_policy_unchanged():
         allow_update=False, write_ledger=True, use_live_quotes=False,
         analysis_date=date(2026, 11, 14),
     )
-    service.ask("600519 怎么样")
+    service.ask("杰克科技怎么样")
     assert ledger_paths.ledger_hashes() == ledger_before
     assert ledger_paths.file_sha256(APPROVED_POLICY) == policy_before
     rows = [
@@ -407,4 +407,4 @@ def test_ask_write_keeps_real_ledger_and_policy_unchanged():
         for line in service.write_ledger_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    assert any(row.get("code") == "600519" for row in rows)
+    assert any(row.get("code") == "603337" for row in rows)

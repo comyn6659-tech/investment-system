@@ -5,8 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 
-AVOID_REVIEW_NOTE = "估值规则复核中，'回避'不作为卖出依据"
-
 CONCLUSION_LABELS = {
     "candidate_buy_point": "候选买点",
     "wait": "等待",
@@ -57,7 +55,6 @@ def plain_condition_label(text: str) -> str:
 
 
 __all__ = [
-    "AVOID_REVIEW_NOTE",
     "CONCLUSION_LABELS",
     "POOL_LABELS",
     "conclusion_label",

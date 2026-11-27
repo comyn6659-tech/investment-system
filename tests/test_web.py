@@ -269,8 +269,8 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     assert status == 200
     data = payload["status"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
-    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.1"
-    assert data["equity_policy"]["approved_at"] == "2026-11-12"
+    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.2"
+    assert data["equity_policy"]["approved_at"] == "2026-11-27"
     assert data["pool_rules"]["next_review_date"] == "2027-11-13"
     # 银行估值 v2.2 已于 2026-11-27 批准；按 T11b-补 不设复核日期。
     assert data["bank_valuation"]["approved_at"] == "2026-11-27"
@@ -309,8 +309,8 @@ def test_page_ask_writes_ledger_like_ask_and_skips_repeat():
     server, url, _thread = start_in_thread(app)
     try:
         real_before = ledger_paths.ledger_hashes()
-        status, first = post_json(_api(url, "api/ask"), {"question": "贵州茅台怎么样"})
-        status2, second = post_json(_api(url, "api/ask"), {"question": "贵州茅台怎么样"})
+        status, first = post_json(_api(url, "api/ask"), {"question": "杰克科技怎么样"})
+        status2, second = post_json(_api(url, "api/ask"), {"question": "杰克科技怎么样"})
         assert (status, status2) == (200, 200)
         assert first["data"]["ledger"]["status"] in ("added", "skipped")
         assert second["data"]["ledger"]["status"] == "skipped"
@@ -319,11 +319,11 @@ def test_page_ask_writes_ledger_like_ask_and_skips_repeat():
         ledger = ledger_paths.ledger_dir() / "equity-conclusions.jsonl"
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         matching = [row for row in rows
-                    if str(row.get("code")) == "600519" and row.get("analysis_date") == "2026-11-14"]
+                    if str(row.get("code")) == "603337" and row.get("analysis_date") == "2026-11-14"]
         assert matching, "页面提问没有写账本"
         assert len({row["snapshot_id"] for row in matching}) == len(matching)
         record = matching[-1]
-        assert record["policy_version"] == "equity-policy-v1.1"
+        assert record["policy_version"] == "equity-policy-v1.2"
         assert record["snapshot_id"] and record["values"]["base"]
         trace = record.get("trace") or {}
         assert trace.get("policy", {}).get("sha256")

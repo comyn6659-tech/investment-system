@@ -23,6 +23,7 @@ from engine.ledger.records import (
 )
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.notify import NotifyResult, notify
+from engine.monitor.pools import effective_sets
 from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.valuation.equity import evaluate_equity
 from engine.valuation.macro import load_macro_series
@@ -65,6 +66,7 @@ def _stock_change(
     macro: Mapping[str, Any],
     analysis_date: date,
     ledger_path: Path,
+    pool_sets: Mapping[str, set[str]],
 ) -> dict[str, Any]:
     quote = market.quote_for(code)
     result = evaluate_equity(
@@ -76,6 +78,10 @@ def _stock_change(
         price=quote.get("price"),
         price_date=quote.get("price_date"),
         use_live_quotes=market.use_live_quotes,
+        pools=tuple(
+            name for name in ("quality", "income", "bank")
+            if code in (pool_sets.get(name) or set())
+        ),
     )
     new = str((result.get("block") or {}).get("conclusion") or "undetermined")
     if new == old:
@@ -133,7 +139,7 @@ def _change_entry(item: dict[str, Any], *, today: str) -> dict[str, Any]:
             "old": item["old"],
             "new": item["new"],
             "outcome": outcome,
-            "policy": "equity-policy-v1.1 / bank-valuation-v2.2",
+            "policy": "equity-policy-v1.2 / bank-valuation-v2.2",
         },
     }
 
@@ -148,6 +154,7 @@ def _recheck_latest(
     ledger_path: Path,
     bank_codes: Collection[str],
     bank_formal: bool,
+    pool_sets: Mapping[str, set[str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """逐家重跑正式结论；返回（结论变化的公司、出错的公司、跳过的银行）。
 
@@ -177,6 +184,7 @@ def _recheck_latest(
                     macro=macro,
                     analysis_date=analysis_date,
                     ledger_path=ledger_path,
+                    pool_sets=pool_sets,
                 )
         except Exception as exc:  # noqa: BLE001 - 单家失败不阻断
             errors.append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
@@ -211,6 +219,7 @@ def refresh_conclusions(
     if not latest:
         return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
     bank_formal = bank_formal_enabled()
+    pool_sets = effective_sets(store=store)
     changes, errors, skipped_banks = _recheck_latest(
         latest,
         market=market,
@@ -220,6 +229,7 @@ def refresh_conclusions(
         ledger_path=ledger_path,
         bank_codes=bank_codes,
         bank_formal=bank_formal,
+        pool_sets=pool_sets,
     )
 
     entries: list[dict[str, Any]] = []

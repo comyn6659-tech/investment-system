@@ -55,20 +55,6 @@ def _da(annual: AnnualFinancials) -> float:
     return sum(annual.number(name) or 0.0 for name in parts)
 
 
-def _receivables(annual: AnnualFinancials) -> float | None:
-    value = annual.number("receivables_notes")
-    if value is None:
-        value = annual.number("receivables")
-    return value
-
-
-def _payables(annual: AnnualFinancials) -> float | None:
-    value = annual.number("payables_notes")
-    if value is None:
-        value = annual.number("payables")
-    return value
-
-
 def _payout_stats(
     book: DividendBook | None, history: FinancialHistory, shares: float,
     base_year: int, window: int,
@@ -121,8 +107,8 @@ def _base_annual(history: FinancialHistory, base_year: int) -> tuple[AnnualFinan
 
 def _statement_ratios(
     history: FinancialHistory, base_year: int, window: int, policy: EquityPolicy,
-) -> tuple[float, list[str], float, list[str], float, float]:
-    """EBIT 利润率、实际税率、折旧摊销与资本开支强度（同一窗口均值）。"""
+) -> tuple[float, list[str], float, list[str]]:
+    """EBIT 利润率与实际税率（同一窗口均值）。"""
     ebit_margin, ebit_years = _average_over_years(
         history, base_year, window,
         lambda a: (_ebit(a) / a.number("revenue")) if a.number("revenue") else None,
@@ -143,37 +129,7 @@ def _statement_ratios(
     tax_rate, tax_years = _average_over_years(history, base_year, window, _tax)
     if tax_rate is None:
         raise PolicyModelError("缺少实际税率（所得税费用/利润总额）")
-    da_pct, _ = _average_over_years(
-        history, base_year, window,
-        lambda a: _da(a) / a.number("revenue") if a.number("revenue") else None,
-    )
-    capex_pct, _ = _average_over_years(
-        history, base_year, window,
-        lambda a: (a.number("capex") / a.number("revenue"))
-        if a.number("capex") is not None and a.number("revenue") else None,
-    )
-    if da_pct is None or capex_pct is None:
-        raise PolicyModelError("缺少折旧摊销或资本开支（现金流量表）")
-    return ebit_margin, ebit_years, tax_rate, tax_years, da_pct, capex_pct
-
-
-def _nwc_intensity(history: FinancialHistory, base_year: int, window: int) -> tuple[float, bool]:
-    def _nwc(a: AnnualFinancials) -> float | None:
-        inventory = a.number("inventory")
-        receivables = _receivables(a)
-        payables = _payables(a)
-        rev = a.number("revenue")
-        if rev is None or rev <= 0:
-            return None
-        if inventory is None and receivables is None and payables is None:
-            return None
-        return ((inventory or 0.0) + (receivables or 0.0) - (payables or 0.0)) / rev
-
-    nwc_intensity, _ = _average_over_years(history, base_year, window, _nwc)
-    missing = nwc_intensity is None
-    if missing:
-        nwc_intensity = 0.0
-    return nwc_intensity, missing
+    return ebit_margin, ebit_years, tax_rate, tax_years
 
 
 def _roe_profile(
@@ -182,7 +138,7 @@ def _roe_profile(
     equity = base.number("equity_parent")
     profit_parent = base.number("net_profit_parent")
     roe_latest = profit_parent / equity if profit_parent is not None and equity else None
-    roe_window = int(policy.value("terminal.roe_window"))
+    roe_window = int(policy.value("competitive_advantage.roic_start_window"))
     roe_values: list[float] = []
     for offset in range(roe_window):
         annual = _annual(history, base_year - offset)
@@ -199,24 +155,17 @@ def _roe_profile(
 
 def _growth_inputs(
     history: FinancialHistory, snapshot: Any, base_year: int, revenue: float, policy: EquityPolicy,
-) -> tuple[float | None, float | None, float, str]:
+) -> tuple[float | None, float, str]:
     growth_window = int(policy.value("forecast.growth_window"))
-    growth_window_short = int(policy.value("forecast.growth_window_short"))
     cagr5 = None
     five_years_ago = _annual(history, base_year - growth_window)
     if five_years_ago is not None:
         old_revenue = five_years_ago.number("revenue")
         if old_revenue is not None and old_revenue > 0 and revenue > 0:
             cagr5 = (revenue / old_revenue) ** (1.0 / growth_window) - 1.0
-    cagr3 = None
-    three_years_ago = _annual(history, base_year - growth_window_short)
-    if three_years_ago is not None:
-        old_revenue = three_years_ago.number("revenue")
-        if old_revenue is not None and old_revenue > 0 and revenue > 0:
-            cagr3 = (revenue / old_revenue) ** (1.0 / growth_window_short) - 1.0
     cap = policy.value("forecast.growth_cap")
     year1_growth, year1_basis = _year1_growth(history, snapshot, base_year, cap, growth_window=growth_window)
-    return cagr5, cagr3, year1_growth, year1_basis
+    return cagr5, year1_growth, year1_basis
 
 
 def _debt_profile(
@@ -317,31 +266,10 @@ def _operating_windows(
     return ocf_sum, profit_sum, ocf_missing, available_years, loss_years, loss_missing_10, loss_years_7, loss_missing_7
 
 
-def _margin_profile(
-    history: FinancialHistory, base: AnnualFinancials, base_year: int, revenue: float, policy: EquityPolicy,
-) -> tuple[float | None, float | None, float | None, float | None]:
-    """EBITDA 与悲观情景用的利润率下行输入（R8）。"""
+def _ebitda(base: AnnualFinancials) -> float | None:
+    """EBITDA ＝ 基准年 EBIT ＋ 折旧摊销；等级条件用它算净负债/EBITDA。"""
     ebit_base = _ebit(base)
-    ebitda = (ebit_base + _da(base)) if ebit_base is not None else None
-    ebit_margin_values: list[float] = []
-    net_margin_values: list[float] = []
-    margin_window = int(policy.node("scenarios.pessimistic.ebit_margin")["window_years"])
-    for offset in range(margin_window):
-        annual = _annual(history, base_year - offset)
-        if annual is None:
-            continue
-        rev = annual.number("revenue")
-        ebit = _ebit(annual)
-        profit = annual.number("net_profit_parent")
-        if rev is not None and rev > 0 and ebit is not None:
-            ebit_margin_values.append(ebit / rev)
-        if rev is not None and rev > 0 and profit is not None:
-            net_margin_values.append(profit / rev)
-    ebit_margin_min_5y = min(ebit_margin_values) if ebit_margin_values else None
-    net_margin_min_5y = min(net_margin_values) if net_margin_values else None
-    profit_parent = base.number("net_profit_parent")
-    net_margin_base = profit_parent / revenue if profit_parent is not None and revenue > 0 else None
-    return ebitda, ebit_margin_min_5y, net_margin_min_5y, net_margin_base
+    return (ebit_base + _da(base)) if ebit_base is not None else None
 
 
 def _dividend_coverage(
@@ -378,17 +306,15 @@ def _dividend_coverage(
 
 def _extraction_notes(
     *, payout_notes: list[str], missing_debt: list[str], cagr5: float | None,
-    non_cash: float | None, nwc_missing: bool, interest_missing: bool,
+    non_cash: float | None, interest_missing: bool,
 ) -> list[str]:
     notes = list(payout_notes)
     if missing_debt:
         notes.append("报表未列示的有息负债科目按零处理：" + "、".join(missing_debt))
     if cagr5 is None:
-        notes.append("缺 5 年前营业收入：第 2–5 年增速的复合增速上限不可用")
+        notes.append("缺 5 年前营业收入：起始增速按 0")
     if non_cash is None:
         notes.append("缺货币资金或期末现金及现金等价物：非现金等价物货币资金无法估算")
-    if nwc_missing:
-        notes.append("营运资本强度不可用，按 0 处理（R13，报告中列出）")
     if interest_missing:
         notes.append("利息费用缺失，债务成本取下限（R13，报告中列出）")
     return notes
@@ -402,16 +328,15 @@ def extract_inputs(
     """把财务事实整理成政策需要的比率；缺哪项就报出哪项，不做默认填充。"""
     base, revenue = _base_annual(history, base_year)
     window = int(policy.value("forecast.statement_ratios_window"))
-    ebit_margin, ebit_years, tax_rate, tax_years, da_pct, capex_pct = _statement_ratios(
+    ebit_margin, ebit_years, tax_rate, tax_years = _statement_ratios(
         history, base_year, window, policy,
     )
-    nwc_intensity, nwc_missing = _nwc_intensity(history, base_year, window)
     payout_window = int(policy.value("forecast.payout_window"))
     payout, payout_years, payout_missing, payout_notes = _payout_stats(
         book, history, shares, base_year, payout_window,
     )
     roe_latest, roe_5y = _roe_profile(history, base, base_year, policy)
-    cagr5, cagr3, year1_growth, year1_basis = _growth_inputs(history, snapshot, base_year, revenue, policy)
+    cagr5, year1_growth, year1_basis = _growth_inputs(history, snapshot, base_year, revenue, policy)
     debt, debt_components, missing_debt, average_debt, interest, interest_missing = _debt_profile(
         history, base, base_year, policy,
     )
@@ -426,39 +351,38 @@ def extract_inputs(
         ocf_sum, profit_sum, ocf_missing, available_years,
         loss_years, loss_missing_10, loss_years_7, loss_missing_7,
     ) = _operating_windows(history, base_year, policy)
-    ebitda, ebit_margin_min_5y, net_margin_min_5y, net_margin_base = _margin_profile(
-        history, base, base_year, revenue, policy,
-    )
+    ebitda = _ebitda(base)
     dividend_3y_total, ocf_capex_3y_total, dividend_missing = _dividend_coverage(
         history, book, base, base_year, policy,
     )
     notes = _extraction_notes(
         payout_notes=payout_notes, missing_debt=missing_debt, cagr5=cagr5,
-        non_cash=non_cash, nwc_missing=nwc_missing, interest_missing=interest_missing,
+        non_cash=non_cash, interest_missing=interest_missing,
     )
     return CompanyInputs(
         instrument_id=instrument_id, base_year=base_year, shares=shares, price=price, revenue=revenue,
-        ebit_margin=ebit_margin, ebit_margin_years=tuple(ebit_years), tax_rate=tax_rate, tax_rate_years=tuple(tax_years),
-        da_pct=da_pct, capex_pct=capex_pct, nwc_intensity=nwc_intensity, payout=payout, payout_years=payout_years,
+        ebit_margin=ebit_margin, ebit_margin_years=tuple(ebit_years), tax_rate=tax_rate,
+        tax_rate_years=tuple(tax_years), payout=payout, payout_years=payout_years,
         roe_latest=roe_latest, roe_5y=roe_5y, revenue_cagr5=cagr5,
         year1_growth=year1_growth, year1_basis=year1_basis,
-        debt=debt, debt_components=debt_components, missing_debt_components=tuple(missing_debt), average_debt=average_debt,
+        debt=debt, debt_components=debt_components,
+        missing_debt_components=tuple(missing_debt), average_debt=average_debt,
         interest_expense=interest, monetary_funds=monetary, cash_equivalents_end=cash_equiv,
-        cash_equivalents_basis="END_CCE" if cash_equiv is not None else None, non_cash_equivalents=non_cash,
-        operating_cash_need=operating_need, available_cash=available_cash, minority_equity=minority,
+        cash_equivalents_basis="END_CCE" if cash_equiv is not None else None,
+        non_cash_equivalents=non_cash, operating_cash_need=operating_need,
+        available_cash=available_cash, minority_equity=minority,
         net_profit=net_profit, net_profit_parent=profit_parent, minority_profit=minority_profit,
         loan_advance=base.number("loan_advance"),
         accept_deposit_interbank=base.number("accept_deposit_interbank"),
         total_assets=base.number("total_assets"),
-        ocf_5y=ocf_sum, profit_5y=profit_sum, loss_years=loss_years, available_years=available_years, ebitda=ebitda,
-        notes=tuple(notes),
-        loss_years_7=loss_years_7, revenue_cagr3=cagr3, ebit_margin_min_5y=ebit_margin_min_5y,
-        net_margin_base=net_margin_base, net_margin_min_5y=net_margin_min_5y,
-        cash_equivalents_component=component,
-        loss_missing_10=tuple(loss_missing_10), loss_missing_7=tuple(loss_missing_7), ocf_missing_years=tuple(ocf_missing),
+        ocf_5y=ocf_sum, profit_5y=profit_sum, loss_years=loss_years, available_years=available_years,
+        ebitda=ebitda, notes=tuple(notes),
+        loss_years_7=loss_years_7, cash_equivalents_component=component,
+        loss_missing_10=tuple(loss_missing_10), loss_missing_7=tuple(loss_missing_7),
+        ocf_missing_years=tuple(ocf_missing),
         dividend_3y_total=dividend_3y_total, ocf_capex_3y_total=ocf_capex_3y_total,
         dividend_missing_years=tuple(dividend_missing), payout_missing_years=payout_missing,
-        nwc_missing=nwc_missing, interest_missing=interest_missing,
+        interest_missing=interest_missing,
     )
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 from datetime import date
-from typing import Any
+from typing import Any, Iterable
 
 from engine.ledger import trace as policy_trace
 from engine.valuation.batch import build_snapshot, load_evidence
@@ -56,8 +56,13 @@ def evaluate_equity(
     price: float | None = None,
     price_date: str | None = None,
     use_live_quotes: bool = False,
+    pools: Iterable[str],
 ) -> dict[str, Any]:
-    """算一家公司的评估结果与政策结论；返回字典里的 record 可直接交给账本。"""
+    """算一家公司的评估结果与政策结论；返回字典里的 record 可直接交给账本。
+
+    `pools` 是该公司当前所在的池名（quality / income / bank）：竞争优势期按池取，
+    池外为 0 年。由调用方给出，估值层不自己读名单。
+    """
     code = str(code).zfill(6)
     snapshot = build_snapshot(
         batch,
@@ -74,7 +79,7 @@ def evaluate_equity(
         as_of=batch.manifest["as_of"],
     )
     record = evaluate_company(
-        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code
+        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code, pools=pools
     )
     record = _apply_freshness(
         record, check_freshness(policy, snapshot, analysis_date=analysis_date)

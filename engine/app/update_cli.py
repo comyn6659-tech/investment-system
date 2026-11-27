@@ -8,10 +8,9 @@
     ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
     ./update --bank-cycle [--dry-run]    # 抓一次银行周期表（最近 11 个年报）
-    ./update --bank-report               # 只读：银行 v2.2 草案修订 4 逐家结果（平安单列最上面）
+    ./update --bank-report               # 只读：银行 v2.2 逐家结果（平安单列最上面）
+    ./update --equity-report             # 只读：个股 v1.2 逐家结果（221 家一行）
     ./update --check                     # 账本、行情、定时任务与监测记录自检
-    ./update --shadow-report             # 只读：同一批输入下 v1.1 与草案的对照
-    ./update --shadow                    # 不联网手动跑一次影子，并打印对照报告
 """
 
 from __future__ import annotations
@@ -181,15 +180,15 @@ def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if result["failures"] else 0
 
 
-BANK_REPORT_TITLE = "银行估值 v2.2 草案（修订 4）逐家结果：只读，不给正式结论、不写账本"
+BANK_REPORT_TITLE = "银行估值 v2.2 逐家结果：只读，不写账本"
 BANK_REPORT_COLUMNS = (
     "代码 名称（池内外）：现价｜普通股每股净资产 B｜报告 ROE（加权）｜基准 ROE｜悲观 ROE｜"
-    "压力损失（元/股）｜三档价值（悲观/基准/乐观）｜市场隐含 ROE｜市场隐含资金成本｜草案结论"
+    "压力损失（元/股）｜三档价值（悲观/基准/乐观）｜市场隐含 ROE｜市场隐含资金成本｜结论"
 )
 
 
 def _bank_report_conclusion(valuation: dict) -> str:
-    """草案结论：池内按规则；池外只列数字并写未通过入池筛选，不给机械档位。"""
+    """结论：池内按规则；池外只列数字并写未通过入池筛选，不给机械档位。"""
     from engine.app.formatting import CONCLUSION_LABELS
 
     if not valuation.get("in_bank_pool"):
@@ -201,7 +200,7 @@ def _bank_report_conclusion(valuation: dict) -> str:
 
 
 def _bank_report_line(valuation: dict) -> str:
-    """一家银行一行：报告/基准/悲观 ROE、压力损失、三档价值、市场隐含指标与草案结论。"""
+    """一家银行一行：报告/基准/悲观 ROE、压力损失、三档价值、市场隐含指标与结论。"""
     from engine.app.formatting import money, pct
 
     roe = valuation.get("roe") or {}
@@ -217,7 +216,7 @@ def _bank_report_line(valuation: dict) -> str:
         f"压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股｜"
         f"三档价值 {tiers} 元｜市场隐含 ROE {pct(valuation.get('implied_roe'))}｜"
         f"市场隐含资金成本 {pct(valuation.get('implied_cost_of_equity'))}｜"
-        f"草案结论 {_bank_report_conclusion(valuation)}"
+        f"结论 {_bank_report_conclusion(valuation)}"
     )
 
 
@@ -254,12 +253,15 @@ def bank_report_command(as_json: bool) -> int:
 def _bank_report_policy_text(rows: list[dict]) -> str:
     """报告顶部的一行政策口径：状态、k 与 g 的来源；缺数时如实写。"""
     from engine.app.formatting import pct
+    from engine.valuation.bank import POLICY as BANK_POLICY
+    from engine.valuation.bank import load_policy as load_bank_policy
 
     if not rows:
         return "没有银行估值输入"
     sample = rows[0]
+    policy = load_bank_policy(BANK_POLICY)
     return (
-        "bank-valuation-v2.2（draft_unapproved，修订 4）｜"
+        f"{policy.get('policy_id')}（{policy.get('status')}）｜"
         f"k ＝无风险 {pct(sample.get('risk_free'), 2)} ＋ 股权风险溢价 "
         f"{pct(sample.get('equity_risk_premium'), 2)} ＋ 银行溢价 "
         f"{pct(sample.get('bank_premium'), 2)} ＝ {pct(sample.get('cost_of_equity'), 2)}｜"
@@ -267,58 +269,75 @@ def _bank_report_policy_text(rows: list[dict]) -> str:
     )
 
 
-def _shadow_scope():
-    """手动影子命令的输入：当日行情、分析日、池内非银行公司（只读仓库数据，不联网）。"""
-    from engine import clock
-    from engine.monitor.pools import default_store, effective_sets
-    from engine.valuation.market import MarketContext
-
-    sets = effective_sets(store=default_store())
-    codes = (sets["quality"] | sets["income"]) - sets["bank"]
-    return MarketContext(use_live_quotes=True), clock.today(), codes
+EQUITY_REPORT_TITLE = "个股估值 v1.2 逐家结果：只读，不写账本、不改结论"
+EQUITY_REPORT_COLUMNS = (
+    "代码 名称（池）：现价｜评级｜状态｜盈利能力价值｜买点线｜合理价｜乐观｜5 年后占比｜"
+    "结论（无法判断的原因）"
+)
 
 
-def shadow_run_text(result: dict) -> str:
-    """影子运行摘要：政策、评估家数、追加条数、出错家数与账本位置。"""
+def equity_report_line(item: dict[str, Any]) -> str:
+    """一家公司一行：代码、名称、池、现价、评级、状态、两层价值、买点线与结论。"""
+    from engine.app.formatting import CONCLUSION_LABELS, money, pct
+    from engine.app.plain import record_reasons
+
+    record = item["record"]
+    conclusion = (record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"
+    values = record.get("values") or {}
+    two_layer = record.get("two_layer") or {}
+    pools = "、".join(item.get("pools") or []) or "池外"
+    tail = CONCLUSION_LABELS.get(conclusion, "无法判断")
+    if conclusion == "undetermined":
+        reasons = record_reasons(record) or [str(record.get("status_reason") or "未给出原因")]
+        tail = f"{tail}（{reasons[0]}）"
     return (
-        f"影子运行：{result['policy_id']}，评估 {result['evaluated']} 家，"
-        f"追加 {len(result['added'])} 条，未变 {len(result['skipped'])} 家，"
-        f"出错 {len(result['errors'])} 家（{result['ledger_path']}）"
+        f"{record['code']} {record.get('name') or ''}（{pools}）："
+        f"现价 {money(record.get('price'))} 元｜评级 {(record.get('grade') or {}).get('grade') or '—'}"
+        f"｜状态 {record.get('status')}｜盈利能力价值 {money(values.get('pessimistic'))}"
+        f"｜买点线 {money(two_layer.get('buy_line'))}｜合理价 {money(values.get('base'))}"
+        f"｜乐观 {money(values.get('optimistic'))}"
+        f"｜5 年后占比 {pct(two_layer.get('far_value_share'))}｜结论 {tail}"
     )
 
 
-def shadow_report_command(as_json: bool) -> int:
-    """只读对照：同一批输入下 v1.1 与草案各算一遍，列出结论或等级不同的公司。"""
-    from engine.valuation.shadow import ShadowError, compare_equity_policies, report_text
+def equity_report_command(as_json: bool) -> int:
+    """只读逐家结果：221 家各一行；不联网、不写账本、不改结论。"""
+    from engine import clock
+    from engine.monitor.pools import effective_sets
+    from engine.valuation.equity import evaluate_equity
+    from engine.valuation.macro import load_macro_series
+    from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
+    from engine.valuation.policy import load_policy
 
-    try:
-        market, today, codes = _shadow_scope()
-        payload = compare_equity_policies(market=market, analysis_date=today, codes=codes)
-    except ShadowError as exc:
-        print(f"影子对照失败：{exc}")
-        return 1
-    print(json.dumps(payload, ensure_ascii=False, indent=2) if as_json else report_text(payload))
-    return 0
-
-
-def shadow_command(as_json: bool) -> int:
-    """不联网手动跑一次影子（与每日更新同一步），跑完直接打印对照报告。"""
-    from engine.valuation.shadow import (
-        ShadowError, compare_equity_policies, report_text, run_shadow,
-    )
-
-    try:
-        market, today, codes = _shadow_scope()
-        result = run_shadow(market=market, analysis_date=today, codes=codes)
-        payload = compare_equity_policies(market=market, analysis_date=today, codes=codes)
-    except ShadowError as exc:
-        print(f"影子运行失败：{exc}")
-        return 1
+    sets = effective_sets()
+    codes = sorted((sets["quality"] | sets["income"]) - sets["bank"])
+    market = MarketContext(use_live_quotes=True)
+    policy = load_policy(POLICY_PATH)
+    macro = load_macro_series(MACRO_PATH)
+    rows: list[dict[str, Any]] = []
+    for code in codes:
+        quote = market.quote_for(code)
+        result = evaluate_equity(
+            code, batch=market.batch, policy=policy, macro=macro,
+            analysis_date=clock.date(), price=quote.get("price"),
+            price_date=quote.get("price_date"), use_live_quotes=market.use_live_quotes,
+            pools=tuple(name for name in ("quality", "income", "bank") if code in sets.get(name, set())),
+        )
+        rows.append({
+            "code": code, "name": result["name"], "pools": result["pools"],
+            "record": result["record"],
+        })
     if as_json:
-        print(json.dumps({"run": result, "comparison": payload}, ensure_ascii=False, indent=2))
+        print(json.dumps(rows, ensure_ascii=False, indent=2, default=str))
         return 0
-    print(shadow_run_text(result))
-    print(report_text(payload))
+    lines = [
+        EQUITY_REPORT_TITLE,
+        f"- 政策：{policy.policy_id}｜分析日 {clock.date().isoformat()}｜覆盖 {len(rows)} 家（两个池去重、非银行）",
+        f"- 列义：{EQUITY_REPORT_COLUMNS}",
+        "",
+    ]
+    lines += [equity_report_line(item) for item in rows]
+    print("\n".join(lines))
     return 0
 
 
@@ -331,9 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
     parser.add_argument("--bank-cycle", action="store_true", help="抓一次银行周期表（最近 11 个年报）")
-    parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.2 草案修订 4 逐家结果")
-    parser.add_argument("--shadow-report", action="store_true", help="只读：同一批输入下 v1.1 与草案的对照")
-    parser.add_argument("--shadow", action="store_true", help="不联网手动跑一次影子，并打印对照报告")
+    parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.2 逐家结果")
+    parser.add_argument("--equity-report", action="store_true", help="只读：个股 v1.2 逐家结果（221 家）")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
@@ -346,10 +364,8 @@ def main(argv: list[str] | None = None) -> int:
         return bank_cycle_command(dry_run=args.dry_run, as_json=args.json)
     if args.bank_report:
         return bank_report_command(args.json)
-    if args.shadow_report:
-        return shadow_report_command(args.json)
-    if args.shadow:
-        return shadow_command(args.json)
+    if args.equity_report:
+        return equity_report_command(args.json)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0

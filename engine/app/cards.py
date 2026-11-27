@@ -7,6 +7,13 @@ from engine.app.resolve import Target
 from engine.valuation import reason_codes as rc
 
 
+def _policy_text(service) -> str:
+    """卡片来源行用的政策标识与批准日期：只读政策文件，不另写一份。"""
+    policy = service.policy
+    approval = policy.data.get("approval") or {}
+    return f"{policy.policy_id}（已批准 {approval.get('approved_at')}）"
+
+
 def help_card(service, intent: Intent) -> str:
     lines = [
         "**结论：无法判断** — 没有识别出问题里的标的或问法。",
@@ -18,7 +25,7 @@ def help_card(service, intent: Intent) -> str:
         "",
         "把问题换成上面的说法再试一次，例如「茅台怎么样」「好公司池有哪些」。",
         "数据与来源：本地固定快照、政策文件与标的精简查找表（核实 2026-11-11）；"
-        "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
+        f"个股政策 {_policy_text(service)}。",
     ]
     return "\n".join(lines)
 
@@ -35,13 +42,13 @@ def not_found_card(service, name: str) -> str:
         "",
         "把问题换成上面的说法再试一次，例如「茅台怎么样」「600519 贵不贵」。",
         "数据与来源：全市场 A 股名单与标的精简查找表（核实 2026-11-11）；"
-        "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
+        f"个股政策 {_policy_text(service)}。",
         "不构成投资建议。",
     ]
     return "\n".join(lines)
 
 
-def ambiguous_card(intent: Intent, target: Target | None) -> str:
+def ambiguous_card(service, intent: Intent, target: Target | None) -> str:
     candidates = list(target.candidates) if target is not None else []
     lines = [
         "**结论：无法判断** — 问题有歧义，需要先确认标的或范围。",
@@ -58,13 +65,13 @@ def ambiguous_card(intent: Intent, target: Target | None) -> str:
     lines += [
         "",
         "数据与来源：标的来自 data/registry/instruments.json 精简查找表（核实 2026-11-11）；"
-        "个股政策 equity-policy-v1.1（已批准 2026-11-12）。",
+        f"个股政策 {_policy_text(service)}。",
         "不构成投资建议。",
     ]
     return "\n".join(lines)
 
 
-def out_of_scope_card(intent: Intent) -> str:
+def out_of_scope_card(service, intent: Intent) -> str:
     target = intent.target
     scope = getattr(target, "scope", None) if target is not None else None
     reason = intent.reason or (
