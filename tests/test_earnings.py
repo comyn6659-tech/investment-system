@@ -273,8 +273,11 @@ def _old_formal(code: str, *, instrument: str, policy_version: str) -> dict:
     )
 
 
-def test_conclusion_step_skips_bank_ledger_while_bank_policy_is_draft(tmp_path, monkeypatch):
-    """每日更新的结论步骤：银行政策未批准时不重跑、不写银行账本，个股照常。"""
+def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monkeypatch):
+    """每日更新的结论步骤：银行政策未批准时必须不重跑、不写银行账本，个股照常。
+
+    v2.2 已于 2026-11-27 批准；这条用例覆盖政策万一退回未批准时的保护路径。
+    """
     from datetime import date
 
     from engine.ledger.conclusions import ConclusionLedger
@@ -308,6 +311,7 @@ def test_conclusion_step_skips_bank_ledger_while_bank_policy_is_draft(tmp_path, 
 
     monkeypatch.setattr(conclusions_module, "evaluate_equity", fake_stock)
     monkeypatch.setattr(conclusions_module, "bank_valuation_for", fake_bank)
+    monkeypatch.setattr(conclusions_module, "bank_formal_enabled", lambda: False)
     store = MonitoringStore(tmp_path)
     result = conclusions_module.refresh_conclusions(
         market=MarketContext(use_live_quotes=False),
@@ -324,7 +328,7 @@ def test_conclusion_step_skips_bank_ledger_while_bank_policy_is_draft(tmp_path, 
     assert sum(1 for row in rows if row["code"] == "600036") == 1
     assert result["changed"] == 1
     assert result["bank_skipped"]["count"] == 1
-    assert "独立审查未通过" in result["bank_skipped"]["reason"]
+    assert "未批准" in result["bank_skipped"]["reason"]
     assert not any(item["code"] == "600036" for item in result["changes"])
     assert not any("600036" in str(item.get("detail", "")) for item in store.changes())
 

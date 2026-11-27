@@ -749,7 +749,8 @@ function renderStatus(payload) {
         status.equity_policy.approved_at + '；复核 ' + status.equity_policy.review_date + '）',
     ],
     ['三池规则', '批准 ' + status.pool_rules.approved_at + '；下次复核 ' + status.pool_rules.next_review_date],
-    ['银行专用估值', '批准 ' + status.bank_valuation.approved_at + '；复核 ' + status.bank_valuation.review_date],
+    ['银行专用估值', '批准 ' + (status.bank_valuation.approved_at || '—') +
+      (status.bank_valuation.review_date ? '；复核 ' + status.bank_valuation.review_date : '')],
     ['上次自动更新', (status.update.run_at || '尚未运行') + '（' + (status.update.status || '—') + '）'],
     ['每日定时任务', (status.launchd && status.launchd.text) || '状态未知'],
   );

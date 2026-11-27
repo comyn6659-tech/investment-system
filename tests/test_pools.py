@@ -548,14 +548,14 @@ def test_committed_pool_data_and_ledger_are_intact(kind, dirname, policy_id, cou
     assert set(rows[-1]["pool_codes"]) == {item["code"] for item in report["in_pool"]}
 
 
-def test_ask_json_bank_card_has_no_formal_conclusion_in_draft(project_root):
+def test_ask_json_bank_card_has_formal_conclusion(project_root):
     result = subprocess.run(
         [sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
         cwd=project_root, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stderr[-500:]
     payload = json.loads(result.stdout)
-    assert payload["data"]["conclusion"] == "undetermined"
+    assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
     assert payload["data"]["company_type"] == "银行池"
-    assert "银行估值重做中，暂不给价值与结论" in payload["markdown"]
-    assert "市净率" in payload["markdown"] and "不良率" in payload["markdown"]
+    assert "银行专用估值政策 v2.2，已批准" in payload["markdown"]
+    assert "三档价值" in payload["markdown"] and "市净率" in payload["markdown"]

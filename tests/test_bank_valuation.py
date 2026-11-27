@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from engine.app.bank_data import bank_indicator, bank_inputs, bank_ownership
-from engine.app.formatting import BANK_VALUATION_REVIEW_NOTE
 from engine.pools.tables import read_table
 from engine.valuation.macro import load_macro_series, resolve_policy_series_file
 from engine.valuation.policy import load_policy as load_equity_policy
@@ -321,15 +320,17 @@ def test_bank_cycle_insufficient_is_undetermined(monkeypatch):
     assert out["conclusion"] == "undetermined"
 
 
-def test_bank_policy_v22_is_draft_revision_four():
+def test_bank_policy_v22_is_approved_revision_four():
     policy = json.loads(
         (ROOT / "data/policies/bank-valuation-v2.2.json").read_text(encoding="utf-8")
     )
-    assert policy["status"] == "draft_unapproved" and policy["approved"] is False
+    assert policy["status"] == "approved" and policy["approved"] is True
     assert policy["supersedes"] == ["bank-valuation-v2.1"]
     assert "修订 4" in policy["label"] and "修订 4" in policy["basis"]
-    assert "approved_by" not in policy and "approval_date" not in policy
-    assert policy["approval"]["review_status"] == "second_review_revisions_applied"
+    approval = policy["approval"]
+    assert approval["approved_by"] == "股东" and approval["approved_at"] == "2026-11-27"
+    assert approval["decision"] == "股东 11-27 批准：修订 4 验收通过即生效"
+    assert "review_date" not in approval
     parameters = policy["parameters"]
     assert parameters["loss_ratio"]["window_years"] == 10
     assert parameters["loss_ratio"]["min_years"] == 7
@@ -418,9 +419,9 @@ def test_all_in_scope_banks_have_indicator_and_ownership(service):
     assert checked > 0
 
 
-def test_bank_card_stays_on_fact_only_and_drops_duplicate_note(card):
-    """草案阶段卡片只展示报表事实；招商卡上重复的旧临时提示已删。"""
+def test_bank_card_shows_v22_values_and_has_no_review_note(card):
+    """v2.2 生效：招商卡给三档价值与「市场在赌什么」；旧临时提示已删。"""
     text = card("招商银行怎么样").markdown
-    assert "银行估值重做中，暂不给价值与结论" in text
-    assert BANK_VALUATION_REVIEW_NOTE not in text
-    assert "市场在赌什么" not in text and "三档价值" not in text
+    assert "银行专用估值政策 v2.2，已批准" in text
+    assert "市场在赌什么" in text and "三档价值" in text and "买点线" in text
+    assert "银行估值重做中" not in text and "银行估值复核中" not in text

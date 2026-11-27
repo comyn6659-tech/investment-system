@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from engine.app.bank_cards import BANK_PENDING_CONCLUSION
-from engine.app.bank_ranking import bank_pool_ranking, bank_ranking_rows, fact_line
+from engine.app.bank_ranking import bank_pool_ranking, bank_ranking_rows
 from engine.app.cards import out_of_scope_card
 from engine.app.company_type import classify as classify_company_type
 from engine.app.formatting import (
-    BANK_VALUATION_REVIEW_NOTE,
     POOL_LABELS,
     money,
     pct,
@@ -21,7 +19,6 @@ from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
 from engine.app.ranking_lines import closest_block, grouped_ranking_lines
 from engine.app.resolve import Target
 from engine.app.stock_cards import company_result, evaluate_stock
-from engine.ledger.records import bank_formal_enabled
 
 POOL_TEXT = {"all": "两个池（去重、非银行）", "quality": "好公司池", "income": "稳定收息池"}
 
@@ -87,13 +84,7 @@ def _candidate_lines(candidates: list[dict[str, Any]], *, detail: bool) -> list[
 
 
 def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
-    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排。
-
-    政策未批准（草案）时只展示报表事实、结论统一写「估值重做中」；默认列前 3 家，
-    看全部用 --detail 或单独问银行池。
-    """
-    if not bank_formal_enabled():
-        return _bank_draft_section(bank_rows, detail=detail)
+    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排；默认列前 3 家。"""
     bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
     selected = bank_candidates if detail else bank_candidates[:3]
     lines = ["", "银行部分（银行专用估值）"]
@@ -106,25 +97,13 @@ def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]
             render=lambda row: (
                 f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
                 f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-                f"｜候选买点｜{BANK_VALUATION_REVIEW_NOTE}"
+                f"｜候选买点"
             ),
         )
     else:
         lines[-1] += "："
         lines.append("银行池当前没有候选买点。")
     return lines
-
-
-def _bank_draft_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
-    """草案未批准时的银行部分：只列报表事实，结论写估值重做中。"""
-    shown = bank_rows if detail else bank_rows[:3]
-    lines = ["", f"银行部分（银行专用估值）：{BANK_PENDING_CONCLUSION}"]
-    if not shown:
-        lines.append("银行池暂无可展示的报表事实。")
-        return lines
-    more = "" if len(shown) == len(bank_rows) else f"，列前 {len(shown)} 家"
-    lines[-1] += f"｜报表事实（{len(bank_rows)} 家{more}）："
-    return lines + [fact_line(row) for row in shown]
 
 
 def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:

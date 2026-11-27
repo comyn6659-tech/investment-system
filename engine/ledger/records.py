@@ -15,14 +15,11 @@ from engine.valuation.bank import load_policy as load_bank_policy
 from engine.valuation.bank_ledger import append_bank_formal
 from engine.valuation.conclusion import append_evaluation
 
-BANK_FORMAL_PAUSED_REASON = (
-    "银行估值 v2.2 草案未通过审查（2026-11-25 独立审查未通过，按修订 3 重做），"
-    "暂不给正式结论：不写银行正式账本"
-)
+BANK_FORMAL_PAUSED_REASON = "银行估值政策未批准：暂不给正式结论，不写银行正式账本"
 
 
 def bank_formal_enabled() -> bool:
-    """银行正式结论只在政策已批准时有效；草案阶段卡片与排行都只展示报表事实。"""
+    """银行正式结论只在政策已批准时有效（v2.2 于 2026-11-27 批准生效）。"""
     policy = load_bank_policy(BANK_VALUATION_POLICY)
     return policy.get("status") == "approved" and policy.get("approved") is True
 
@@ -68,7 +65,7 @@ def record_bank(
     price_date: str | None,
     use_live_quotes: bool = True,
 ) -> dict[str, Any]:
-    """追加银行正式结论；政策未批准（草案）时只返回原因，不写账本。"""
+    """追加银行正式结论；政策未批准时只返回原因，不写账本。"""
     if not bank_formal_enabled():
         return {"status": "skipped", "reason": BANK_FORMAL_PAUSED_REASON}
     quote_ref = policy_trace.live_quote_reference(str(price_date)) if (

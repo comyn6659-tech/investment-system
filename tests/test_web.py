@@ -159,17 +159,11 @@ def test_overview_payload_groups_by_type_and_carries_filters(web):
     rows, types = payload["rows"], payload["types"]
     assert rows and types == [item for item in TYPE_ORDER if item in types]
     assert {"好公司型", "好公司型＋收息型", "收息型", "银行池"} <= set(types)
-    from engine.app.bank_cards import BANK_PENDING_CONCLUSION
-
     for row in rows:
         assert re.fullmatch(r"\d{6}", row["code"])
-        if row["type"] == "银行池":
-            # 银行估值重做中：结论统一写「暂不给价值与结论」。
-            assert row["conclusion"] == "undetermined"
-            assert row["conclusion_label"] == BANK_PENDING_CONCLUSION
-        else:
-            assert row["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-            assert row["conclusion_label"]
+        # v2.2 已批准：银行行也给正式结论（候选买点/等待/回避）。
+        assert row["conclusion"] in ("candidate_buy_point", "wait", "avoid")
+        assert row["conclusion_label"]
         assert "industry" in row and "ownership" in row and "cycle" in row
         assert row["type"] in TYPE_ORDER
         assert "fair_value" in row and "price_over_fair_value" in row
@@ -185,9 +179,10 @@ def test_overview_uses_ledger_for_stocks_and_hides_bank_v22_values(web):
         latest[str(record.get("code")).zfill(6)] = record
     for row in payload["rows"]:
         if row["type"] == "银行池":
-            # 银行估值重做中：总览不展示 v2.2 合理价、买点线与距离。
-            assert row["fair_value"] is None and row["price_over_fair_value"] is None
-            assert row["entry"] is None and row["distance"] is None
+            # 银行行：合理价（基准）、买点线与距离都来自同一次 v2.2 估值。
+            assert row["fair_value"] is not None, row["code"]
+            assert row["entry"] is not None and row["distance"] is not None
+            assert row["price_over_fair_value"] is not None
             continue
         record = latest.get(row["code"])
         expected = None
@@ -277,8 +272,8 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     assert data["equity_policy"]["policy_id"] == "equity-policy-v1.1"
     assert data["equity_policy"]["approved_at"] == "2026-11-12"
     assert data["pool_rules"]["next_review_date"] == "2027-11-13"
-    # 银行估值 v2.2 草案未批准：没有批准日期与复核日期。
-    assert data["bank_valuation"]["approved_at"] is None
+    # 银行估值 v2.2 已于 2026-11-27 批准；按 T11b-补 不设复核日期。
+    assert data["bank_valuation"]["approved_at"] == "2026-11-27"
     assert data["bank_valuation"]["review_date"] is None
     assert payload["next_review_date"] == "2027-05-31"
     assert data["update"]["run_at"]

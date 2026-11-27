@@ -123,7 +123,7 @@ def _legacy(row: dict) -> dict:
 
 @pytest.fixture(scope="module")
 def new_records(tmp_path_factory) -> list[dict]:
-    """离线生成一条新个股结论（带完整追溯字段）；银行在草案政策下不写账本，另有用例。"""
+    """离线生成一条新个股结论（带完整追溯字段）；银行按 v2.2 写账本另有用例。"""
     ledger_path = tmp_path_factory.mktemp("new-conclusions") / "equity-conclusions.jsonl"
     service = AskService(
         allow_update=False, write_ledger=True, ledger_path=ledger_path,
@@ -133,16 +133,22 @@ def new_records(tmp_path_factory) -> list[dict]:
     return ConclusionLedger(ledger_path).load()
 
 
-def test_bank_draft_policy_writes_no_formal_ledger(tmp_path):
-    """银行估值 v2.2 是未批准草案：问银行写账本的路径必须一行不写，也不报错。"""
+def test_bank_approved_policy_writes_a_v22_formal_record(tmp_path):
+    """银行估值 v2.2 已批准：问银行写账本时追加一条 v2.2 正式结论。"""
     ledger_path = tmp_path / "equity-conclusions.jsonl"
     service = AskService(
         allow_update=False, write_ledger=True, ledger_path=ledger_path,
         use_live_quotes=True, analysis_date=date(2026, 11, 15),
     )
     result = service.ask("招商银行怎么样")
-    assert result.data.get("conclusion") == "undetermined"
-    assert not ledger_path.exists()
+    assert result.data.get("conclusion") in ("candidate_buy_point", "wait", "avoid")
+    rows = ConclusionLedger(ledger_path).load()
+    assert len(rows) == 1
+    record = rows[0]
+    assert record["code"] == "600036"
+    assert record["policy_version"] == "bank-valuation-v2.2"
+    assert record["conclusion"] in ("candidate_buy_point", "wait", "avoid")
+    assert set(record["values"]) == {"pessimistic", "base", "optimistic"}
 
 
 @pytest.fixture(scope="module")
