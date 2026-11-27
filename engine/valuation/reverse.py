@@ -1,9 +1,9 @@
-"""反向估值：按现价反推市场默认的竞争优势期（非银行）与隐含减值（银行）。
+"""反向估值：按现价反推市场默认的竞争优势期（非银行）。
 
 出处：Mauboussin & Rappaport《Expectations Investing》的市场隐含竞争优势期（CAP）公式
 价值 ＝ 盈利 ÷ 资金成本 ＋ 每年新投入 ×（回报率 − 资金成本）× N ÷ [资金成本 ×（1＋资金成本）]。
-本模块按股权口径反解 N；银行按 v2.2 基准价值反解市场隐含减值。这里只算数、
-只报缺了哪项，不排卡片文字，也不改任何结论、买点与账本。
+本模块按股权口径反解 N。这里只算数、只报缺了哪项，不排卡片文字，也不改任何结论、
+买点与账本。银行的「市场隐含 ROE」在 engine/valuation/bank.py 里算（草案修订 3）。
 """
 
 from __future__ import annotations
@@ -80,22 +80,6 @@ class ImpliedCap:
     cost_of_equity: float | None = None
     qualified_years: int | None = None
     roe_threshold: float | None = None
-
-
-@dataclass(frozen=True)
-class ImpliedImpairment:
-    """一家银行的反推结果与用到的每个数；no_inputs 表示没有银行估值输入。"""
-
-    status: str
-    impairment: float | None = None
-    bvps: float | None = None
-    fair_pb: float | None = None
-    fair_value: float | None = None
-    price: float | None = None
-    price_date: str | None = None
-    implied_return: float | None = None
-    cost_of_equity: float | None = None
-    missing: tuple[str, ...] = ()
 
 
 def _base_year(record: Mapping[str, Any], history: FinancialHistory | None) -> int | None:
@@ -278,43 +262,10 @@ def equity_reverse(
     )
 
 
-def bank_reverse(valuation: Mapping[str, Any] | None) -> ImpliedImpairment:
-    """银行：用 v2.2 基准价值反解市场隐含减值 h ＝ 1 − 现价 ÷ 基准价值。"""
-    if not valuation:
-        return ImpliedImpairment(status="no_inputs", missing=("暂无银行估值输入",))
-    bvps = to_float(valuation.get("bvps"))
-    fair_value = to_float((valuation.get("values") or {}).get("base"))
-    price = to_float(valuation.get("price"))
-    missing: list[str] = []
-    if fair_value is None:
-        missing.append("基准价值")
-    if price is None:
-        missing.append("现价")
-    if missing:
-        return ImpliedImpairment(status="not_computed", missing=tuple(missing))
-    if fair_value <= 0:
-        return ImpliedImpairment(status="not_computed", missing=("基准价值不为正",))
-    fair_pb = fair_value / bvps if bvps not in (None, 0) else None
-    impairment = 1.0 - price / fair_value
-    return ImpliedImpairment(
-        status="no_impairment" if impairment <= 0 else "computed",
-        impairment=impairment,
-        bvps=bvps,
-        fair_pb=fair_pb,
-        fair_value=fair_value,
-        price=price,
-        price_date=str(valuation.get("price_date") or "") or None,
-        implied_return=to_float(valuation.get("implicit_return")),
-        cost_of_equity=to_float(valuation.get("cost_of_equity")),
-    )
-
-
 __all__ = [
     "CAP_YEARS_DISPLAY_MAX",
     "CapCalculation",
     "ImpliedCap",
-    "ImpliedImpairment",
-    "bank_reverse",
     "cap_years",
     "equity_reverse",
     "qualified_years",

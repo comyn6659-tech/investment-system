@@ -1,11 +1,12 @@
-"""银行周期表取数：最近 11 个年报的信用减值损失与问题贷款（只取数，不参与估值）。
+"""银行周期表取数：最近 11 个年报的损失、利润、贷款质量与每股指标（只取数，不参与正式结论）。
 
 数据源（东方财富，验收方 2026-11-24 实测可取）：
 - 银行利润表 F10 `lrbAjaxNew`：`CREDIT_IMPAIRMENT_LOSS`（没有才取 `ASSET_IMPAIRMENT_LOSS`，
   各家换准则的年份不一样）；另有 `OPERATE_PROFIT`、`INCOME_TAX`、`PARENT_NETPROFIT`；
 - 银行资产负债表 F10 `zcfzbAjaxNew`：`LOAN_ADVANCE`、`PREFERRED_SHARES`、`PERPETUAL_BOND`；
 - 主要指标 `RPT_F10_FINANCE_MAINFINADATA`：`OVERDUE_LOANS`、`NON_PERFORMING_LOAN`、
-  `LOAN_PROVISION_RATIO`、`GROSSLOANS`。
+  `LOAN_PROVISION_RATIO`、`GROSSLOANS`，以及 v2.2 修订 3 用的 `EPSJB`（基本每股收益）、
+  `ROEJQ`（加权 ROE）。
 
 F10 年度报表接口的 `dates` 一次最多返回 5 个日期，所以 11 个年报按每批 ≤5 个分批请求
 再合并（见 `_date_batches`）。
@@ -44,7 +45,8 @@ COMPANY_TYPE_BANK = "3"
 COLUMNS = [
     "code", "fiscal_year", "impairment_loss", "impairment_item", "operate_profit",
     "income_tax", "parent_netprofit", "gross_loans", "npl", "overdue_loans",
-    "loan_provision_ratio", "preferred_shares", "perpetual_bond", "loan_advance", "missing",
+    "loan_provision_ratio", "preferred_shares", "perpetual_bond", "loan_advance",
+    "eps_basic", "weighted_roe", "missing",
 ]
 INCOME_FIELDS = {
     "operate_profit": "OPERATE_PROFIT",
@@ -61,11 +63,15 @@ INDICATOR_FIELDS = {
     "npl": "NON_PERFORMING_LOAN",
     "overdue_loans": "OVERDUE_LOANS",
     "loan_provision_ratio": "LOAN_PROVISION_RATIO",
+    "eps_basic": "EPSJB",
+    "weighted_roe": "ROEJQ",
 }
 # 判断“这一年是否已取到数据”的关键列；优先股、永续债不在其中（取不到不算缺）。
+# eps_basic 必须取到（正常化利润要用基本每股收益口径）；weighted_roe 只用于“近 3 年 ROE
+# 是否下滑”的趋势外推，取不到不算缺，重抓时顺带补上。
 REQUIRED_COLUMNS = (
     "impairment_loss", "operate_profit", "income_tax", "parent_netprofit", "loan_advance",
-    "gross_loans", "npl", "overdue_loans", "loan_provision_ratio",
+    "gross_loans", "npl", "overdue_loans", "loan_provision_ratio", "eps_basic",
 )
 
 
@@ -144,7 +150,7 @@ def _statements(
 
 
 def _indicators(code: str, years: list[int], get: Callable[..., Any]) -> dict[int, Mapping]:
-    """主要指标接口的年度行：逾期贷款、不良贷款、拨贷比、贷款总额。"""
+    """主要指标接口的年度行：逾期贷款、不良贷款、拨贷比、贷款总额、基本每股收益、加权 ROE。"""
     payload = get(
         INDICATOR_URL,
         {
@@ -266,7 +272,8 @@ def _years_with_data(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[int]]:
     """已有数据的年份：按代码归集，用来判断哪些年份还需要抓。
 
     只有关键列都取到才算“有数据”；上次留下的空行（例如接口只回 5 个日期那次）
-    不算，下次会重抓并补上。优先股、永续债取不到不算缺（v2.2 不用这两列）。
+    不算，下次会重抓并补上。优先股、永续债取不到不算缺（v2.2 不用这两列）；
+    加权 ROE 取不到也不算缺，但基本每股收益取不到必须重抓。
     """
     known: dict[str, set[int]] = {}
     for row in rows:
@@ -304,9 +311,11 @@ def _write_table(
                 "最近 11 个年报：信用减值损失（年度先取 CREDIT_IMPAIRMENT_LOSS，没有再取"
                 "ASSET_IMPAIRMENT_LOSS，实际科目见 impairment_item）、营业利润、所得税、"
                 "归母净利润、贷款总额（GROSSLOANS）、不良贷款、逾期贷款、拨贷比、优先股、"
-                "永续债；loan_advance 为发放贷款及垫款（净值，仅供核对）。只追加还没取到"
-                "数据的年份，已有数据的行不覆盖；取不到的格子留空并在 missing 列写原因；"
-                "不参与任何正式结论。"
+                "永续债；eps_basic 为基本每股收益 EPSJB（元/股），weighted_roe 为加权 ROE"
+                "（ROEJQ，百分数，与 loan_provision_ratio 同口径，如 9.2 表示 9.2%），"
+                "都取主要指标接口的年度值；loan_advance 为发放贷款及垫款（净值，仅供核对）。"
+                "只追加还没取到数据的年份，已有数据的行不覆盖；取不到的格子留空并在 missing"
+                "列写原因；不参与任何正式结论。"
             ),
         },
     )

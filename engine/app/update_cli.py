@@ -8,6 +8,7 @@
     ./update --annual --rehearse         # 真实抓数并比较名单，不写账本
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
     ./update --bank-cycle [--dry-run]    # 抓一次银行周期表（最近 11 个年报）
+    ./update --bank-report               # 只读：银行 v2.2 草案修订 3 逐家结果（平安单列最上面）
     ./update --check                     # 账本、行情、定时任务与监测记录自检
     ./update --shadow-report             # 只读：同一批输入下 v1.1 与草案的对照
     ./update --shadow                    # 不联网手动跑一次影子，并打印对照报告
@@ -180,6 +181,91 @@ def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if result["failures"] else 0
 
 
+BANK_REPORT_TITLE = "银行估值 v2.2 草案（修订 3）逐家结果：只读，不给正式结论、不写账本"
+BANK_REPORT_COLUMNS = (
+    "代码 名称（池内外）：现价｜普通股每股净资产 B｜报告 ROE｜正常化 ROE｜悲观 ROE｜"
+    "压力损失（元/股）｜三档价值（悲观/基准/乐观）｜市场隐含 ROE｜草案结论"
+)
+
+
+def _bank_report_conclusion(valuation: dict) -> str:
+    """草案结论：池内按规则；池外写「不给正式结论」，同时给出机械档位供核对。"""
+    from engine.app.formatting import CONCLUSION_LABELS
+
+    conclusion = CONCLUSION_LABELS.get(str(valuation.get("tier_conclusion")), "无法判断")
+    if not valuation.get("in_bank_pool"):
+        return f"无法判断（池外，不给正式结论；机械档位 {conclusion}）"
+    if valuation.get("conclusion") != "undetermined":
+        return conclusion
+    reasons = "；".join(valuation.get("reasons") or ["数据不足"])
+    return f"无法判断（{reasons}）"
+
+
+def _bank_report_line(valuation: dict) -> str:
+    """一家银行一行：报告/正常化/悲观 ROE、压力损失、三档价值、市场隐含 ROE 与草案结论。"""
+    from engine.app.formatting import money, pct
+
+    roe = valuation.get("roe") or {}
+    values = valuation.get("values") or {}
+    pool = "池内" if valuation.get("in_bank_pool") else "池外"
+    tiers = " / ".join(money(values.get(key)) for key in ("pessimistic", "base", "optimistic"))
+    return (
+        f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
+        f"现价 {money(valuation.get('price'))} 元｜B {money(valuation.get('bvps'))} 元｜"
+        f"报告 ROE {pct(valuation.get('reported_roe'))}｜正常化 ROE {pct(roe.get('base'))}｜"
+        f"悲观 ROE {pct(roe.get('pessimistic'))}｜"
+        f"压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股｜"
+        f"三档价值 {tiers} 元｜市场隐含 ROE {pct(valuation.get('implied_roe'))}｜"
+        f"草案结论 {_bank_report_conclusion(valuation)}"
+    )
+
+
+def bank_report_command(as_json: bool) -> int:
+    """只读逐家结果：42 家各一行，平安银行单列在最上面；不联网、不写账本、不改结论。"""
+    from engine.app.formatting import pct
+    from engine.pools.tables import read_table
+    from engine.valuation.bank import current_inputs, valuation_for
+
+    rows = []
+    for row in read_table(current_inputs()):
+        valuation = valuation_for(str(row["code"]).zfill(6))
+        if valuation is not None:
+            rows.append(valuation)
+    rows.sort(key=lambda item: (item["code"] != "000001", item["code"]))
+    if as_json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    candidates = [item for item in rows if item.get("in_bank_pool")
+                  and item.get("conclusion") == "candidate_buy_point"]
+    lines = [
+        BANK_REPORT_TITLE,
+        f"- 政策：{_bank_report_policy_text(rows)}",
+        f"- 银行池候选买点：{len(candidates)} 家"
+        + (f"（{'、'.join(item['name'] for item in candidates)}）" if candidates else ""),
+        f"- 列义：{BANK_REPORT_COLUMNS}",
+        "",
+    ]
+    lines += [_bank_report_line(item) for item in rows]
+    print("\n".join(lines))
+    return 0
+
+
+def _bank_report_policy_text(rows: list[dict]) -> str:
+    """报告顶部的一行政策口径：状态、k 与 g 的来源；缺数时如实写。"""
+    from engine.app.formatting import pct
+
+    if not rows:
+        return "没有银行估值输入"
+    sample = rows[0]
+    return (
+        "bank-valuation-v2.2（draft_unapproved，修订 3）｜"
+        f"k ＝无风险 {pct(sample.get('risk_free'), 2)} ＋ 股权风险溢价 "
+        f"{pct(sample.get('equity_risk_premium'), 2)} ＋ 银行溢价 "
+        f"{pct(sample.get('bank_premium'), 2)} ＝ {pct(sample.get('cost_of_equity'), 2)}｜"
+        f"g {pct(sample.get('growth'), 2)}｜回落期 {sample.get('falloff_years')} 年"
+    )
+
+
 def _shadow_scope():
     """手动影子命令的输入：当日行情、分析日、池内非银行公司（只读仓库数据，不联网）。"""
     from engine import clock
@@ -244,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
     parser.add_argument("--bank-cycle", action="store_true", help="抓一次银行周期表（最近 11 个年报）")
+    parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.2 草案修订 3 逐家结果")
     parser.add_argument("--shadow-report", action="store_true", help="只读：同一批输入下 v1.1 与草案的对照")
     parser.add_argument("--shadow", action="store_true", help="不联网手动跑一次影子，并打印对照报告")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
@@ -256,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         return scan_command(dry_run=args.dry_run, as_json=args.json)
     if args.bank_cycle:
         return bank_cycle_command(dry_run=args.dry_run, as_json=args.json)
+    if args.bank_report:
+        return bank_report_command(args.json)
     if args.shadow_report:
         return shadow_report_command(args.json)
     if args.shadow:

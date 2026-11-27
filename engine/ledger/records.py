@@ -11,8 +11,8 @@ from typing import Any
 from engine.ledger import trace as policy_trace
 from engine.ledger.conclusions import ConclusionConflict, ConclusionLedger
 from engine.valuation.bank import POLICY as BANK_VALUATION_POLICY
-from engine.valuation.bank import append_bank_formal
 from engine.valuation.bank import load_policy as load_bank_policy
+from engine.valuation.bank_ledger import append_bank_formal
 from engine.valuation.conclusion import append_evaluation
 
 BANK_FORMAL_PAUSED_REASON = (

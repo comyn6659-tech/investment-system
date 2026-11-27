@@ -36,13 +36,15 @@ def _balance(year, *, loan_advance=8000.0, preferred=0.0, perpetual=0.0):
     }
 
 
-def _indicator(year, *, gross=10000.0, npl=100.0, overdue=110.0, ratio=2.5):
+def _indicator(year, *, gross=10000.0, npl=100.0, overdue=110.0, ratio=2.5, eps=1.5, roe=11.0):
     return {
         "REPORT_DATE": f"{year}-12-31 00:00:00",
         "GROSSLOANS": gross,
         "NON_PERFORMING_LOAN": npl,
         "OVERDUE_LOANS": overdue,
         "LOAN_PROVISION_RATIO": ratio,
+        "EPSJB": eps,
+        "ROEJQ": roe,
     }
 
 
@@ -180,7 +182,24 @@ def test_rows_carry_annual_metrics_and_order():
     assert (by_year["2020"]["overdue_loans"], by_year["2020"]["loan_provision_ratio"]) == (
         110.0, 2.5
     )
+    assert (float(by_year["2020"]["eps_basic"]), float(by_year["2020"]["weighted_roe"])) == (
+        1.5, 11.0
+    )
     assert float(by_year["2020"]["preferred_shares"]) == 0.0
+
+
+def test_indicator_request_asks_for_eps_and_weighted_roe():
+    """v2.2 修订 3 要用 EPSJB、ROEJQ；两列都从已在用的主要指标接口取。"""
+    api = _api([2025])
+    bank_cycle.collect_rows("000001", [2025], get=api)
+    columns = next(
+        params["columns"] for _url, params in api.calls
+        if params.get("reportName") == "RPT_F10_FINANCE_MAINFINADATA"
+    )
+    assert "EPSJB" in columns and "ROEJQ" in columns
+    assert "eps_basic" in bank_cycle.REQUIRED_COLUMNS
+    # 加权 ROE 只用于趋势外推，取不到不算缺（不触发整年重抓）。
+    assert "weighted_roe" not in bank_cycle.REQUIRED_COLUMNS
 
 
 def test_statements_are_requested_in_batches_of_five_dates():

@@ -269,8 +269,10 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
     limit_note = "局限：关注类：暂无结构化数据；报表坏账可能低估；只能前向验证。"
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级", limit_note,
-                  BANK_PENDING_CONCLUSION, "报表事实", f"提示：{BANK_VALUATION_REVIEW_NOTE}。"):
+                  BANK_PENDING_CONCLUSION, "报表事实"):
         assert label in text
+    # 银行池卡片上重复的旧临时提示已删（T11d），只留「银行估值重做中」与政策说明。
+    assert f"提示：{BANK_VALUATION_REVIEW_NOTE}。" not in text
     _assert_no_v22_bank_numbers(text)
     for word in ("已批准", "起用"):
         assert word not in text, word
