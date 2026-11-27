@@ -485,7 +485,7 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
     assert "data/income-pool/snapshot-" in ASK_OWNERSHIP.as_posix()
     assert CACHE_MARKERS[0] not in ASK_OWNERSHIP.as_posix()
     required = [ASK_OWNERSHIP] + [project_root / relative for relative in (
-        "data/policies/equity-policy-v1.1.json", "data/policies/cyclical-industries-v1.json",
+        "data/policies/equity-policy-v1.2.json", "data/policies/cyclical-industries-v1.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
         "data/ledger/update-log.jsonl",
         "data/pool-valuation/live/manifest.json", "data/ask/aliases.json")]

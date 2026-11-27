@@ -2,46 +2,34 @@
 
 | 文件 | 版本 | 状态 | 用途 |
 |---|---|---|---|
-| `equity-policy-v1.1.json` | `equity-policy-v1.1` | `approved` | **当前正式政策**：股东决策②于 2026-11-12 批准；参数与 v1.1 草案逐项相同 |
-| `equity-policy-v1.1-draft.json` | `equity-policy-v1.1-draft` | `draft_unapproved` | 个股政策 v1.1 草案：按审查 F1–F14 的 R1–R14 修订；保留作对照 |
-| `equity-policy-v1-draft.json` | `equity-policy-v1-draft` | `draft_unapproved` | v1 草案，保留作对照，不删除；v1.1 的 `supersedes` 指向它 |
+| `equity-policy-v1.2.json` | `equity-policy-v1.2` | `approved` | **当前个股正式政策**：股东 2026-11-27 批准，验收通过即生效；两层价值（盈利能力价值 ＋ 按竞争优势期回落的增长价值）、买点线＝盈利能力价值＋50% 增长价值 |
+| `bank-valuation-v2.2.json` | `bank-valuation-v2.2` | `approved` | **当前银行专用估值政策**：股东 2026-11-27 批准（修订 4）；银行池 11 家给候选买点/等待/回避并写银行正式账本 |
 | `quality-pool-v1.2.json` | `quality-pool-v1.2` | `approved` | **当前好公司池正式规则**：股东决策③于 2026-11-13 批准；参数与 v1.2 草案逐项相同；下次复核 2027-11-13 |
 | `income-pool-v1.json` | `income-pool-v1` | `approved` | **当前稳定收息池正式规则**：股东决策③于 2026-11-13 批准；参数与草案逐项相同；下次复核 2027-11-13 |
 | `bank-pool-v1.json` | `bank-pool-v1` | `approved` | **当前银行池正式规则**：股东决策③于 2026-11-13 批准；参数与草案逐项相同；下次复核 2027-11-13 |
-| `quality-pool-v1-draft.json` | `quality-pool-v1-draft` | `draft_unapproved` | 好公司池规则 v1 草案：4 组 11 条条件；第四批快照使用，保留不改 |
-| `quality-pool-v1.1-draft.json` | `quality-pool-v1.1-draft` | `draft_unapproved` | 好公司池规则 v1.1 草案：同阈值，补审计意见/处罚/控股股东质押三项治理检验 |
+| `pool-monitoring-v1.json` | `pool-monitoring-v1` | `approved` | 红线监测与出池规则：决策⑤于 2026-11-17 批准 |
+| `cyclical-industries-v1.json` | `cyclical-industries-v1` | 版本化清单 | 明显周期行业清单（申万口径）；命中行业只是线索，需收入波动共同确认 |
 
-## v1.1 相对 v1 的修订（R1–R14）
+## v1.2 相对 v1.1 的修订（条目二～四）
 
-| 编号 | 修订 |
+| 条目 | 修订 |
 |---|---|
-| R1 | FCFF 终值的新投资回报率基准/悲观取 WACC，与折现率同口径；股息路线仍取股权成本 |
-| R2 | 新增终值连续性护栏：默认路线、显式期 FCFF ≤ 0、终值占比 ≥ 90% |
-| R3 | 期末现金只用 `END_CCE`；`END_CASH_EQUIVALENTS` 还原为现金等价物分项 |
-| R4 | 近似项分方向：只把可能让价值变低的计入等级，其余只披露 |
-| R5 | 少数股东取消 15% 触发线，按隐含值与账面值差额计入 |
-| R6 | 两条路线对等：股息路线也做现金流勾稽，并加 3 年分红覆盖条件 |
-| R7 | 第 1 年封顶 10%；稳态取 5 年与 3 年复合增速的较低者；第 2–5 年线性过渡 |
-| R8 | 悲观情景加入近 5 年最低 EBIT/净利率 |
-| R9 | 资本权重与杠杆护栏改用净有息负债；报告 30/40/50% 敏感性 |
-| R10 | 派息率用总额对总额（期末股数还原），修正送转失真 |
-| R11 | 基期异常触发即 partial / 无法判断；000858 更正后数据标 restated |
-| R12 | 报告呈现：终值占比、起约束条件、门槛距离、仅研究参考分表、漂移与倍数表 |
-| R13 | 缺数据不得默认通过，写明缺失年份；营运资本/利息费用缺失逐只列出 |
-| R14 | 债务权重 < 1% 时债务成本显示为「不适用（债务可忽略）」 |
+| 条目二 | 价值拆两层：盈利能力价值＝正常化 NOPAT ÷ WACC；增长价值只在起始回报高于资金成本时才有，按竞争优势期 N 回落（好公司池 10 年、只在稳定收息池 5 年、池外 0 年）；正常化营收只往下调，不再把一年下滑外推 5 年；删除股息折现交叉检查与终值连续性护栏，现金流勾稽只展示；新增远期占比护栏（五年以后的价值占企业价值 ≥ 90% 即 partial） |
+| 条目三 | 安全边际只打一层：买点线＝盈利能力价值 ＋ 50% × 增长价值；结论只按现价与买点线、乐观价值比较（候选买点 / 等待 / 回避 / 无法判断） |
+| 条目四 | 敏感度改为资金成本 ±1pp 与竞争优势期 ±5 年 |
+| 二～四 | 三档改为：悲观＝盈利能力价值、基准＝合理价、乐观＝起始增速 +2pp（封顶 10%）且 N＋5 年 |
+
+被替换的 v1.1 规则（FCFF 5 年显式期＋终值、股息折现路线、A/B 级安全边际 25%/40%）代码已删除；v1.1 旧账本记录保留但不再复算（只读）。
 
 ## 规则
 
-- 每个参数都带 `basis`（理由）或 `source`（来源），由 `engine/policy/equity.py` 校验；
-- 代码只按路径取参数，不另设业务数字（`tests/test_equity_policy.py` 有改政策即改行为的测试）；
-- `approved` 必须为 `false`：草案不得自我批准。批准权在股东（决策②）；
-- 本政策只用于试运行报告的「预演结论」字段，不进入 CLI 的正式结果路径。
+- 每个参数都带 `basis`（理由）或 `source`（来源），由 `engine/valuation/policy.py` 校验；
+- 代码只按路径取参数，不另设业务数字；
+- 个股政策只接受 `status=approved`、`approved=true`；草案文件不得自我批准；
+- 本政策只用于个股正式结论；银行走银行专用估值，指数与 ETF 不做。
 
-试运行报告：`docs/archive/phase4a-equity-policy-trial.md`；机器可读结果：`data/policy-trial/trial-report.json`；
-v1 对照结果：`data/policy-trial/trial-report-v1.json`。
-
-正式结论：`docs/archive/phase4b-equity-conclusions.md`；结论账本：`data/ledger/equity-conclusions.jsonl`。
-批准日期 2026-11-12，首次复核 2027-05-31；任何规则修改须重新批准。
+结论账本：`data/ledger/equity-conclusions.jsonl`。批准日期 2026-11-27，复核 2027-05-31；
+任何规则修改须重新批准。
 
 
 ## 好公司池政策（`quality-pool-v1-draft`）
