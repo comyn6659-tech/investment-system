@@ -24,6 +24,33 @@ _DECIMAL = 6
 
 
 @dataclass(frozen=True)
+class ParentAllocation:
+    """合并股权价值 → 归母股权价值：按利润占比分给母公司，缺比例时按账面扣少数股东。"""
+
+    bridge: EquityBridge
+    profit_share: float | None
+    minority_equity: float
+    note: str = ""
+
+    def per_share(self, enterprise_value: float) -> float:
+        """先算合并口径股权价值，再按归母净利润占净利润的比例分给母公司。"""
+        equity = self.bridge.equity_value(enterprise_value)
+        if self.profit_share is None:
+            equity -= max(0.0, self.minority_equity)
+        else:
+            equity *= self.profit_share
+        return equity / self.bridge.shares
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'available_cash': self.bridge.cash, 'debt': self.bridge.debt,
+            'minority_equity': self.minority_equity, 'shares': self.bridge.shares,
+            'parent_profit_share': self.profit_share,
+            'minority_basis': 'profit_share' if self.profit_share is not None else 'book_value',
+        }
+
+
+@dataclass(frozen=True)
 class ValueChain:
     """一条增长路径的企业价值；rows 是逐年明细，years＝0 表示只算盈利能力价值。"""
 
@@ -55,7 +82,7 @@ class TwoLayerValues:
     normalized_nopat: float
     roic_start: float
     growth_start: float
-    bridge: EquityBridge
+    parent: ParentAllocation
     pessimistic: ValueChain
     base: ValueChain
     optimistic: ValueChain
@@ -72,10 +99,7 @@ class TwoLayerValues:
             "normalized_revenue": self.normalized_revenue,
             "normalized_nopat": self.normalized_nopat,
             "roic_start": self.roic_start, "growth_start": self.growth_start,
-            "bridge": {
-                "available_cash": self.bridge.cash, "debt": self.bridge.debt,
-                "minority_equity": self.bridge.minority_interest, "shares": self.bridge.shares,
-            },
+            "bridge": self.parent.to_dict(),
             "tiers": {name: chain.to_dict() for name, chain in (
                 ("pessimistic", self.pessimistic), ("base", self.base),
                 ("optimistic", self.optimistic),
@@ -219,16 +243,38 @@ def value_chain(
     )
 
 
-def _bridge(inputs: CompanyInputs) -> EquityBridge:
-    """企业价值 → 普通股价值的桥：可抵扣现金 − 有息负债 − 少数股东权益。"""
-    return EquityBridge(
-        debt=inputs.debt, cash=inputs.available_cash,
-        minority_interest=max(0.0, inputs.minority_equity), shares=inputs.shares,
+def parent_allocation(inputs: CompanyInputs) -> ParentAllocation:
+    """母公司口径：合并股权价值按利润占比分给母公司，少数股东不再单独扣差额。"""
+    bridge = EquityBridge(debt=inputs.debt, cash=inputs.available_cash, shares=inputs.shares)
+    net_profit, parent_profit = inputs.net_profit, inputs.net_profit_parent
+    if net_profit is not None and net_profit > 0 and parent_profit is not None:
+        share = parent_profit / net_profit
+        note = (
+            f"少数股东：母公司按利润占比分得合并股权价值 {share:.1%}"
+            f"（归母净利润 {parent_profit:,.0f} 元 ÷ 净利润 {net_profit:,.0f} 元）"
+        )
+        return ParentAllocation(
+            bridge=bridge, profit_share=share,
+            minority_equity=inputs.minority_equity, note=note,
+        )
+    reason = (
+        "缺净利润或归母净利润"
+        if net_profit is None or parent_profit is None
+        else f"净利润 {net_profit:,.0f} 元 ≤ 0"
+    )
+    note = (
+        f"少数股东：{reason}，按账面扣少数股东权益 "
+        f"{max(0.0, inputs.minority_equity):,.0f} 元（负值按 0）"
+    )
+    return ParentAllocation(
+        bridge=bridge, profit_share=None,
+        minority_equity=inputs.minority_equity, note=note,
     )
 
 
-def _per_share(bridge: EquityBridge, enterprise_value: float) -> float:
-    return bridge.value_per_share(enterprise_value)
+def _has_minority(inputs: CompanyInputs) -> bool:
+    """有少数股东权益或少数股东损益时，才在详情里说明母公司口径。"""
+    return inputs.minority_equity != 0 or (inputs.minority_profit or 0) != 0
 
 
 def buy_line_value(policy: EquityPolicy, values: dict[str, float]) -> float:
@@ -263,25 +309,26 @@ def two_layer_values(
         nopat0, wacc=wacc, roic0=roic0, growth0=min(growth_cap, growth0 + optimistic_delta),
         years=years + optimistic_years, terminal_growth=terminal_growth,
     )
-    bridge = _bridge(inputs)
+    parent = parent_allocation(inputs)
     values = {
-        "pessimistic": _per_share(bridge, pessimistic.enterprise_value),
-        "base": _per_share(bridge, base.enterprise_value),
-        "optimistic": _per_share(bridge, optimistic.enterprise_value),
+        "pessimistic": parent.per_share(pessimistic.enterprise_value),
+        "base": parent.per_share(base.enterprise_value),
+        "optimistic": parent.per_share(optimistic.enterprise_value),
     }
     growth_value = values["base"] - values["pessimistic"]
     buy_line = buy_line_value(policy, values)
     far_share = (
         base.beyond_five_years / base.enterprise_value if base.enterprise_value > 0 else None
     )
+    allocation_note = (parent.note,) if _has_minority(inputs) else ()
     return TwoLayerValues(
         wacc=wacc, terminal_growth=terminal_growth, competitive_years=years,
         normalized_revenue=normalized_revenue(inputs)[0], normalized_nopat=nopat0,
-        roic_start=roic0, growth_start=growth0, bridge=bridge,
+        roic_start=roic0, growth_start=growth0, parent=parent,
         pessimistic=pessimistic, base=base, optimistic=optimistic,
         values=values, growth_value=growth_value, buy_line=buy_line,
         far_value_share=far_share,
-        notes=(years_note, revenue_note, *notes),
+        notes=(years_note, revenue_note, *notes, *allocation_note),
     )
 
 
@@ -293,7 +340,7 @@ def sensitivities(
     base = two_layer_values(policy, inputs, discount, pools)
     years, _note = competitive_years(policy, pools)
     nopat0 = base.normalized_nopat
-    bridge = base.bridge
+    parent = base.parent
     roic0, growth0, _notes = growth_inputs(policy, inputs)
     terminal_growth = base.terminal_growth
     wacc_delta = policy.value("sensitivity.discount_rate_delta")
@@ -306,7 +353,7 @@ def sensitivities(
         )
         rows.append({
             "variable": "discount_rate", "delta": delta,
-            "value_per_share": _per_share(bridge, chain.enterprise_value),
+            "value_per_share": parent.per_share(chain.enterprise_value),
             "note": "",
         })
     for delta in (-years_delta, years_delta):
@@ -323,13 +370,13 @@ def sensitivities(
         )
         rows.append({
             "variable": "competitive_years", "delta": delta,
-            "value_per_share": _per_share(bridge, chain.enterprise_value), "note": "",
+            "value_per_share": parent.per_share(chain.enterprise_value), "note": "",
         })
     return rows
 
 
 __all__ = [
-    "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "TwoLayerValues", "ValueChain",
-    "buy_line_value", "competitive_years", "growth_inputs", "normalized_nopat",
-    "normalized_revenue", "sensitivities", "two_layer_values", "value_chain",
+    "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TwoLayerValues",
+    "ValueChain", "buy_line_value", "competitive_years", "growth_inputs", "normalized_nopat",
+    "normalized_revenue", "parent_allocation", "sensitivities", "two_layer_values", "value_chain",
 ]

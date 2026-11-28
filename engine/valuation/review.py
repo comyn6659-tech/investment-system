@@ -404,6 +404,14 @@ def _pct(value: float | None) -> str:
     return "—" if value is None else f"{value:.1%}"
 
 
+def _table_rows(stats: Mapping[int, dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """持有期表行：都还没满 1 年时只写一行「至今」，不把同一组数字重复三遍。"""
+    rows = [stats[horizon] for horizon in HORIZONS if stats.get(horizon)]
+    if any(row["complete"] for row in rows):
+        return rows
+    return rows[:1]
+
+
 def _stats_line(stats: Mapping[str, Any]) -> str:
     basis = str(stats["basis"])
     if not stats["complete"]:
@@ -437,11 +445,9 @@ def _group_section(group: Mapping[str, Any]) -> list[str]:
             f"| 持有期 | 笔数 | 回报中位数 | 超额中位数（{label}） | 跑赢基准比例 |",
             "|---|---|---|---|---|",
         ]
-        for horizon in HORIZONS:
-            item = stats.get(horizon)
-            if item:
-                lines.append(_stats_line(item) if benchmark == PRIMARY_BENCHMARK
-                             else _secondary_line(item))
+        for item in _table_rows(stats):
+            lines.append(_stats_line(item) if benchmark == PRIMARY_BENCHMARK
+                         else _secondary_line(item))
         lines.append("")
     if group["worst"]:
         label = "至今" if not (group["stats"].get(group["worst_horizon"]) or {}).get("complete") \

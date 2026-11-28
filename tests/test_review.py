@@ -231,6 +231,11 @@ def test_render_marks_short_history_as_not_conclusive_and_lists_failures():
     )
     text = render_markdown(report)
     assert "至今（不足 1 年，不下结论）" in text
+    # 三个持有期都不足 1 年时只写一行「至今」，不把同一组数字重复三遍
+    assert "至今（不足 3 年，不下结论）" not in text
+    assert "至今（不足 5 年，不下结论）" not in text
+    assert text.count("| 至今（不足 1 年，不下结论） |") == 2
+    assert text.count("| 至今 |") == 2
     assert "事件不足 20 笔" in text
     assert "生成日期" in text
     failed = render_markdown({**report, "failed": {"600999": "接口超时"}})

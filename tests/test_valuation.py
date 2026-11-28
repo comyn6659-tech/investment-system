@@ -5,6 +5,7 @@ import copy
 import inspect
 import json
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -371,36 +372,74 @@ def test_conclusion_thresholds_expose_buy_line(policy):
 
 
 def test_approximations_follow_disclosure_and_direction(policy):
+    """少数股东不在这里：只披露非现金货币资金等口径差异，少数股东价值按利润占比分。"""
     result = approximations(policy, inputs=_inputs(), base_value=10.0, bridge=None)
     non_cash = next(item for item in result["items"] if item["name"] == "non_cash_equivalents")
     assert non_cash["direction"] == "disclose_only"
     assert (result["counted_total_per_share"], result["disclosed_total_per_share"]) == pytest.approx((0.0, 0.6))
-    counted = _inputs(non_cash_equivalents=0.0, minority_equity=10.0, minority_profit=10.0,
-                      net_profit=110.0, net_profit_parent=100.0)
-    up = approximations(policy, inputs=counted, base_value=10.0, bridge=None)
-    minority = next(item for item in up["items"] if item["name"] == "minority_interest")
-    assert minority["direction"] == "counted" and up["counted_total_per_share"] > 0
-    assert minority["minority_profit_share"] == pytest.approx(10 / 110)
-    equal = _inputs(non_cash_equivalents=0.0, minority_equity=10.0, minority_profit=0.990099,
-                    net_profit=100.990099, net_profit_parent=100.0)
-    flat = approximations(policy, inputs=equal, base_value=10.0, bridge=None)
-    assert next(item for item in flat["items"] if item["name"] == "minority_interest")["direction"] == "disclose_only"
+    minority = _inputs(minority_equity=10.0, minority_profit=10.0,
+                       net_profit=110.0, net_profit_parent=100.0)
+    with_minority = approximations(policy, inputs=minority, base_value=10.0, bridge=None)
+    assert not [item for item in with_minority["items"] if "minority" in item["name"]]
+    assert with_minority["counted_total_per_share"] == pytest.approx(0.0)
 
 
 def test_quantified_approximations_are_deducted_from_all_three_tiers(policy):
     """条目五第 2 条：已量化、使价值变低的近似项直接从三档价值扣减（手算核对）。"""
-    inputs = _inputs(non_cash_equivalents=0.0, minority_equity=10.0, minority_profit=10.0,
-                     net_profit=110.0, net_profit_parent=100.0, shares=100.0)
-    result = approximations(policy, inputs=inputs, base_value=10.0, bridge=None)
-    # 隐含少数股东价值 = 10 ×（10 × 100 ＋ 10）÷ 100 = 101；差额 91，摊到 100 股 = 0.91 元/股
-    assert result["counted_total_per_share"] == pytest.approx(0.91)
+    inputs = _inputs(non_cash_equivalents=0.0, loan_advance=1200.0,
+                     accept_deposit_interbank=800.0, total_assets=2000.0)
+    bridge = SimpleNamespace(reconciliation_gap=50.0, fcff=200.0)
+    result = approximations(policy, inputs=inputs, base_value=10.0, bridge=bridge)
+    # 金融子公司影响 = |勾稽差额 50| ÷ |FCFF 200| × 基准价值 10 = 2.5 元/股
+    assert result["counted_total_per_share"] == pytest.approx(2.5)
     values = {"pessimistic": 8.0, "base": 10.0, "optimistic": 12.0}
     assert deduct_from_values(values, result) == pytest.approx(
-        {"pessimistic": 7.09, "base": 9.09, "optimistic": 11.09})
+        {"pessimistic": 5.5, "base": 7.5, "optimistic": 9.5})
     assert deduct_from_values(values, {"counted_total_per_share": 0.0}) == values
     # 无法量化的项目没有金额，不扣价值
     unquantified = {"counted_total_per_share": 0.0, "unquantified": ["financial_subsidiary"]}
     assert deduct_from_values(values, unquantified) == values
+
+
+def test_minority_profit_share_keeps_all_three_tiers_positive(policy):
+    """少数股东占比高时：合并股权价值按利润占比分给母公司，三档都为正且有序。"""
+    inputs = _inputs(shares=100.0, debt=100.0, available_cash=20.0,
+                     minority_equity=2000.0, net_profit=100.0, net_profit_parent=10.0,
+                     minority_profit=90.0)
+    discount = _discount(policy, inputs)
+    result = two_layer_values(policy, inputs, discount, ("quality",))
+    consolidated = (result.normalized_nopat / discount.wacc
+                    + inputs.available_cash - inputs.debt) / inputs.shares
+    assert result.parent.profit_share == pytest.approx(0.1)
+    assert result.values["pessimistic"] == pytest.approx(consolidated * 0.1)
+    # 旧口径按账面扣少数股东会变成负值：这正是本次改口径要避免的
+    assert consolidated - inputs.minority_equity / inputs.shares < 0
+    assert 0.0 < result.values["pessimistic"] <= result.values["base"] <= result.values["optimistic"]
+    assert any("母公司按利润占比" in note for note in result.notes)
+
+
+def test_minority_falls_back_to_book_when_profit_ratio_missing(policy):
+    """净利润缺失或不为正时按账面扣少数股东，并在说明里写明；负值按 0。"""
+    for overrides in (
+        {"net_profit": None, "net_profit_parent": None, "minority_profit": None},
+        {"net_profit": -5.0, "net_profit_parent": -4.0, "minority_profit": -1.0},
+    ):
+        inputs = _inputs(shares=100.0, debt=100.0, available_cash=20.0,
+                         minority_equity=100.0, **overrides)
+        discount = _discount(policy, inputs)
+        result = two_layer_values(policy, inputs, discount, ("quality",))
+        expected = (result.normalized_nopat / discount.wacc
+                    + inputs.available_cash - inputs.debt - 100.0) / inputs.shares
+        assert result.parent.profit_share is None
+        assert result.values["pessimistic"] == pytest.approx(expected)
+        assert any("按账面扣少数股东权益" in note for note in result.notes)
+    negative = _inputs(shares=100.0, debt=100.0, available_cash=20.0, minority_equity=-50.0,
+                       net_profit=-5.0, net_profit_parent=-4.0, minority_profit=-1.0)
+    result = two_layer_values(policy, negative, _discount(policy, negative), ("quality",))
+    expected = (result.normalized_nopat / _discount(policy, negative).wacc
+                + negative.available_cash - negative.debt) / negative.shares
+    assert result.values["pessimistic"] == pytest.approx(expected)
+    assert any("负值按 0" in note for note in result.notes)
 
 
 def test_dividend_warning_replaces_the_grading_condition():
@@ -557,8 +596,8 @@ def test_cyclical_rerun_records_changes_without_ledger_writes(project_root):
 
 def test_ask_card_uses_chinese_condition_names():
     service = AskService(allow_update=False, write_ledger=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
-    text = service.ask("华特达因怎么样").markdown
-    assert "按盈利能力算出的每股价值不为正" in text and "PESSIMISTIC_VALUE_NONPOSITIVE" not in text
+    text = service.ask("五粮液怎么样").markdown
+    assert "最近一年的营业收入或利润同比变化过大" in text and "BASE_YEAR_ANOMALY" not in text
 
 
 # --- 固定池估值与账本 -------------------------------------------------------
