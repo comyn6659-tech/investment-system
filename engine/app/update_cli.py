@@ -10,6 +10,7 @@
     ./update --bank-cycle [--dry-run]    # 抓一次银行周期表（最近 11 个年报）
     ./update --bank-report               # 只读：银行 v2.2 逐家结果（平安单列最上面）
     ./update --equity-report             # 只读：个股 v1.2 逐家结果（221 家一行）
+    ./update --review [--dry-run]        # A4 复盘：账本事件 + 三池对照组，写 data/reviews/
     ./update --check                     # 账本、行情、定时任务与监测记录自检
 """
 
@@ -37,6 +38,14 @@ BANK_CYCLE_STEPS = [
     "[1/3] 读银行估值输入里的银行名单（含池外）",
     "[2/3] 逐家取最近 11 个年报：利润表、资产负债表、主要指标",
     "[3/3] 只追加表里还没有的年份，写 data/bank-pool/credit-cycle.csv.gz 与来源 meta",
+]
+REVIEW_STEPS = [
+    "[1/6] 读个股与银行正式结论账本，取「进入候选买点 / 进入回避」事件",
+    "[2/6] 读三池账本，取每次年度重跑后的三池去重名单（等权对照组）",
+    "[3/6] 联网取东方财富后复权日 K（fqt=2），逐只失败记原因",
+    "[4/6] 联网取中证官网 H00922（主基准）、H00300 全收益指数日线",
+    "[5/6] 按 1/3/5 年算回报、超额、跑赢比例与最差 5 笔（不足 1 年报「至今」）",
+    "[6/6] 写 Markdown 到 data/reviews/review-YYYY-MM-DD.md",
 ]
 
 
@@ -361,6 +370,120 @@ def undetermined_summary_lines(rows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _exclusion_map(store) -> dict[str, list[dict[str, str]]]:
+    """出池记录按代码汇总：只用于复盘时「出池的单独标注」。"""
+    output: dict[str, list[dict[str, str]]] = {}
+    for pool in ("quality", "income", "bank"):
+        for row in store.exclusion_records(pool):
+            code = str(row.get("code") or "").zfill(6)
+            output.setdefault(code, []).append({
+                "date": str(row.get("as_of") or row.get("date") or ""),
+                "status": str(row.get("status") or ""),
+            })
+    return output
+
+
+def _review_sources():
+    """读结论账本、三池名单与出池记录：复盘的全部本地输入。"""
+    from engine.ledger import paths as ledger_paths
+    from engine.ledger.conclusions import ConclusionLedger
+    from engine.monitor.ledger import MonitoringStore
+    from engine.valuation.review import (
+        approved_pool_ids, ledger_events, pool_cohorts, registry_names,
+    )
+
+    store = MonitoringStore(ledger_paths.ledger_dir())
+    rows = ConclusionLedger(ledger_paths.read_path("equity-conclusions.jsonl")).load()
+    names = registry_names(ROOT / "data/registry/cn_a_equities.json")
+    events = ledger_events(rows, names=names)
+    cohorts = pool_cohorts(store, policy_ids=approved_pool_ids(ROOT / "data" / "policies"))
+    return rows, names, events, cohorts, _exclusion_map(store)
+
+
+def _review_benchmarks(start: str, today, failures: dict[str, str]) -> dict:
+    """联网取两个全收益指数；单个失败写原因，主基准失败由调用方判失败。"""
+    from engine.data.market_history import fetch_index_closes
+    from engine.valuation.review import (
+        PRIMARY_BENCHMARK, SECONDARY_BENCHMARK, PriceSeries,
+    )
+
+    series: dict = {}
+    for code in (PRIMARY_BENCHMARK, SECONDARY_BENCHMARK):
+        try:
+            series[code] = PriceSeries(
+                fetch_index_closes(code, start=start, end=today.isoformat())
+            )
+        except Exception as exc:  # noqa: BLE001 - 单个基准失败写原因，不静默跳过
+            failures[code] = f"{type(exc).__name__}: {exc}"
+    return series
+
+
+def review_command(*, dry_run: bool, as_json: bool) -> int:
+    """A4 复盘：读账本事件与三池对照组，联网取价后算回报，写 Markdown 报告。
+
+    `--dry-run` 只列步骤、不联网、不写文件；正式运行只读账本，不写任何结论账本。
+    """
+    from datetime import date
+
+    from engine import clock
+    from engine.data.market_history import fetch_codes
+    from engine.valuation.review import (
+        PRIMARY_BENCHMARK, SECONDARY_BENCHMARK, PriceSeries, build_review, render_markdown,
+    )
+
+    started = time.monotonic()
+    today = clock.today()
+    target = ROOT / "data" / "reviews" / f"review-{today.isoformat()}.md"
+    progress("计划：读账本 → 取名单 → 抓个股日 K → 抓两个全收益指数 → 算回报 → 写报告（dry-run 不联网）")
+    if dry_run:
+        for line in REVIEW_STEPS:
+            progress(line)
+        progress(f"dry-run：未执行；报告将写到 {target}；总用时 {duration_text(time.monotonic() - started)}。")
+        return 0
+    rows, names, events, cohorts, exclusions = _review_sources()
+    progress(f"[1/6] 结论账本：{len(rows)} 条记录，事件 {len(events)} 笔")
+    for kind, label in (("candidate", "候选"), ("avoid", "回避")):
+        progress(f"  {label}：{sum(1 for item in events if item['kind'] == kind)} 笔")
+    progress(
+        f"[2/6] 三池账本：{len(cohorts)} 个重跑日，去重 "
+        f"{sum(len(item['codes']) for item in cohorts)} 家次"
+    )
+    start = min([item["date"] for item in events] + [item["date"] for item in cohorts])
+    codes = sorted({item["code"] for item in events}.union(
+        *(set(item["codes"]) for item in cohorts)
+    ))
+    progress(f"[3/6] 联网取后复权日 K：{len(codes)} 只（{start}–{today.isoformat()}）")
+    raw, failures = fetch_codes(
+        codes, start=date.fromisoformat(start), end=today, note=progress,
+    )
+    progress(f"个股日 K：成功 {len(raw)}，失败 {len(failures)}")
+    progress(f"[4/6] 联网取中证全收益指数 {PRIMARY_BENCHMARK} / {SECONDARY_BENCHMARK}")
+    index_series = _review_benchmarks(start, today, failures)
+    if PRIMARY_BENCHMARK not in index_series:
+        progress(f"主基准 {PRIMARY_BENCHMARK} 取数失败：{failures[PRIMARY_BENCHMARK]}")
+        return 1
+    as_of = max(series.last_date for series in index_series.values())
+    progress(f"指数日线：{len(index_series)} 个，数据截至 {as_of}")
+    progress("[5/6] 按 1/3/5 年算回报、超额、跑赢比例与最差 5 笔")
+    report = build_review(
+        events=events, cohorts=cohorts,
+        series={code: PriceSeries(values) for code, values in raw.items()},
+        benchmarks=index_series, exclusions=exclusions,
+        conclusion_rows=rows, as_of=as_of, names=names,
+        generated_at=today.isoformat(),
+    )
+    progress("[6/6] 写 Markdown 报告")
+    text = render_markdown(report)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str) if as_json else text)
+    progress(f"报告已写入 {target}；总用时 {duration_text(time.monotonic() - started)}。")
+    if failures:
+        print(f"取数有 {len(failures)} 项失败，报告已在「取数问题」列出。")
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skip-network", action="store_true", help="不联网，只做本地信号与账本校验")
@@ -372,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bank-cycle", action="store_true", help="抓一次银行周期表（最近 11 个年报）")
     parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.2 逐家结果")
     parser.add_argument("--equity-report", action="store_true", help="只读：个股 v1.2 逐家结果（221 家）")
+    parser.add_argument("--review", action="store_true", help="A4 复盘：账本事件 + 三池对照，写 data/reviews/")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
     if args.check:
@@ -386,6 +510,8 @@ def main(argv: list[str] | None = None) -> int:
         return bank_report_command(args.json)
     if args.equity_report:
         return equity_report_command(args.json)
+    if args.review:
+        return review_command(dry_run=args.dry_run, as_json=args.json)
     payload = run(skip_network=args.skip_network, dry_run=args.dry_run)
     print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else summary_text(payload))
     return 1 if payload["status"] == "failed" else 0
