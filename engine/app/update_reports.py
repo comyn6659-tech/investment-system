@@ -25,7 +25,7 @@ REVIEW_STEPS = [
 EQUITY_REPORT_TITLE = "个股估值 v1.3 逐家结果（待独立审查）：只读，不写账本、不改结论"
 EQUITY_REPORT_COLUMNS = (
     "代码 名称（池）：现价｜评级｜状态｜盈利能力价值｜买点线｜合理价｜乐观｜增长占买点线｜"
-    "结论（无法判断的原因）"
+    "临界｜结论（无法判断的原因）"
 )
 
 
@@ -42,13 +42,14 @@ def equity_report_line(item: dict[str, Any]) -> str:
     tail = CONCLUSION_LABELS.get(conclusion, "无法判断")
     if conclusion == "undetermined":
         tail = f"{tail}（{undetermined_reason(record)}）"
+    critical = "；".join((record.get("critical") or {}).get("items") or []) or "—"
     return (
         f"{record['code']} {record.get('name') or ''}（{pools}）："
         f"现价 {money(record.get('price'))} 元｜评级 {(record.get('grade') or {}).get('grade') or '—'}"
         f"｜状态 {record.get('status')}｜盈利能力价值 {money(values.get('pessimistic'))}"
         f"｜买点线 {money(two_layer.get('buy_line'))}｜合理价 {money(values.get('base'))}"
         f"｜乐观 {money(values.get('optimistic'))}"
-        f"｜增长占买点线 {pct(two_layer.get('growth_value_share'))}｜结论 {tail}"
+        f"｜增长占买点线 {pct(two_layer.get('growth_value_share'))}｜临界 {critical}｜结论 {tail}"
     )
 
 

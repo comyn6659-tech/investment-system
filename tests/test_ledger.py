@@ -406,3 +406,20 @@ def test_ask_does_not_write_formal_ledger():
     assert ledger_paths.ledger_hashes() == ledger_before
     assert ledger_paths.file_sha256(APPROVED_POLICY) == policy_before
     assert len(ConclusionLedger(REAL_LEDGER).load()) == rows_before
+
+
+def test_prev_hash_chain_detects_deleted_line(tmp_path):
+    """v1.3 §5：链式哈希——删掉中间一行，后一行的 prev_hash 对不上。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    rows = [
+        _formal(price=10.0 + index, snapshot=f"snap-{index}") for index in range(3)
+    ]
+    for row in rows:
+        ledger.append([row])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert all("prev_hash" in line for line in lines)
+    assert ledger.check_chain() == []
+    path.write_text(lines[0] + "\n" + lines[2] + "\n", encoding="utf-8")
+    problems = ledger.check_chain()
+    assert problems and "prev_hash" in problems[0] and "删行或改行" in problems[0]

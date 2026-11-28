@@ -667,3 +667,85 @@ def test_committed_reports_and_ledger_are_unchanged(project_root):
         "concl-74cec2debd853d5d",
     ]
     assert len(rows) >= 7
+
+
+# --- v1.3 §1 手算夹具：滚动 12 个月利润率与经营性占用 -------------------------
+def _fake_fact(value):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(is_usable_number=True, value=value)
+
+
+def _fake_history(values):
+    from types import SimpleNamespace
+
+    def year(fiscal_year):
+        numbers = values.get(fiscal_year)
+        if numbers is None:
+            return None
+        return SimpleNamespace(number=lambda name: numbers.get(name))
+
+    return SimpleNamespace(year=year)
+
+
+def test_rolling_12m_margin_takes_lower_of_3y_average_and_actual():
+    """最近 12 个月 ＝ 最近年报 ＋ 今年前三季度 − 去年前三季度；取较低者。"""
+    from engine.valuation.inputs import _rolling_12m_margin
+
+    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0, "finance_expense": 0.0}})
+    facts = {
+        "fin.2026-09-30.revenue": 300.0, "fin.2025-09-30.revenue": 400.0,
+        "fin.2026-09-30.pretax_profit": 50.0, "fin.2026-09-30.finance_expense": 0.0,
+        "fin.2025-09-30.pretax_profit": 90.0, "fin.2025-09-30.finance_expense": 0.0,
+        "fin.2026-09-30.net_profit_parent": 40.0, "fin.2025-09-30.net_profit_parent": 80.0,
+    }
+
+    class FakeSnapshot:
+        def fact(self, fact_id):
+            value = facts.get(fact_id)
+            return None if value is None else _fake_fact(value)
+
+    margin, ttm, rev_yoy, profit_yoy, note = _rolling_12m_margin(
+        history, FakeSnapshot(), 2025, 0.20,
+    )
+    assert ttm == pytest.approx((120.0 + 50.0 - 90.0) / (1000.0 + 300.0 - 400.0))
+    assert margin == pytest.approx(ttm)  # 比 3 年平均 20% 低 → 取 12 个月
+    assert rev_yoy == pytest.approx(300.0 / 400.0 - 1.0)
+    assert profit_yoy == pytest.approx(40.0 / 80.0 - 1.0)
+    assert note == ""
+    # 缺今年三季报：只用 3 年平均并注明。
+    class EmptySnapshot:
+        def fact(self, fact_id):
+            return None
+
+    margin2, ttm2, _r, _p, note2 = _rolling_12m_margin(history, EmptySnapshot(), 2025, 0.20)
+    assert ttm2 is None and margin2 == pytest.approx(0.20) and "只用近 3 年平均" in note2
+
+
+def test_operating_occupation_deducts_only_unused_liabilities():
+    """中钢国际类：经营性负债减经营性资产，抵不掉的才占现金。"""
+    from types import SimpleNamespace
+
+    from engine.valuation.inputs import _operating_occupation
+
+    def annual(**overrides):
+        values = {
+            "contract_liability": 50.0, "advance_receipts": 10.0, "prepayment": 5.0,
+            "contract_asset": 3.0, "finance_receivables": 2.0,
+            "receivables_notes": 20.0, "receivables": 10.0, "inventory": 15.0,
+            "notes_payable": 40.0, "accounts_payable": 30.0,
+        }
+        values.update(overrides)
+        return SimpleNamespace(number=lambda name: values.get(name))
+
+    occupation, missing = _operating_occupation(annual())
+    # 负债 40 + 50 + 10 = 100；经营性资产 20 + 2 + 5 + 3 + 15 = 45 → 占用 55。
+    assert (occupation, missing) == (pytest.approx(55.0), False)
+    # 只有应收大于应付时占用为 0（国药股份类）。
+    cash_rich = annual(notes_payable=0.0, accounts_payable=0.0,
+                       contract_liability=0.0, advance_receipts=0.0)
+    assert _operating_occupation(cash_rich) == (0.0, False)
+    # 5 个经营性科目整列为空（旧快照）→ 无法量化、不扣。
+    old = annual(contract_liability=None, advance_receipts=None, prepayment=None,
+                 contract_asset=None, finance_receivables=None)
+    assert _operating_occupation(old) == (None, True)
