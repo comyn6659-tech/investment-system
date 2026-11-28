@@ -44,7 +44,8 @@ def _policy_state(service) -> dict[str, Any]:
     policy = service.policy
     approval = policy.data.get("approval") or {}
     q_policy = json.loads(QUALITY_POLICY.read_text(encoding="utf-8")).get("approval") or {}
-    bank_policy = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8")).get("approval") or {}
+    bank_payload = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8"))
+    bank_policy = bank_payload.get("approval") or {}
     return {
         "equity_policy": {
             "policy_id": policy.policy_id,
@@ -61,9 +62,12 @@ def _policy_state(service) -> dict[str, Any]:
             "next_review_date": q_policy.get("next_review_date"),
         },
         "bank_valuation": {
+            "policy_id": bank_payload.get("policy_id"),
+            "status": bank_payload.get("status"),
             "approved_at": bank_policy.get("approved_at"),
             "review_date": bank_policy.get("review_date")
-            or bank_policy.get("next_review"),
+            or bank_policy.get("next_review")
+            or ("待审查通过后确定" if bank_payload.get("status") == "pending_review" else None),
         },
     }
 

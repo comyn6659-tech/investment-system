@@ -605,7 +605,7 @@ def test_cyclical_rerun_records_changes_without_ledger_writes(project_root):
 
 
 def test_ask_card_uses_chinese_condition_names():
-    service = AskService(allow_update=False, write_ledger=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
     text = service.ask("五粮液怎么样").markdown
     assert "最近一年的营业收入或利润同比变化过大" in text and "BASE_YEAR_ANOMALY" not in text
 

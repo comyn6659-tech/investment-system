@@ -289,20 +289,11 @@ def buy_line_value(policy: EquityPolicy, values: dict[str, float]) -> float:
     return values["pessimistic"] + weight * (values["base"] - values["pessimistic"])
 
 
-def two_layer_values(
-    policy: EquityPolicy, inputs: CompanyInputs, discount: DiscountBuild,
-    pools: Iterable[str],
-) -> TwoLayerValues:
-    """算三档每股价值、增长价值、买点线与远期占比；拒绝时抛 PolicyModelError。"""
-    years, years_note = competitive_years(policy, pools)
-    nopat0, source, revenue_note = normalized_nopat(policy, inputs)
-    if nopat0 <= 0:
-        raise PolicyModelError(
-            f"正常化经营利润 {nopat0:,.0f} 元 ≤ 0（{source}）：两层价值不成立"
-        )
-    wacc = discount.wacc
-    roic0, growth0, notes = growth_inputs(policy, inputs)
-    terminal_growth = policy.value("competitive_advantage.terminal_growth")
+def _three_chains(
+    policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
+    years: int, terminal_growth: float,
+) -> tuple[ValueChain, ValueChain, ValueChain]:
+    """三档的增长链（未乘母公司占比）：池外公司（N＝0）乐观档也不计增长。"""
     optimistic_delta = policy.value("competitive_advantage.optimistic_growth_delta")
     optimistic_years = int(policy.value("competitive_advantage.optimistic_years_add"))
     growth_cap = policy.value("forecast.growth_cap")
@@ -318,6 +309,27 @@ def two_layer_values(
     if years == 0:
         # 审查 3-4：池外公司（没有连续高回报证据）乐观档也不计增长。
         optimistic = pessimistic
+    return pessimistic, base, optimistic
+
+
+def two_layer_values(
+    policy: EquityPolicy, inputs: CompanyInputs, discount: DiscountBuild,
+    pools: Iterable[str],
+) -> TwoLayerValues:
+    """算三档每股价值、增长价值、买点线与远期占比；拒绝时抛 PolicyModelError。"""
+    years, years_note = competitive_years(policy, pools)
+    nopat0, source, revenue_note = normalized_nopat(policy, inputs)
+    if nopat0 <= 0:
+        raise PolicyModelError(
+            f"正常化经营利润 {nopat0:,.0f} 元 ≤ 0（{source}）：两层价值不成立"
+        )
+    wacc = discount.wacc
+    roic0, growth0, notes = growth_inputs(policy, inputs)
+    terminal_growth = policy.value("competitive_advantage.terminal_growth")
+    pessimistic, base, optimistic = _three_chains(
+        policy, nopat0=nopat0, wacc=wacc, roic0=roic0, growth0=growth0,
+        years=years, terminal_growth=terminal_growth,
+    )
     parent = parent_allocation(inputs)
     values = {
         "pessimistic": parent.per_share(pessimistic.enterprise_value),
@@ -346,21 +358,11 @@ def _tier_values(
     policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
     years: int, terminal_growth: float, parent: ParentAllocation,
 ) -> dict[str, float]:
-    """一组假设下的三档每股价值（未扣近似项）；池外公司乐观档也不计增长。"""
-    optimistic_delta = policy.value("competitive_advantage.optimistic_growth_delta")
-    optimistic_years = int(policy.value("competitive_advantage.optimistic_years_add"))
-    growth_cap = policy.value("forecast.growth_cap")
-    pessimistic = _profitability_value(nopat0, wacc)
-    base = value_chain(
-        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
-        terminal_growth=terminal_growth,
+    """一组假设下的三档每股价值（未扣近似项）：复用同一条三档增长链。"""
+    pessimistic, base, optimistic = _three_chains(
+        policy, nopat0=nopat0, wacc=wacc, roic0=roic0, growth0=growth0,
+        years=years, terminal_growth=terminal_growth,
     )
-    optimistic = value_chain(
-        nopat0, wacc=wacc, roic0=roic0, growth0=min(growth_cap, growth0 + optimistic_delta),
-        years=years + optimistic_years, terminal_growth=terminal_growth,
-    )
-    if years == 0:
-        optimistic = pessimistic
     return {
         "pessimistic": parent.per_share(pessimistic.enterprise_value),
         "base": parent.per_share(base.enterprise_value),

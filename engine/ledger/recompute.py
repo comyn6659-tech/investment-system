@@ -19,7 +19,7 @@ from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.3.json"
-BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
+BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.3.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
     ROOT / "data" / "pool-valuation" / "pool-member-valuation.json",

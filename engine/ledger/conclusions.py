@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any, Iterable
 from engine.data.snapshot import stable_digest
 
 LEDGER_SCHEMA_VERSION = "equity-conclusion-ledger/1"
+PREV_HASH_FIELD = "prev_hash"
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 REVERSAL_TYPE = "reversal"
 FORMAL_TYPE = "formal"
@@ -20,6 +22,13 @@ _REQUIRED_COMMON = (
 _FORMAL_FIELDS = (
     "price", "price_date", "values", "grade", "margin_of_safety", "binding_condition",
 )
+
+
+def line_hash(line: str) -> str:
+    """一行账本原文的 SHA256（空行/空账本返回全零，作为链的起点）。"""
+    if not line:
+        return "0" * 64
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
 class ConclusionLedgerError(RuntimeError):
@@ -260,10 +269,24 @@ class ConclusionLedger:
                 reversed_targets.add(record.reversal_of)
         if rows:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            previous_line = self._last_line_text()
             with self.path.open("a", encoding="utf-8") as handle:
                 for row in rows:
-                    handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+                    payload = dict(row)
+                    payload[PREV_HASH_FIELD] = line_hash(previous_line)
+                    line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+                    handle.write(line + "\n")
+                    previous_line = line
         return {"added": added, "skipped": skipped}
+
+    def _last_line_text(self) -> str:
+        """账本最后一个非空行原文；空账本返回空串（链的起点）。"""
+        if not self.path.exists():
+            return ""
+        for line in reversed(self.path.read_text(encoding="utf-8").splitlines()):
+            if line.strip():
+                return line
+        return ""
 
     def check(self) -> list[str]:
         problems: list[str] = []
@@ -313,11 +336,36 @@ class ConclusionLedger:
                 problems.append(f"第 {number} 行标记为改判但结论不是 undetermined")
             elif conclusion not in FORMAL_CONCLUSIONS:
                 problems.append(f"第 {number} 行结论非法：{conclusion!r}")
+        problems.extend(self.check_chain())
+        return problems
+
+    def check_chain(self) -> list[str]:
+        """校验 prev_hash 链：每条带 prev_hash 的行必须等于上一行原文的哈希；删行/改行会被发现。"""
+        problems: list[str] = []
+        if not self.path.exists():
+            return problems
+        previous = ""
+        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # load() 已报格式错误
+            declared = data.get(PREV_HASH_FIELD)
+            if declared is not None:
+                expected = line_hash(previous)
+                if declared != expected:
+                    problems.append(
+                        f"第 {number} 行 prev_hash 与上一行内容哈希不一致："
+                        f"声明 {str(declared)[:12]}…，实际 {expected[:12]}…（删行或改行）"
+                    )
+            previous = line
         return problems
 
 
 __all__ = [
     "ConclusionConflict", "ConclusionLedger", "ConclusionLedgerError", "ConclusionRecord",
-    "FORMAL_CONCLUSIONS", "FORMAL_TYPE", "LEDGER_SCHEMA_VERSION", "REVERSAL_TYPE",
-    "latest_for_instrument",
+    "FORMAL_CONCLUSIONS", "FORMAL_TYPE", "LEDGER_SCHEMA_VERSION", "PREV_HASH_FIELD",
+    "REVERSAL_TYPE", "latest_for_instrument", "line_hash",
 ]

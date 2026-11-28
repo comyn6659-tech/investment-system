@@ -30,7 +30,7 @@ def service():
     from engine.app.service import AskService
 
     return AskService(
-        allow_update=False, write_ledger=False, use_live_quotes=False,
+        allow_update=False, use_live_quotes=False,
         analysis_date=date(2026, 11, 14),
     )
 

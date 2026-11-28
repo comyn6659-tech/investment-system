@@ -63,12 +63,10 @@ class WebApp:
         service: AskService | None = None,
         allow_update: bool = True,
         analysis_date: date | None = None,
-        write_ledger: bool = True,
     ) -> None:
         self.service = service or AskService(
             allow_update=allow_update,
             analysis_date=analysis_date,
-            write_ledger=write_ledger,
         )
         self._lock = threading.RLock()
         self._stock_cache: dict[str, dict[str, Any]] = {}
@@ -120,7 +118,7 @@ class WebApp:
         self._refresh_if_stale()
         key = str(code).zfill(6)
         if key not in self._stock_cache:
-            self._stock_cache[key] = stock_cards.evaluate_stock(self.service, key, write_ledger=False)
+            self._stock_cache[key] = stock_cards.evaluate_stock(self.service, key)
         return self._stock_cache[key]
 
     def name_for(self, code: str) -> str:
@@ -462,7 +460,7 @@ class WebApp:
         pools = data["pool_rules"]
         for name, value in (
             (f"个股政策 {equity['policy_id']}", equity.get("review_date")),
-            ("银行专用估值 v2.2", bank.get("review_date")),
+            ("银行专用估值 v2.3（待独立审查）", bank.get("review_date")),
             ("三池规则", pools.get("next_review_date")),
         ):
             if value:

@@ -42,7 +42,7 @@ def _equity_ranking_rows(service, codes: list[str]) -> list[dict[str, Any]]:
     """逐家重算，只留正式结论且状态完整、等级 A/B 的行，按距买点线升序。"""
     rows = []
     for code in codes:
-        result = evaluate_stock(service, code, write_ledger=False)
+        result = evaluate_stock(service, code)
         block = result["block"]
         conclusion = block.get("conclusion")
         if conclusion not in ("candidate_buy_point", "wait", "avoid"):

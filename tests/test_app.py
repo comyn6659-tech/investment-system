@@ -500,7 +500,7 @@ def test_market_bet_does_not_touch_conclusion_or_ledger_record(service):
     """反推只读：正式结论、三档价值与要写账本的记录都不变。"""
     from engine.app import stock_cards
 
-    result = stock_cards.evaluate_stock(service, "600519", write_ledger=False)
+    result = stock_cards.evaluate_stock(service, "600519")
     record_before = json.dumps(result["record"], sort_keys=True, default=str)
     block_before = json.dumps(result["block"], sort_keys=True, default=str)
     stock_cards.market_bet(service, result)
@@ -588,21 +588,20 @@ def test_reason_codes_all_have_plain_explanations(card):
 
 
 # --- 账本写入与自动更新 -----------------------------------------------------
-def test_ledger_write_is_append_only_and_deduped(tmp_path):
+def test_ask_never_writes_ledger(tmp_path):
+    """v1.3 §5：./ask 不再写正式账本，只有每日更新写；卡片数据里也没有账本写入结果。"""
     ledger = tmp_path / "equity.jsonl"
-    service = AskService(allow_update=False, write_ledger=True, ledger_path=ledger,
+    service = AskService(allow_update=False, ledger_path=ledger,
                          use_live_quotes=False, analysis_date=date(2026, 11, 14))
-    assert service.ask("杰克科技怎么样").data["ledger"]["status"] == "added"
-    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
-    assert service.ask("杰克科技怎么样").data["ledger"]["status"] == "skipped"
-    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
-    # 无法判断不写入
+    payload = service.ask("杰克科技怎么样").data
+    assert "ledger" not in payload
+    assert not ledger.exists()
     service.ask("京东方A怎么样")
-    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 1
+    assert not ledger.exists()
 
 
 def test_update_budget_and_trading_calendar():
-    assert AskService(allow_update=True, write_ledger=False).update_timeout == 10.0
+    assert AskService(allow_update=True).update_timeout == 10.0
     assert [is_trading_day(datetime(2026, month, day).date()) for month, day in ((11, 14), (10, 1), (11, 13))] == [False, False, True]
 
 
@@ -611,7 +610,7 @@ def test_non_trading_day_and_completed_day_skip_network(monkeypatch, tmp_path):
         raise AssertionError("不应调用 update")
 
     monkeypatch.setattr(update, "run", unexpected)
-    weekend = AskService(allow_update=True, write_ledger=False, use_live_quotes=False,
+    weekend = AskService(allow_update=True, use_live_quotes=False,
                          now=datetime(2026, 11, 14, 10, 0, tzinfo=TZ))
     started = time.monotonic()
     result = weekend.ask("茅台怎么样")
@@ -622,7 +621,7 @@ def test_non_trading_day_and_completed_day_skip_network(monkeypatch, tmp_path):
     log.write_text(json.dumps({"run_at": "2026-11-13T18:30:00+08:00", "status": "ok", "steps": []}) + "\n",
                    encoding="utf-8")
     monkeypatch.setattr(update, "LOG", log)
-    ready = AskService(allow_update=True, write_ledger=False, use_live_quotes=False,
+    ready = AskService(allow_update=True, use_live_quotes=False,
                        now=datetime(2026, 11, 13, 16, 0, tzinfo=TZ))
     started = time.monotonic()
     text = ready.ask("茅台怎么样").markdown
@@ -634,7 +633,7 @@ def test_non_trading_day_and_completed_day_skip_network(monkeypatch, tmp_path):
 def test_update_timeout_returns_existing_data(monkeypatch):
     monkeypatch.setattr(update, "should_attempt", lambda now=None: True)
     monkeypatch.setattr(update, "run", lambda **kwargs: time.sleep(0.5) or {"status": "ok", "run_at": "2026-11-13T16:00:00+08:00", "steps": []})
-    service = AskService(allow_update=True, write_ledger=False, use_live_quotes=False,
+    service = AskService(allow_update=True, use_live_quotes=False,
                          now=datetime(2026, 11, 13, 16, 0, tzinfo=TZ), update_timeout=0.2)
     started = time.monotonic()
     text = service.ask("茅台怎么样").markdown
@@ -675,13 +674,13 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
     from engine.app.update_reports import equity_report_line
     from engine.app import stock_cards
 
-    formal = stock_cards.evaluate_stock(service, "603337", write_ledger=False)
+    formal = stock_cards.evaluate_stock(service, "603337")
     line = equity_report_line({"code": "603337", "name": formal["name"],
                                "pools": formal["pools"], "record": formal["record"]})
     for token in ("603337", "：现价 ", "｜评级 ", "｜状态 ", "｜盈利能力价值 ", "｜买点线 ",
                   "｜合理价 ", "｜乐观 ", "｜增长占买点线 ", "｜结论 回避"):
         assert token in line, (token, line)
-    undetermined = stock_cards.evaluate_stock(service, "000858", write_ledger=False)
+    undetermined = stock_cards.evaluate_stock(service, "000858")
     tail = equity_report_line({"code": "000858", "name": undetermined["name"],
                                "pools": undetermined["pools"], "record": undetermined["record"]})
     assert "｜结论 无法判断（" in tail and "）" in tail

@@ -18,7 +18,6 @@ from engine.app.plain import (
     unmet_plain,
 )
 from engine.app.resolve import Target
-from engine.ledger.records import record_equity
 from engine.pools import evaluate_company as evaluate_pool_company
 from engine.valuation.batch import period_label
 from engine.valuation.equity import evaluate_equity
@@ -29,8 +28,8 @@ MARKET_BET_PREFIX = "市场在赌什么："
 POOLS_WITH_ROE_YEARS = ("好公司池", "稳定收息池")
 
 
-def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str, Any]:
-    """取该公司的行情、评估结论与池/所有制标签；需要时把正式结论写进账本。"""
+def evaluate_stock(service, code: str) -> dict[str, Any]:
+    """取该公司的行情、评估结论与池/所有制标签；账本只读，不在这里写。"""
     code = str(code).zfill(6)
     quote = service.market.quote_for(code)
     result = evaluate_equity(
@@ -54,14 +53,6 @@ def evaluate_stock(service, code: str, *, write_ledger: bool = True) -> dict[str
     ]
     result["ownership"] = service.ownership.get(code) or "未标记"
     result["cycle_label"] = cycle_text(result["family"])
-    result["ledger"] = None
-    if write_ledger and service.write_ledger:
-        result["ledger"] = record_equity(
-            result["record"],
-            ledger_path=service.write_ledger_path,
-            policy=service.policy,
-            analysis_date=service.analysis_date.isoformat(),
-        )
     return result
 
 
@@ -188,9 +179,9 @@ def sources_line(service, result: dict[str, Any]) -> str:
     review = approval.get("review_date")
     review_text = f"，复核 {review}" if review else ""
     return (
-        f"来源与日期：行情 腾讯财经（{price_date}）；财务 东方财富（{year_text}{interim}）；"
-        f"政策 {policy.get('policy_id')}（{approval_text}{review_text}）；"
-        f"批量快照 {record.get('snapshot_id')}（数据截至 {record.get('as_of')}）。"
+        f"来源与日期：财务截至 {record.get('as_of')}（{year_text}{interim}）"
+        f"｜行情 腾讯财经 {price_date}；政策 {policy.get('policy_id')}"
+        f"（{approval_text}{review_text}）；批量快照 {record.get('snapshot_id')}。"
     )
 
 
@@ -238,11 +229,6 @@ def stock_detail(
             f"{float(warning.get('excess') or 0.0) / 1e8:,.2f} 亿元"
         )
     lines += _reverse_detail_lines(reverse)
-    ledger = result.get("ledger")
-    if ledger:
-        lines.append(
-            f"- 结论账本：{ledger.get('status')} {ledger.get('detail') or ''}".rstrip()
-        )
     return lines
 
 
@@ -359,7 +345,6 @@ def stock_data(service, result: dict[str, Any]) -> dict[str, Any]:
         "grade": (result["record"].get("grade") or {}).get("grade"),
         "status": result["record"].get("status"),
         "values": result["record"].get("values"),
-        "ledger": result.get("ledger"),
         "snapshot_id": result["record"].get("snapshot_id"),
         "reason_codes": list(result["record"].get("reason_codes") or []),
         "reason_explanations": [

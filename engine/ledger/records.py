@@ -19,7 +19,7 @@ BANK_FORMAL_PAUSED_REASON = "银行估值政策未批准：暂不给正式结论
 
 
 def bank_formal_enabled() -> bool:
-    """银行正式结论只在政策已批准时有效（v2.2 于 2026-11-27 批准生效）。"""
+    """银行正式结论只在政策已批准时有效；v2.3 待审查（决策⑧），批准前不写银行正式账本。"""
     policy = load_bank_policy(BANK_VALUATION_POLICY)
     return policy.get("status") == "approved" and policy.get("approved") is True
 

@@ -143,8 +143,7 @@ def test_earnings_builds_new_snapshot_keeps_old_and_notes_missing_report(tmp_pat
     monkeypatch.undo()
 
     # 缺报表的公司在卡片上注明「财报未更新」
-    service = AskService(allow_update=False, use_live_quotes=False, write_ledger=False,
-                         analysis_date=date(2027, 5, 6), now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2027, 5, 6), now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
                          monitoring=MonitoringStore(tmp_path / "monitor"), batch=store)
     import engine.valuation.equity as equity_module
 

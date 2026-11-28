@@ -201,6 +201,31 @@ def _recheck_latest(
     return changes, errors, skipped_banks, skipped_equity
 
 
+def _entry_and_notifications(
+    changes: list[dict[str, Any]], notifier: Callable[[str, str], Any] | None, clock: Any,
+) -> tuple[list[dict[str, Any]], list[NotifyResult]]:
+    """把结论变化折成变动记录；候选买点出现/消失时发通知（失败如实记录）。"""
+    entries: list[dict[str, Any]] = []
+    notifications: list[NotifyResult] = []
+    for item in changes:
+        entry = _change_entry(item, today=clock.date().isoformat())
+        entries.append(entry)
+        if "candidate_buy_point" in (item["old"], item["new"]) and item["old"] != item["new"]:
+            call = notifier if notifier is not None else notify
+            try:
+                notifications.append(
+                    call(
+                        "结论变化",
+                        f"{item['code']} {item.get('name') or ''}：{entry['detail']}",
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - 通知失败如实记录
+                notifications.append(
+                    NotifyResult(status="failed", error=f"{type(exc).__name__}: {exc}")
+                )
+    return entries, notifications
+
+
 def refresh_conclusions(
     *,
     market: MarketContext,
@@ -214,7 +239,7 @@ def refresh_conclusions(
 ) -> dict[str, Any]:
     """重跑账本里每家公司的正式结论；结论变了才追加记录与变动。
 
-    政策与宏观序列固定读已批准文件，与问答卡片同一份口径。
+    规则文件未批准时对应标的跳过（不写正式账本）；政策与宏观序列固定读仓库文件。
     """
     clock = clock_now(default=now)
     ledger_path = Path(ledger_path)
@@ -239,25 +264,7 @@ def refresh_conclusions(
         equity_formal=equity_formal,
         pool_sets=pool_sets,
     )
-
-    entries: list[dict[str, Any]] = []
-    notifications: list[NotifyResult] = []
-    for item in changes:
-        entry = _change_entry(item, today=clock.date().isoformat())
-        entries.append(entry)
-        if "candidate_buy_point" in (item["old"], item["new"]) and item["old"] != item["new"]:
-            call = notifier if notifier is not None else notify
-            try:
-                notifications.append(
-                    call(
-                        "结论变化",
-                        f"{item['code']} {item.get('name') or ''}：{entry['detail']}",
-                    )
-                )
-            except Exception as exc:  # noqa: BLE001 - 通知失败如实记录
-                notifications.append(
-                    NotifyResult(status="failed", error=f"{type(exc).__name__}: {exc}")
-                )
+    entries, notifications = _entry_and_notifications(changes, notifier, clock)
     added_changes: list[str] = []
     if entries and not dry_run:
         if store is None:

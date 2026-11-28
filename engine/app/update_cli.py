@@ -9,8 +9,9 @@
     ./update --scan [--dry-run]          # 立即做一次红线扫描；--dry-run 只列出步骤
     ./update --bank-cycle [--dry-run]    # 抓一次银行周期表（最近 11 个年报）
     ./update --refresh-balance YYYY-12-31  # 只重抓该年报资产负债表，生成新快照并切换指针
-    ./update --bank-report               # 只读：银行 v2.2 逐家结果（平安单列最上面）
-    ./update --equity-report             # 只读：个股 v1.2 逐家结果（221 家一行）
+    ./update --bank-k-anchor [--dry-run] # 联网：按基准 ROE 口径重算银行 k 锚定并写 k-anchor.json
+    ./update --bank-report               # 只读：银行 v2.3 逐家结果（平安单列最上面）
+    ./update --equity-report             # 只读：个股 v1.3 逐家结果（221 家一行）
     ./update --review [--dry-run]        # A4 复盘：账本事件 + 三池对照组，写 data/reviews/
     ./update --check                     # 账本、行情、定时任务与监测记录自检
 """
@@ -154,15 +155,21 @@ def policy_problems() -> tuple[dict[str, dict], list[str]]:
 
 
 def check() -> int:
+    from engine.ledger.conclusions import ConclusionLedger
+
     problems: list[str] = []
     quote_manifest = quotes.load_manifest()
     monitoring = MonitoringStore(ledger_paths.ledger_dir())
     task = launchd.check_launchd(ROOT)
     policies, policy_failures = policy_problems()
+    ledger = ConclusionLedger(ledger_paths.read_path("equity-conclusions.jsonl"))
+    ledger_records = ledger.load()
+    ledger_chain = ledger.check_chain()
     problems.extend(task["problems"])
     problems.extend(pool_runner.check_all())
     problems.extend(monitoring_problems(monitoring))
     problems.extend(policy_failures)
+    problems.extend(f"结论账本：{item}" for item in ledger_chain)
     print(
         json.dumps(
             {
@@ -174,6 +181,10 @@ def check() -> int:
                 },
                 "launchd": task,
                 "policies": policies,
+                "ledger": {
+                    "records": len(ledger_records),
+                    "chain_ok": not ledger_chain,
+                },
                 "problems": problems,
             },
             ensure_ascii=False,
@@ -269,10 +280,44 @@ def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if result["failures"] else 0
 
 
-BANK_REPORT_TITLE = "银行估值 v2.2 逐家结果：只读，不写账本"
+BANK_K_ANCHOR_STEPS = [
+    "[1/3] 读银行周期表（42 家）与年报",
+    "[2/3] 逐家取东方财富月 K（klt=103、fqt=0）每年 12 月最后一个交易日收盘价",
+    "[3/3] 按基准 ROE 口径反解每家每年隐含 k，取「家·年」中位数写 data/bank-pool/k-anchor.json",
+]
+
+
+def bank_k_anchor_command(*, dry_run: bool, as_json: bool) -> int:
+    """重算银行资金成本 k 的锚定：阶段进度带时间，dry-run 只列步骤、不联网不写文件。"""
+    started = time.monotonic()
+    progress("计划：读周期表 → 联网取 42 家月 K 年末价 → 反解隐含 k → 写 k-anchor.json（dry-run 不写）")
+    if dry_run:
+        for line in BANK_K_ANCHOR_STEPS:
+            progress(line)
+        progress(f"dry-run：未执行；总用时 {duration_text(time.monotonic() - started)}。")
+        return 0
+    from engine.valuation.bank_anchor import KAnchorError, refresh_k_anchor
+
+    try:
+        result = refresh_k_anchor(note=progress)
+    except KAnchorError as exc:
+        progress(f"失败：{exc}（未写 k-anchor.json）")
+        return 1
+    quartiles = result.get("quartiles") or (None, None)
+    progress(
+        f"完成：k 锚定 {float(result['anchor']):.2%}（{result.get('sample_count')} 个「家·年」；"
+        f"四分位 {float(quartiles[0]):.2%}–{float(quartiles[1]):.2%}）；"
+        f"总用时 {duration_text(time.monotonic() - started)}。"
+    )
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+BANK_REPORT_TITLE = "银行估值 v2.3 逐家结果（待独立审查）：只读，不写账本"
 BANK_REPORT_COLUMNS = (
     "代码 名称（池内外）：现价｜普通股每股净资产 B｜报告 ROE（加权）｜基准 ROE｜悲观 ROE｜"
-    "压力损失（元/股）｜三档价值（悲观/基准/乐观）｜市场隐含 ROE｜市场隐含资金成本｜结论"
+    "压力损失（元/股）｜三档价值（悲观/基准/乐观）｜市场隐含 ROE｜市场隐含资金成本｜临界｜结论"
 )
 
 
@@ -297,37 +342,39 @@ def _bank_report_line(valuation: dict) -> str:
     pool = "池内" if valuation.get("in_bank_pool") else "池外"
     tiers = " / ".join(money(values.get(key)) for key in ("pessimistic", "base", "optimistic"))
     trend = "（ROE 历史缺，悲观未外推）" if valuation.get("pessimistic_trend_missing") else ""
+    floor = valuation.get("base_roe_floor") or {}
+    floor_text = "（抬到最差年）" if floor.get("applied") else ""
+    critical = "；".join((valuation.get("critical") or {}).get("items") or []) or "—"
     return (
         f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
         f"现价 {money(valuation.get('price'))} 元｜B {money(valuation.get('bvps'))} 元｜"
-        f"报告 ROE {pct(valuation.get('reported_roe'))}｜基准 ROE {pct(roe.get('base'))}｜"
+        f"报告 ROE {pct(valuation.get('reported_roe'))}｜"
+        f"基准 ROE {pct(roe.get('base'))}{floor_text}｜"
         f"悲观 ROE {pct(roe.get('pessimistic'))}{trend}｜"
         f"压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股｜"
         f"三档价值 {tiers} 元｜市场隐含 ROE {pct(valuation.get('implied_roe'))}｜"
         f"市场隐含资金成本 {pct(valuation.get('implied_cost_of_equity'))}｜"
-        f"结论 {_bank_report_conclusion(valuation)}"
+        f"临界 {critical}｜结论 {_bank_report_conclusion(valuation)}"
     )
 
 
 def bank_report_command(as_json: bool) -> int:
-    """只读逐家结果：42 家各一行，平安银行单列在最上面；不联网、不写账本、不改结论。"""
-    from engine.app.formatting import pct
-    from engine.pools.tables import read_table
-    from engine.valuation.bank import current_inputs, valuation_for
+    """只读逐家结果：42 家各一行，平安银行单列在最上面；用当天行情，不写账本。"""
+    from engine.valuation.bank import valuation_rows
+    from engine.valuation.market import MarketContext
 
-    rows = []
-    for row in read_table(current_inputs()):
-        valuation = valuation_for(str(row["code"]).zfill(6))
-        if valuation is not None:
-            rows.append(valuation)
+    rows = valuation_rows(MarketContext().quote_for)
     rows.sort(key=lambda item: (item["code"] != "000001", item["code"]))
     if as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
+    price_dates = sorted({str(item.get("price_date") or "") for item in rows if item.get("price_date")})
+    price_date = price_dates[-1] if price_dates else "日期未知"
     candidates = [item for item in rows if item.get("in_bank_pool")
                   and item.get("conclusion") == "candidate_buy_point"]
     lines = [
         BANK_REPORT_TITLE,
+        f"- 行情：腾讯财经（{price_date}，与 ./ask 同一行情来源）",
         f"- 政策：{_bank_report_policy_text(rows)}",
         f"- 银行池候选买点：{len(candidates)} 家"
         + (f"（{'、'.join(item['name'] for item in candidates)}）" if candidates else ""),
@@ -340,7 +387,7 @@ def bank_report_command(as_json: bool) -> int:
 
 
 def _bank_report_policy_text(rows: list[dict]) -> str:
-    """报告顶部的一行政策口径：状态、k 与 g 的来源；缺数时如实写。"""
+    """报告顶部的一行政策口径：状态、k 锚定与 g；缺数时如实写。"""
     from engine.app.formatting import pct
     from engine.valuation.bank import POLICY as BANK_POLICY
     from engine.valuation.bank import load_policy as load_bank_policy
@@ -349,11 +396,17 @@ def _bank_report_policy_text(rows: list[dict]) -> str:
         return "没有银行估值输入"
     sample = rows[0]
     policy = load_bank_policy(BANK_POLICY)
+    anchor = sample.get("k_anchor") or {}
+    status = "待独立审查" if policy.get("status") == "pending_review" else policy.get("status")
+    quartiles = anchor.get("quartiles") or [None, None]
+    anchor_text = (
+        f"k ＝ {pct(anchor.get('anchor'), 2)}（k-anchor.json：{anchor.get('sample_count')} 个"
+        f"「家·年」隐含 k 中位数，四分位 {pct(quartiles[0], 2)}–{pct(quartiles[1], 2)}，"
+        f"取数 {anchor.get('fetched_at')}）"
+        if anchor.get("anchor") is not None else "k ＝ 缺锚定（先跑 --bank-k-anchor）"
+    )
     return (
-        f"{policy.get('policy_id')}（{policy.get('status')}）｜"
-        f"k ＝无风险 {pct(sample.get('risk_free'), 2)} ＋ 股权风险溢价 "
-        f"{pct(sample.get('equity_risk_premium'), 2)} ＋ 银行溢价 "
-        f"{pct(sample.get('bank_premium'), 2)} ＝ {pct(sample.get('cost_of_equity'), 2)}｜"
+        f"{policy.get('policy_id')}（{status}）｜{anchor_text}｜"
         f"g {pct(sample.get('growth'), 2)}｜回落期 {sample.get('falloff_years')} 年"
     )
 
@@ -371,8 +424,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bank-cycle", action="store_true", help="抓一次银行周期表（最近 11 个年报）")
     parser.add_argument("--refresh-balance", metavar="YYYY-12-31",
                         help="只重抓该年报期资产负债表并生成新快照")
-    parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.2 逐家结果")
-    parser.add_argument("--equity-report", action="store_true", help="只读：个股 v1.2 逐家结果（221 家）")
+    parser.add_argument("--bank-k-anchor", action="store_true", help="联网：重算银行 k 锚定并写 k-anchor.json")
+    parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.3 逐家结果")
+    parser.add_argument("--equity-report", action="store_true", help="只读：个股 v1.3 逐家结果（221 家）")
     parser.add_argument("--review", action="store_true", help="A4 复盘：账本事件 + 三池对照，写 data/reviews/")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)
@@ -388,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
         return refresh_balance_command(
             args.refresh_balance, dry_run=args.dry_run, as_json=args.json,
         )
+    if args.bank_k_anchor:
+        return bank_k_anchor_command(dry_run=args.dry_run, as_json=args.json)
     if args.bank_report:
         return bank_report_command(args.json)
     if args.equity_report:

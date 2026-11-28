@@ -111,7 +111,9 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
     )
     equity, equity_basis = _bank_equity_basis(service, code, inputs)
     dividend_yield, roe = _bank_return_metrics(inputs, price=price, shares=shares)
-    valuation = bank_valuation_for(code, price=price, price_date=price_date)
+    valuation = bank_valuation_for(
+        code, price=price, price_date=price_date, analysis_date=service.analysis_date,
+    )
     bank_row = service.pool_rows["bank"].get(code) or {}
     indicator = bank_indicator(service, code)
     ownership = (

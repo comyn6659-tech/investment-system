@@ -32,7 +32,7 @@ PRICES = {"600519": 10.0, "000001": 20.0, "601398": 30.0}
 SATURDAY = datetime(2026, 11, 21, 10, 0, tzinfo=TZ)
 
 def _service(analysis_date: date = date(2026, 11, 22), *, now: datetime | None = None) -> AskService:
-    return AskService(allow_update=False, write_ledger=False, analysis_date=analysis_date, now=now)
+    return AskService(allow_update=False, analysis_date=analysis_date, now=now)
 
 def _quote_rows(price: float = 10.0) -> list[dict]:
     return [
@@ -456,7 +456,7 @@ def test_bank_valuation_v23_pending_review_still_shows_numbers(project_root):
     payload = json.loads(run.stdout)
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-    assert payload["data"]["ledger"]["status"] in ("skipped", "error", None) or payload["data"]["ledger"] is None
+    assert "ledger" not in payload["data"]
     assert "银行专用估值政策 v2.3" in payload["markdown"] and "待审查" in payload["markdown"]
     for term in ("三档价值", "距买点线", "敏感度（基准价值）", "市场在赌什么", "正常化"):
         assert term in payload["markdown"], term

@@ -1,7 +1,9 @@
-"""银行专用估值 v2.2（修订 3＋4）：按损失占拨备前利润的比例正常化，再算三档价值与买点线。
+"""银行专用估值 v2.3（待审查）：k 锚定市场隐含资金成本，正常化 ROE 不低于过去 10 年最差一年。
 
 本模块只算数：基准/悲观/乐观三档 ROE、三档价值、买点线、敏感度、市场隐含指标与结论。
-ROE 统一用年报加权平均净资产收益率（修订 4），悲观按比例外推，压力损失从悲观价值全额扣。
+k 读 data/bank-pool/k-anchor.json（锚定计算见 engine/valuation/bank_anchor.py）；缺锚定文件时
+全部银行无法判断，不回退旧 k。价格新鲜度套个股同一规则。ROE 用年报加权平均净资产收益率，
+悲观按比例外推，压力损失从悲观价值全额扣。
 账本记录见 engine/valuation/bank_ledger.py，历史分位见 engine/valuation/bank_history.py；
 卡片文字与记账分别由 engine/app 与 engine/ledger 负责。
 """
@@ -10,28 +12,45 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from datetime import date
 from pathlib import Path
-from statistics import fmean
-from typing import Any
+from typing import Any, Callable, Mapping
 
+from engine.clock import today as clock_today
 from engine.pools.tables import read_table
-from engine.valuation.bank_value import market_implied_cost, market_implied_roe, value_at
+from engine.valuation import critical
+from engine.valuation.bank_anchor import load_anchor
+from engine.valuation.bank_cycle_metrics import (
+    CreditCycle,
+    cycle_metrics,
+    cycle_output,
+    cycle_rows,
+)
+from engine.valuation.bank_value import (
+    base_roe_with_floor,
+    market_implied_cost,
+    market_implied_roe,
+    normalize_pretax,
+    normalized_roe,
+    value_at,
+)
+from engine.valuation.freshness import trading_days_between
 from engine.valuation.macro import load_macro_series, normalized_risk_free, resolve_policy_series_file
 from engine.valuation.numbers import to_float
 from engine.valuation.policy import EquityPolicy, load_policy as load_equity_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
-POLICY_SCHEMA = "bank-valuation-policy/2"
+POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.3.json"
+POLICY_SCHEMA = "bank-valuation-policy/3"
+POLICY_STATUSES = ("pending_review", "approved")
 BANK_VALUATION_DIR = ROOT / "data" / "bank-pool" / "valuation-v2"
-CYCLE_TABLE = ROOT / "data" / "bank-pool" / "credit-cycle.csv.gz"
 DEFAULT_INPUTS_FILE = "inputs.csv.gz"
 DEFAULT_HISTORY_FILE = "history.csv.gz"
 BANK_REPORT = ROOT / "data" / "bank-pool" / "report.json"
-EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.3.json"
 BINDING_TEXT = {"pessimistic_value": "买点线（悲观价值）"}
 TIER_LABELS = (("pessimistic", "悲观档"), ("base", "基准档"), ("optimistic", "乐观档"))
+MISSING_ANCHOR_REASON = "缺资金成本锚定，先跑 ./update --bank-k-anchor"
 
 
 class BankValuationError(RuntimeError):
@@ -42,11 +61,11 @@ def load_policy(path: Path | None = None) -> dict[str, Any]:
     node = Path(path or POLICY)
     payload = json.loads(node.read_text(encoding="utf-8"))
     if payload.get("schema_version") != POLICY_SCHEMA:
-        raise BankValuationError(f"银行估值 v2.2 schema 非法：{payload.get('schema_version')!r}")
-    if payload.get("status") not in ("draft_unapproved", "approved"):
-        raise BankValuationError(f"银行估值 v2.2 状态非法：{payload.get('status')!r}")
+        raise BankValuationError(f"银行估值 v2.3 schema 非法：{payload.get('schema_version')!r}")
+    if payload.get("status") not in POLICY_STATUSES:
+        raise BankValuationError(f"银行估值 v2.3 状态非法：{payload.get('status')!r}")
     if payload.get("status") == "approved" and not payload.get("approved"):
-        raise BankValuationError("银行估值 v2.2 标记 approved 但 approved 字段不为 true")
+        raise BankValuationError("银行估值 v2.3 标记 approved 但 approved 字段不为 true")
     return payload
 
 
@@ -93,139 +112,6 @@ class BankValuationInputs:
         )
 
 
-@dataclass(frozen=True)
-class CreditCycle:
-    """一家银行的损失率窗口与最新财年关键数；missing 非空时对应计算留空并写原因。"""
-
-    loss_ratios: tuple[tuple[int, float], ...]
-    average_ratio: float | None
-    worst_ratio: float | None
-    latest: dict[str, Any] | None
-    latest_year: int | None
-    ppop: float | None
-    operate_profit: float | None
-    eps_basic: float | None
-    weighted_roe: float | None
-    prior_weighted_roe: float | None
-    prior_year: int | None
-    gross_loans: float | None
-    provision_ratio: float | None
-    missing: tuple[str, ...]
-    insufficient: bool
-
-
-def _number(row: dict[str, Any] | None, key: str) -> float | None:
-    return to_float(row.get(key)) if row is not None else None
-
-
-def _percent(row: dict[str, Any] | None, key: str) -> float | None:
-    """周期表里以百分数存的比率（拨贷比、加权 ROE，如 9.2 表示 9.2%）换成小数。"""
-    value = _number(row, key)
-    return value / 100.0 if value is not None else None
-
-
-def _lazy_cycle_rows() -> dict[str, list[dict[str, Any]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in read_table(CYCLE_TABLE):
-        grouped.setdefault(str(row["code"]).zfill(6), []).append(row)
-    return {code: sorted(rows, key=lambda item: int(item["fiscal_year"])) for code, rows in grouped.items()}
-
-
-@lru_cache(maxsize=1)
-def _cycle_rows() -> dict[str, list[dict[str, Any]]]:
-    return _lazy_cycle_rows()
-
-
-def _loss_ratio(row: dict[str, Any]) -> float | None:
-    """当年损失率 ＝ 信用减值损失 ÷ 拨备前利润（PPOP ＝ 营业利润 ＋ 信用减值损失）。
-
-    损失率分子分母同口径：收入与损失同比例，比“损失 ÷ 平均贷款”更能避开息差变化；
-    PPOP 不为正时损失率没有意义，返回 None（该年不进入平均）。
-    """
-    loss = _number(row, "impairment_loss")
-    operate = _number(row, "operate_profit")
-    if loss is None or operate is None:
-        return None
-    ppop = operate + loss
-    return loss / ppop if ppop > 0 else None
-
-
-def _latest_year_fields(latest: dict[str, Any] | None, prior: dict[str, Any] | None,
-                        missing: list[str]) -> dict[str, Any]:
-    """最新财年与 3 年前那一年的关键字段；缺的写清缺哪项（不填补）。"""
-    fields: dict[str, Any] = {
-        "ppop": None, "operate_profit": None, "eps_basic": None, "gross_loans": None,
-        "provision_ratio": None, "weighted_roe": None, "prior_weighted_roe": None,
-    }
-    if latest is None:
-        missing.append("周期表没有这家银行")
-        return fields
-    year = int(latest["fiscal_year"])
-    operate = _number(latest, "operate_profit")
-    loss = _number(latest, "impairment_loss")
-    if operate is None or loss is None:
-        missing.append("最新财年营业利润或信用减值损失")
-    else:
-        fields["operate_profit"] = operate
-        fields["ppop"] = operate + loss
-    fields["eps_basic"] = _number(latest, "eps_basic")
-    for key, label, column, reader in (
-        ("gross_loans", "贷款总额", "gross_loans", _number),
-        ("provision_ratio", "拨贷比", "loan_provision_ratio", _percent),
-        ("weighted_roe", "加权 ROE", "weighted_roe", _percent),
-    ):
-        fields[key] = reader(latest, column)
-        if fields[key] is None:
-            missing.append(f"{year} 年{label}（{column}）")
-    if prior is None:
-        missing.append(f"{year - 3} 年加权 ROE（趋势外推用）")
-    else:
-        fields["prior_weighted_roe"] = _percent(prior, "weighted_roe")
-        if fields["prior_weighted_roe"] is None:
-            missing.append(f"{year - 3} 年加权 ROE（趋势外推用）")
-    return fields
-
-
-def _cycle_metrics(rows: list[dict[str, Any]], policy: dict[str, Any]) -> CreditCycle:
-    node = policy["parameters"]["loss_ratio"]
-    window = int(node["window_years"])
-    min_years = int(node["min_years"])
-    window_rows = rows[-window:]
-    ratios = tuple(
-        (int(row["fiscal_year"]), ratio)
-        for row in window_rows
-        if (ratio := _loss_ratio(row)) is not None
-    )
-    values = [ratio for _year, ratio in ratios]
-    missing: list[str] = []
-    latest = rows[-1] if rows else None
-    latest_year = int(latest["fiscal_year"]) if latest else None
-    prior = next(
-        (row for row in rows if latest_year is not None and int(row["fiscal_year"]) == latest_year - 3),
-        None,
-    )
-    fields = _latest_year_fields(latest, prior, missing)
-    if len(ratios) < min_years:
-        missing.append(f"可算损失率 {len(ratios)} 年（至少 {min_years} 年，窗口 {window} 年）")
-    return CreditCycle(
-        loss_ratios=ratios,
-        average_ratio=fmean(values) if values else None,
-        worst_ratio=max(values) if values else None,
-        latest=latest,
-        latest_year=latest_year,
-        ppop=fields["ppop"],
-        operate_profit=fields["operate_profit"],
-        eps_basic=fields["eps_basic"],
-        weighted_roe=fields["weighted_roe"],
-        prior_weighted_roe=fields["prior_weighted_roe"],
-        prior_year=latest_year - 3 if latest_year is not None else None,
-        gross_loans=fields["gross_loans"],
-        provision_ratio=fields["provision_ratio"],
-        missing=tuple(dict.fromkeys(missing)),
-        insufficient=len(ratios) < min_years,
-    )
-
-
 def _common_equity(inputs: BankValuationInputs) -> float | None:
     if inputs.parent_equity is not None:
         return inputs.parent_equity - (inputs.other_equity_tool or 0.0)
@@ -245,19 +131,30 @@ def _book_value(inputs: BankValuationInputs) -> float | None:
 
 
 def _normalized_roe(cycle: CreditCycle, reported_roe: float | None) -> dict[str, float | None]:
-    """基准 ROE（草案修订 4 第 1 条）：报告 ROE × 正常化税前利润 ÷ 最新实际营业利润。
+    """v2.2 正常化 ROE 与正常化税前利润：损失率正常化只往下调（草案修订 4 第 1 条）。"""
+    return {
+        "pretax": normalize_pretax(cycle.ppop, cycle.operate_profit, cycle.average_ratio),
+        "roe": normalized_roe(reported_roe, cycle.ppop, cycle.operate_profit,
+                              cycle.average_ratio),
+    }
 
-    正常化税前利润 ＝ min（最新 PPOP ×（1 − 平均损失率），最新实际营业利润）——只往下调；
-    报告 ROE 取最新财年加权平均净资产收益率（ROEJQ）。
-    """
-    empty = {"pretax": None, "roe": None}
-    if any(value is None for value in (cycle.ppop, cycle.average_ratio,
-                                       cycle.operate_profit, reported_roe)):
-        return empty
-    if cycle.operate_profit <= 0:
-        return empty
-    pretax = min(cycle.ppop * (1.0 - cycle.average_ratio), cycle.operate_profit)
-    return {"pretax": pretax, "roe": reported_roe * pretax / cycle.operate_profit}
+
+def _base_roe(cycle: CreditCycle, reported_roe: float | None,
+              normalized: float | None) -> tuple[float | None, dict[str, Any]]:
+    """v2.3 基准 ROE 与最差年下限标记（草案第一节第 2 条）。"""
+    worst = cycle.worst_reported_roe
+    base = base_roe_with_floor(reported_roe, normalized, worst)
+    floor = {
+        "worst_reported": worst,
+        "applied": (
+            normalized is not None and base is not None and base > normalized + 1e-15
+        ),
+        "latest_is_worst": (
+            reported_roe is not None and worst is not None
+            and reported_roe <= worst + 1e-12
+        ),
+    }
+    return base, floor
 
 
 def _reported_roe(cycle: CreditCycle) -> float | None:
@@ -304,13 +201,11 @@ def _stress_loss(cycle: CreditCycle, policy: dict[str, Any],
     return max(0.0, expected - provision) * (1.0 - float(node["corporate_tax_rate"])) / shares
 
 
-def _rates(policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str, Any],
-           premium: float | None) -> tuple[float, float, float, float]:
-    rf = normalized_risk_free(equity_policy, macro)["normalized"]
-    erp = equity_policy.value("discount_rate.equity_risk_premium")
-    premium_value = float(policy["parameters"]["cost_of_equity"]["bank_premium"]
-                          if premium is None else premium)
-    return rf, erp, premium_value, rf + erp + premium_value
+def _growth_rate(policy: dict[str, Any], equity_policy: EquityPolicy,
+                 macro: dict[str, Any]) -> float:
+    """g ＝ min（政策长期增长，规范化无风险利率）（沿用 v2.2 第 4 节）。"""
+    base = float(policy["parameters"]["growth"]["base"])
+    return min(base, normalized_risk_free(equity_policy, macro)["normalized"])
 
 
 def _three_values(book: float | None, roes: dict[str, float | None],
@@ -323,21 +218,49 @@ def _three_values(book: float | None, roes: dict[str, float | None],
     }
 
 
-def _sensitivities(policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str, Any],
-                   book: float | None, normalized_roe: float | None, g: float) -> dict[str, Any]:
+def _sensitivities(policy: dict[str, Any], book: float | None, base_roe: float | None,
+                   k: float, g: float) -> dict[str, float | None]:
+    """敏感度（基准价值）：k ±1pp 与回落期 5/15 年；阈值与幅度全部来自规则文件。"""
     node = policy["parameters"]
-    premium = float(node["cost_of_equity"]["bank_premium"])
     years = int(node["excess_return_falloff"]["years"])
-    low, high = [float(item) for item in node["cost_of_equity"]["premium_sensitivity"]]
+    deltas = sorted(float(item) for item in node["cost_of_equity"]["sensitivity"])
     short, long = [int(item) for item in node["excess_return_falloff"]["years_sensitivity"]]
-    values: dict[str, float | None] = {}
-    for label, premium_value in (("premium_low", low), ("premium_high", high)):
-        k = _rates(policy, equity_policy, macro, premium_value)[3]
-        values[label] = value_at(book, normalized_roe, k, g, years)
-    for label, falloff in (("falloff_short", short), ("falloff_long", long)):
-        k = _rates(policy, equity_policy, macro, premium)[3]
-        values[label] = value_at(book, normalized_roe, k, g, falloff)
-    return values
+    return {
+        "k_low": value_at(book, base_roe, k + deltas[0], g, years),
+        "k_high": value_at(book, base_roe, k + deltas[-1], g, years),
+        "falloff_short": value_at(book, base_roe, k, g, short),
+        "falloff_long": value_at(book, base_roe, k, g, long),
+    }
+
+
+def _parse_day(value: str | None) -> date | None:
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def _price_freshness(equity_policy: EquityPolicy, *, price: float | None,
+                     price_date: str | None, analysis_date: date) -> dict[str, Any]:
+    """价格新鲜度（草案第一节第 5 条）：套个股同一阈值，超期写「行情过期（日期）」。"""
+    runtime = (equity_policy.data.get("runtime_parameters") or {}).get("freshness") or {}
+    limit = runtime.get("price_max_trading_days")
+    if limit is None:
+        raise ValueError("已批准个股政策缺少 runtime_parameters.freshness.price_max_trading_days")
+    day = _parse_day(price_date)
+    if price is None or price <= 0:
+        return {"status": "missing", "detail": None, "elapsed": None, "limit": int(limit)}
+    if day is None:
+        return {"status": "missing", "detail": "缺行情日期", "elapsed": None,
+                "limit": int(limit)}
+    elapsed = trading_days_between(day, analysis_date)
+    stale = elapsed > int(limit)
+    return {
+        "status": "stale" if stale else "ok",
+        "detail": f"行情过期（{day.isoformat()}）" if stale else None,
+        "elapsed": elapsed,
+        "limit": int(limit),
+    }
 
 
 def _value_missing_reasons(roes: dict[str, float | None],
@@ -356,7 +279,7 @@ def _value_missing_reasons(roes: dict[str, float | None],
 
 def _eligibility(inputs: BankValuationInputs, cycle: CreditCycle, values: dict[str, float | None],
                  roes: dict[str, float | None], book: float | None,
-                 policy: dict[str, Any]) -> tuple[bool, list[str]]:
+                 policy: dict[str, Any], *, stale_detail: str | None) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     if not inputs.in_bank_pool:
         reasons.append("不在已批准银行池（银行池 11 家）")
@@ -371,6 +294,8 @@ def _eligibility(inputs: BankValuationInputs, cycle: CreditCycle, values: dict[s
         reasons.append("最近 7 年有亏损")
     if book is None:
         reasons.append("缺普通股每股净资产")
+    if stale_detail:
+        reasons.append(stale_detail)
     if roes.get("base") is None:
         reasons.extend(cycle.missing)
     reasons.extend(_value_missing_reasons(roes, values))
@@ -400,26 +325,79 @@ def _status(eligible: bool, cycle: CreditCycle, book: float | None,
     return "undetermined"
 
 
-def _cycle_output(cycle: CreditCycle) -> dict[str, Any]:
+def sensitivity_outcomes(valuation: dict[str, Any], *,
+                         policy: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """银行 k ±1pp 的整套三档与结论：与正式估值同一条公式重算，供临界判断使用。"""
+    policy = policy if policy is not None else load_policy()
+    k = valuation.get("cost_of_equity")
+    book = valuation.get("bvps")
+    roes = valuation.get("roe") or {}
+    stress = valuation.get("stress_loss_per_share")
+    price = valuation.get("price")
+    g, years = valuation.get("growth"), valuation.get("falloff_years")
+    if k is None or book is None or g is None or years is None:
+        return []
+    eligible = valuation.get("conclusion") in ("candidate_buy_point", "wait", "avoid")
+    outcomes: list[dict[str, Any]] = []
+    for delta in sorted(float(item) for item in policy["parameters"]["cost_of_equity"]["sensitivity"]):
+        values = _three_values(book, roes, stress, k + delta, g, years)
+        conclusion = (
+            _tier_conclusion(price, values["pessimistic"], values["optimistic"])
+            if eligible else "undetermined"
+        )
+        outcomes.append({"variable": "bank_discount_rate", "delta": delta,
+                         "conclusion": conclusion})
+    return outcomes
+
+
+def _priced_values(policy: dict[str, Any], inputs: BankValuationInputs, book: float | None,
+                   roes: dict[str, float | None], stress: float | None, k: float | None,
+                   g: float, years: int) -> dict[str, Any]:
+    """三档价值、买点线、敏感度与市场隐含指标；k 缺失时全部留空，不用旧 k 兜底。"""
+    pb_current = (inputs.price / book
+                  if inputs.price is not None and book not in (None, 0) else None)
+    if k is None:
+        return {
+            "values": {name: None for name in ("pessimistic", "base", "optimistic")},
+            "threshold_price": None,
+            "binding_condition": None,
+            "margin_of_safety": None,
+            "sensitivities": {},
+            "pb_current": pb_current,
+            "implied_roe": None,
+            "implied_cost_of_equity": None,
+        }
+    values = _three_values(book, roes, stress, k, g, years)
+    threshold = values["pessimistic"]
     return {
-        "years": len(cycle.loss_ratios),
-        "start": cycle.loss_ratios[0][0] if cycle.loss_ratios else None,
-        "end": cycle.loss_ratios[-1][0] if cycle.loss_ratios else None,
-        "insufficient": cycle.insufficient,
-        "loss_ratios": [[int(year), float(value)] for year, value in cycle.loss_ratios],
-        "average_loss_ratio": cycle.average_ratio,
-        "worst_loss_ratio": cycle.worst_ratio,
-        "latest_year": cycle.latest_year,
-        "ppop": cycle.ppop,
-        "operate_profit": cycle.operate_profit,
-        "eps_basic": cycle.eps_basic,
-        "weighted_roe": cycle.weighted_roe,
-        "prior_weighted_roe": cycle.prior_weighted_roe,
-        "prior_year": cycle.prior_year,
-        "gross_loans": cycle.gross_loans,
-        "provision_ratio": cycle.provision_ratio,
-        "missing": list(cycle.missing),
+        "values": values,
+        "threshold_price": threshold,
+        "binding_condition": "pessimistic_value" if threshold is not None else None,
+        "margin_of_safety": None,
+        "sensitivities": _sensitivities(policy, book, roes["base"], k, g),
+        "pb_current": pb_current,
+        "implied_roe": market_implied_roe(book, inputs.price, k, g, years),
+        "implied_cost_of_equity": market_implied_cost(book, inputs.price, roes["base"], g, years),
     }
+
+
+def _judge(inputs: BankValuationInputs, cycle: CreditCycle, book: float | None,
+           policy: dict[str, Any], priced: dict[str, Any], stress: float | None,
+           freshness: dict[str, Any], k: float | None,
+           roes: dict[str, float | None]) -> tuple[bool, list[str], str]:
+    """结论与原因：缺锚定先判无法判断，其余走资格条件与机械档位。"""
+    if k is None:
+        return False, [MISSING_ANCHOR_REASON], "undetermined"
+    eligible, reasons = _eligibility(
+        inputs, cycle, priced["values"], roes, book, policy, stale_detail=freshness["detail"],
+    )
+    if stress is None:
+        reasons.append("压力情景数据缺失（贷款总额或拨贷比），悲观档算不出")
+    conclusion = (
+        _tier_conclusion(inputs.price, priced["threshold_price"], priced["values"]["optimistic"])
+        if eligible else "undetermined"
+    )
+    return eligible, list(dict.fromkeys(reasons)), conclusion
 
 
 def value_bank(
@@ -428,29 +406,30 @@ def value_bank(
     equity_policy: EquityPolicy,
     macro: dict[str, Any],
     *,
-    premium: float | None = None,
-    falloff_years: int | None = None,
+    analysis_date: date | None = None,
 ) -> dict[str, Any]:
     """一家银行的三档价值、买点线、敏感度与结论；缺数时留空并写清原因。"""
-    rf, erp, premium_value, k = _rates(policy, equity_policy, macro, premium)
     node = policy["parameters"]
-    g = min(float(node["growth"]["base"]), rf)
-    years = int(node["excess_return_falloff"]["years"] if falloff_years is None else falloff_years)
-    cycle = _cycle_metrics(_cycle_rows().get(inputs.code, []), policy)
+    g = _growth_rate(policy, equity_policy, macro)
+    years = int(node["excess_return_falloff"]["years"])
+    seen_on = analysis_date or clock_today()
+    cycle = cycle_metrics(cycle_rows().get(inputs.code, []), policy)
     book = _book_value(inputs)
     reported = _reported_roe(cycle)
     normalized = _normalized_roe(cycle, reported)
-    pessimistic, trend_applied, trend_missing = _pessimistic_roe(cycle, normalized["roe"])
+    base, floor = _base_roe(cycle, reported, normalized["roe"])
+    pessimistic, trend_applied, trend_missing = _pessimistic_roe(cycle, base)
     stress = _stress_loss(cycle, policy, inputs.shares)
-    roes = {"pessimistic": pessimistic, "base": normalized["roe"], "optimistic": reported}
-    values = _three_values(book, roes, stress, k, g, years)
-    threshold = values["pessimistic"]
-    eligible, reasons = _eligibility(inputs, cycle, values, roes, book, policy)
-    if stress is None:
-        reasons.append("压力情景数据缺失（贷款总额或拨贷比），悲观档算不出")
-    pb_current = (inputs.price / book
-                  if inputs.price is not None and book not in (None, 0) else None)
-    return {
+    roes = {"pessimistic": pessimistic, "base": base, "optimistic": reported}
+    freshness = _price_freshness(equity_policy, price=inputs.price,
+                                 price_date=inputs.price_date, analysis_date=seen_on)
+    anchor = load_anchor()
+    k = float(anchor["anchor"]) if anchor is not None else None
+    priced = _priced_values(policy, inputs, book, roes, stress, k, g, years)
+    eligible, reasons, conclusion = _judge(
+        inputs, cycle, book, policy, priced, stress, freshness, k, roes,
+    )
+    record = {
         "code": inputs.code,
         "name": inputs.name,
         "in_scope": inputs.in_scope,
@@ -461,36 +440,35 @@ def value_bank(
         "bvps": book,
         "shares": inputs.shares,
         "common_equity": _common_equity(inputs),
-        "cycle": _cycle_output(cycle),
+        "cycle": cycle_output(cycle),
         "normalized": normalized,
+        "base_roe_floor": floor,
         "reported_roe": reported,
         "roe": roes,
         "pessimistic_trend_applied": trend_applied,
         "pessimistic_trend_missing": trend_missing,
         "stress_loss_per_share": stress,
-        "values": values,
-        "threshold_price": threshold,
-        "binding_condition": "pessimistic_value" if threshold is not None else None,
-        "margin_of_safety": None,
-        "sensitivities": _sensitivities(policy, equity_policy, macro, book,
-                                        normalized["roe"], g),
+        **priced,
+        "cost_of_equity": k,
+        "k_anchor": anchor,
         "growth": g,
         "falloff_years": years,
-        "falloff_applicable": normalized["roe"] is not None and normalized["roe"] > k,
-        "risk_free": rf,
-        "equity_risk_premium": erp,
-        "bank_premium": premium_value,
-        "cost_of_equity": k,
-        "pb_current": pb_current,
-        "implied_roe": market_implied_roe(book, inputs.price, k, g, years),
-        "implied_cost_of_equity": market_implied_cost(book, inputs.price, normalized["roe"],
-                                                       g, years),
-        "tier_conclusion": _tier_conclusion(inputs.price, threshold, values["optimistic"]),
-        "conclusion": _tier_conclusion(inputs.price, threshold, values["optimistic"])
-        if eligible else "undetermined",
+        "falloff_applicable": k is not None and base is not None and base > k,
+        "price_freshness": freshness,
+        "tier_conclusion": _tier_conclusion(
+            inputs.price, priced["threshold_price"], priced["values"]["optimistic"]
+        ),
+        "conclusion": conclusion,
         "reasons": reasons,
         "status": _status(eligible, cycle, book, inputs.price),
     }
+    threshold = float(policy["parameters"]["critical"]["distance_threshold"])
+    record["critical"] = critical.evaluate(
+        base_conclusion=conclusion, price=inputs.price,
+        buy_line=priced["threshold_price"], optimistic_value=priced["values"]["optimistic"],
+        outcomes=sensitivity_outcomes(record, policy=policy), threshold=threshold,
+    ).to_dict()
+    return record
 
 
 def directory(path: Path | None = None) -> Path:
@@ -523,26 +501,61 @@ def bank_pool_codes() -> set[str]:
     return {str(row["code"]).zfill(6) for row in report["in_pool"]}
 
 
-def valuation_for(code: str, *, price: float | None = None, price_date: str | None = None):
-    """按仓库里的银行输入算一家银行；查不到这家银行返回 None。"""
+def _context() -> tuple[dict[str, Any], EquityPolicy, dict[str, Any]]:
+    """估值上下文：银行政策、个股政策（g 上限与新鲜度阈值）与规范化无风险利率序列。"""
     policy = load_policy(POLICY)
     equity_policy = load_equity_policy(EQUITY_POLICY)
     series = resolve_policy_series_file(
         equity_policy.node("discount_rate.risk_free")["series_file"], root=ROOT
     )
-    macro = load_macro_series(series)
+    return policy, equity_policy, load_macro_series(series)
+
+
+def _with_quote(item: BankValuationInputs, quote: Mapping[str, Any] | None) -> BankValuationInputs:
+    """把当天行情（price、price_date）盖到输入表口径上；没有行情就用输入表价格。"""
+    if not quote or quote.get("price") is None:
+        return item
+    return replace(
+        item,
+        price=float(quote["price"]),
+        price_date=str(quote.get("price_date") or item.price_date or ""),
+    )
+
+
+def valuation_for(code: str, *, price: float | None = None, price_date: str | None = None,
+                  analysis_date: date | None = None) -> dict[str, Any] | None:
+    """按仓库里的银行输入算一家银行；查不到这家银行返回 None。"""
+    policy, equity_policy, macro = _context()
     row = _input_rows().get(str(code).zfill(6))
     if row is None:
         return None
     item = BankValuationInputs.from_row(row, in_bank_pool=str(code).zfill(6) in bank_pool_codes())
     if price is not None:
         item = replace(item, price=float(price), price_date=str(price_date or item.price_date or ""))
-    return value_bank(item, policy, equity_policy, macro)
+    return value_bank(item, policy, equity_policy, macro, analysis_date=analysis_date)
+
+
+def valuation_rows(
+    quotes_provider: Callable[[str], Mapping[str, Any]] | None = None,
+    *,
+    analysis_date: date | None = None,
+) -> list[dict[str, Any]]:
+    """逐家算全部银行（含池外）；quotes_provider(code) 返回当天行情 {price, price_date}，缺省用输入表价格。"""
+    policy, equity_policy, macro = _context()
+    pool = bank_pool_codes()
+    rows: list[dict[str, Any]] = []
+    for code, row in sorted(_input_rows().items()):
+        item = BankValuationInputs.from_row(row, in_bank_pool=code in pool)
+        if quotes_provider is not None:
+            item = _with_quote(item, quotes_provider(code))
+        rows.append(value_bank(item, policy, equity_policy, macro, analysis_date=analysis_date))
+    return rows
 
 
 __all__ = [
     "BANK_VALUATION_DIR", "BINDING_TEXT", "BankValuationError", "BankValuationInputs",
-    "CYCLE_TABLE", "CreditCycle", "DEFAULT_HISTORY_FILE", "DEFAULT_INPUTS_FILE", "POLICY",
-    "POLICY_SCHEMA", "bank_pool_codes", "current_history", "current_inputs", "directory",
-    "load_policy", "valuation_for", "value_bank",
+    "CreditCycle", "DEFAULT_HISTORY_FILE", "DEFAULT_INPUTS_FILE",
+    "MISSING_ANCHOR_REASON", "POLICY", "POLICY_SCHEMA", "bank_pool_codes", "current_history",
+    "current_inputs", "directory", "load_policy", "sensitivity_outcomes", "valuation_for",
+    "valuation_rows", "value_bank",
 ]

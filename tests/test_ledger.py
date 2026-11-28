@@ -23,6 +23,8 @@ from engine.ledger.conclusions import (
     ConclusionRecord,
 )
 from engine.ledger.recompute import recompute
+from engine.ledger.records import record_equity
+from engine.app import stock_cards
 from engine.valuation import reason_codes as rc
 from engine.valuation.batch import BatchStore, build_snapshot
 from engine.valuation.conclusion import append_evaluation
@@ -123,32 +125,34 @@ def _legacy(row: dict) -> dict:
 
 @pytest.fixture(scope="module")
 def new_records(tmp_path_factory) -> list[dict]:
-    """离线生成一条新个股结论（带完整追溯字段）；银行按 v2.2 写账本另有用例。"""
+    """离线生成一条新个股结论（带完整追溯字段）：正式账本只由「每日更新」写。"""
     ledger_path = tmp_path_factory.mktemp("new-conclusions") / "equity-conclusions.jsonl"
     service = AskService(
-        allow_update=False, write_ledger=True, ledger_path=ledger_path,
+        allow_update=False, ledger_path=ledger_path,
         use_live_quotes=True, analysis_date=date(2026, 11, 15),
     )
-    service.ask("杰克科技怎么样")
+    result = stock_cards.evaluate_stock(service, "603337")
+    record_equity(
+        result["record"], ledger_path=ledger_path, policy=service.policy,
+        analysis_date=date(2026, 11, 15).isoformat(),
+    )
     return ConclusionLedger(ledger_path).load()
 
 
-def test_bank_approved_policy_writes_a_v22_formal_record(tmp_path):
-    """银行估值 v2.2 已批准：问银行写账本时追加一条 v2.2 正式结论。"""
+def test_bank_pending_policy_does_not_write_formal_record(tmp_path):
+    """银行估值 v2.3 待审查：问答照常算，但 record_bank 不写正式账本。"""
+    from engine.ledger.records import bank_formal_enabled, record_bank
+    from engine.valuation.bank import valuation_for
+
+    assert bank_formal_enabled() is False
     ledger_path = tmp_path / "equity-conclusions.jsonl"
-    service = AskService(
-        allow_update=False, write_ledger=True, ledger_path=ledger_path,
-        use_live_quotes=True, analysis_date=date(2026, 11, 15),
+    valuation = valuation_for("600036", price=42.58, price_date="2026-11-27")
+    outcome = record_bank(
+        valuation, ledger_path=ledger_path, analysis_date="2026-11-28",
+        price_date="2026-11-27", use_live_quotes=True,
     )
-    result = service.ask("招商银行怎么样")
-    assert result.data.get("conclusion") in ("candidate_buy_point", "wait", "avoid")
-    rows = ConclusionLedger(ledger_path).load()
-    assert len(rows) == 1
-    record = rows[0]
-    assert record["code"] == "600036"
-    assert record["policy_version"] == "bank-valuation-v2.2"
-    assert record["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-    assert set(record["values"]) == {"pessimistic", "base", "optimistic"}
+    assert outcome["status"] == "skipped" and "未批准" in outcome["reason"]
+    assert not ledger_path.exists() or ConclusionLedger(ledger_path).load() == []
 
 
 @pytest.fixture(scope="module")
@@ -296,7 +300,7 @@ def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
     assert reversal["reversal_of"] == latest.record_id
     assert reversal["analysis_date"] == "2026-11-13"
     assert reversal["snapshot_id"] == "snap-b"
-    assert reversal["policy_version"] == "equity-policy-v1.2"
+    assert reversal["policy_version"] == "equity-policy-v1.3"
     assert reversal["reason_codes"] == [
         "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
     ]
@@ -338,7 +342,7 @@ def test_reversal_record_requires_reason_and_existing_target(tmp_path, overrides
 def test_history_question_renders_reversal_and_reason(question, code):
     assert code in {row["code"] for row in ConclusionLedger(REAL_LEDGER).load()}
     service = AskService(
-        allow_update=False, write_ledger=False, use_live_quotes=False,
+        allow_update=False, use_live_quotes=False,
         analysis_date=date(2026, 11, 14),
     )
     text = service.ask(question).markdown
@@ -379,32 +383,26 @@ def test_ledger_writes_are_redirected_to_test_environment():
     assert ledger_paths.ledger_dir() == directory
     assert ledger_paths.write_path("equity-conclusions.jsonl") == write_path
     assert ledger_paths.read_path("equity-conclusions.jsonl") == REAL_LEDGER
-    service = AskService(allow_update=False, write_ledger=False)
+    service = AskService(allow_update=False)
     assert service.ledger_path == REAL_LEDGER
-    assert service.write_ledger_path == write_path
 
 
 def test_clock_injection_changes_default_analysis_date(monkeypatch):
     monkeypatch.setenv(clock.TODAY_ENV, "2027-06-01")
     assert clock.today() == date(2027, 6, 1)
     assert clock.now().hour == 12
-    service = AskService(allow_update=False, write_ledger=False)
+    service = AskService(allow_update=False)
     assert service.analysis_date == date(2027, 6, 1)
 
 
-def test_ask_write_keeps_real_ledger_and_policy_unchanged():
+def test_ask_does_not_write_formal_ledger():
+    """v1.3 §5：./ask 不再写正式账本（只有每日更新写），真实账本与政策文件不变。"""
     ledger_before = ledger_paths.ledger_hashes()
     policy_before = ledger_paths.file_sha256(APPROVED_POLICY)
-    service = AskService(
-        allow_update=False, write_ledger=True, use_live_quotes=False,
-        analysis_date=date(2026, 11, 14),
-    )
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
+    rows_before = len(ConclusionLedger(REAL_LEDGER).load())
     service.ask("杰克科技怎么样")
+    service.ask("招商银行怎么样")
     assert ledger_paths.ledger_hashes() == ledger_before
     assert ledger_paths.file_sha256(APPROVED_POLICY) == policy_before
-    rows = [
-        json.loads(line)
-        for line in service.write_ledger_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert any(row.get("code") == "603337" for row in rows)
+    assert len(ConclusionLedger(REAL_LEDGER).load()) == rows_before

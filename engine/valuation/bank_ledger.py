@@ -41,7 +41,7 @@ def ledger_record(
         "values": valuation["values"],
         "grade": {"grade": "B", "margin_of_safety": None},
         "status": "complete",
-        "snapshot_id": f"bank-valuation-v2.2:{hashlib.sha256(POLICY.read_bytes()).hexdigest()[:12]}",
+        "snapshot_id": f"bank-valuation-v2.3:{hashlib.sha256(POLICY.read_bytes()).hexdigest()[:12]}",
         "trial_conclusion": {
             "conclusion": valuation["conclusion"],
             "thresholds": {
