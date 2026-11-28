@@ -577,3 +577,19 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
                                "pools": undetermined["pools"], "record": undetermined["record"]})
     assert "｜结论 无法判断（" in tail and "）" in tail
     assert "最近一年的营业收入或利润同比变化过大" in tail
+
+
+# --- `./update --check` 的政策文件自检 ---------------------------------------
+def test_update_check_covers_approved_policy_files():
+    """--check 覆盖当前政策文件：个股 v1.2、银行 v2.2、三池与监测政策。"""
+    from engine.app.update_cli import policy_problems
+
+    facts, problems = policy_problems()
+    assert problems == []
+    assert facts["equity-policy-v1.2.json"]["policy_id"] == "equity-policy-v1.2"
+    assert facts["bank-valuation-v2.2.json"]["policy_id"] == "bank-valuation-v2.2"
+    assert {item["policy_id"] for item in facts.values()} == {
+        "equity-policy-v1.2", "bank-valuation-v2.2", "quality-pool-v1.2",
+        "income-pool-v1", "bank-pool-v1", "pool-monitoring-v1",
+    }
+    assert all(item["status"] == "approved" and item["approved"] for item in facts.values())

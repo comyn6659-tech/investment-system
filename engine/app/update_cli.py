@@ -76,14 +76,67 @@ def monitoring_problems(store: MonitoringStore) -> list[str]:
     return problems
 
 
+POLICY_FILES = (
+    "quality-pool-v1.2.json", "income-pool-v1.json", "bank-pool-v1.json",
+    "pool-monitoring-v1.json",
+)
+
+
+def _policy_facts(policy_id, status, approved) -> dict:
+    return {"policy_id": policy_id, "status": status, "approved": bool(approved)}
+
+
+def policy_problems() -> tuple[dict[str, dict], list[str]]:
+    """自检已批准政策文件：能加载、状态为已批准（含个股 v1.2 与银行 v2.2）。"""
+    from engine.valuation.bank import load_policy as load_bank_policy
+    from engine.valuation.policy import load_policy as load_equity_policy
+
+    facts: dict[str, dict] = {}
+    problems: list[str] = []
+    paths = ROOT / "data" / "policies"
+    try:
+        equity = load_equity_policy(paths / "equity-policy-v1.2.json")
+        facts["equity-policy-v1.2.json"] = _policy_facts(
+            equity.policy_id, equity.status, equity.approved,
+        )
+    except Exception as exc:  # noqa: BLE001 - 自检要把失败原因列出来
+        problems.append(f"个股政策文件不可用：{exc}")
+        equity = None
+    try:
+        bank = load_bank_policy(paths / "bank-valuation-v2.2.json")
+        facts["bank-valuation-v2.2.json"] = _policy_facts(
+            bank.get("policy_id"), bank.get("status"), bank.get("approved"),
+        )
+        if bank.get("status") != "approved" or not bank.get("approved"):
+            problems.append("银行政策文件 bank-valuation-v2.2 不是已批准状态")
+    except Exception as exc:  # noqa: BLE001 - 自检要把失败原因列出来
+        problems.append(f"银行政策文件不可用：{exc}")
+    if equity is not None and (equity.status != "approved" or not equity.approved):
+        problems.append("个股政策文件 equity-policy-v1.2 不是已批准状态")
+    for filename in POLICY_FILES:
+        try:
+            payload = json.loads((paths / filename).read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - 自检要把失败原因列出来
+            problems.append(f"政策文件 {filename} 不可用：{exc}")
+            continue
+        facts[filename] = _policy_facts(
+            payload.get("policy_id"), payload.get("status"), payload.get("approved"),
+        )
+        if payload.get("status") != "approved" or payload.get("approved") is not True:
+            problems.append(f"政策文件 {filename} 不是已批准状态")
+    return facts, problems
+
+
 def check() -> int:
     problems: list[str] = []
     quote_manifest = quotes.load_manifest()
     monitoring = MonitoringStore(ledger_paths.ledger_dir())
     task = launchd.check_launchd(ROOT)
+    policies, policy_failures = policy_problems()
     problems.extend(task["problems"])
     problems.extend(pool_runner.check_all())
     problems.extend(monitoring_problems(monitoring))
+    problems.extend(policy_failures)
     print(
         json.dumps(
             {
@@ -94,6 +147,7 @@ def check() -> int:
                     "changes": len(monitoring.changes()),
                 },
                 "launchd": task,
+                "policies": policies,
                 "problems": problems,
             },
             ensure_ascii=False,
