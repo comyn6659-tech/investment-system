@@ -1,8 +1,35 @@
 {
-  "current": "snapshot-qps-f140a9790e4015ea",
-  "snapshot_id": "qps-f140a9790e4015ea",
-  "content_hash": "f140a9790e4015ea15b788326d48b755a40e5b6ffc903960fdb6f4be576b4576",
-  "as_of": "2026-11-13",
+  "current": "snapshot-qps-0acd8855ab05ca9e",
+  "snapshot_id": "qps-0acd8855ab05ca9e",
+  "content_hash": "0acd8855ab05ca9e970727cfa448b42336a0b10d90849adac637f53249769c86",
+  "as_of": "2026-11-28",
   "tables": 50,
-  "total_bytes": 15808578
+  "total_bytes": 15924771,
+  "written_at": "2026-11-28T21:18:00+08:00",
+  "report_periods": [
+    "2015-12-31",
+    "2016-12-31",
+    "2017-12-31",
+    "2018-12-31",
+    "2019-12-31",
+    "2020-12-31",
+    "2021-12-31",
+    "2022-12-31",
+    "2023-12-31",
+    "2024-12-31",
+    "2025-09-30",
+    "2025-12-31",
+    "2026-09-30"
+  ],
+  "earnings_applied": [
+    {
+      "season": "balance-refresh-2025-12-31",
+      "period": "2025-12-31",
+      "kind": "balance_refresh",
+      "snapshot_id": "qps-0acd8855ab05ca9e",
+      "previous_snapshot_id": "qps-f140a9790e4015ea",
+      "applied_at": "2026-11-28T21:18:00+08:00"
+    }
+  ],
+  "earnings_latest_period": "2025-12-31"
 }
