@@ -199,9 +199,9 @@
     },
     "two_layer": {
       "profitability_value": {
-        "rule": "(nopat0 / wacc + available_cash - debt - minority_equity) / shares",
-        "basis": "条目二：盈利能力价值＝（NOPAT₀ ÷ WACC ＋ 可抵扣现金 − 有息负债 − 少数股东权益）÷ 股本。不含任何增长，是悲观档。",
-        "source": "设计文件/决策记录/个股政策-v1.2-草案.md 条目二；Greenwald《Value Investing: From Graham to Buffett and Beyond》"
+        "rule": "(nopat0 / wacc + available_cash - debt) * net_profit_parent / net_profit / shares（净利润为正且比例可得时）；否则 (nopat0 / wacc + available_cash - debt - max(0, minority_equity)) / shares",
+        "basis": "条目二：盈利能力价值＝（NOPAT₀ ÷ WACC ＋ 可抵扣现金 − 有息负债）为合并口径股权价值，再按利润占比分给母公司：母公司价值＝合并股权价值 × 归母净利润 ÷ 净利润（2026-11-28 少数股东口径）；比例缺失或净利润 ≤ 0 时按账面扣少数股东权益（负值按 0）。不含任何增长，是悲观档。",
+        "source": "设计文件/决策记录/个股政策-v1.2-草案.md 条目二；Greenwald《Value Investing: From Graham to Buffett and Beyond》；2026-11-28 股东授权验收通过即生效（少数股东按利润占比分摊）"
       },
       "growth_value": {
         "rule": "linear_falloff_to_terminal_growth_and_wacc_then_growing_terminal",
@@ -394,7 +394,7 @@
       "库存股未单列，股本按当前总股本处理",
       "派息率 = 每股派息 × 该财年期末股数 ÷ 该财年归母净利润；期末股数 = 期末股本 ÷ 面值，面值由基准年推出",
       "派息率 = 该财年每股派息 ÷ 该财年基本每股收益；基本每股收益缺失的年份不计入并列出",
-      "少数股东权益按账面值扣除（桥接时负值按 0）；隐含值高于账面时计入近似项，低于时只披露",
+      "少数股东按利润占比分摊：每档母公司价值＝合并股权价值 × 归母净利润 ÷ 净利润；比例缺失或净利润 ≤ 0 时按账面扣少数股东权益（负值按 0），详情写明用的是哪种口径；少数股东不再计入近似项",
       "金融子公司近似影响按现金流勾稽差额相对值传导到每股价值（只影响等级，不影响价值）",
       "现金流勾稽差额超过容差只在卡片与详情里说明，不再降级状态、不进入等级",
       "无风险利率漂移预览：保持当前收益率不变，逐月滚出 120 个月窗口的高值，重算 6/12/24 个月后的规范化值",
@@ -463,7 +463,7 @@
     }
   ],
   "approval": {
-    "decision": "股东 11-27 批准：两层价值、买点线＝盈利能力价值＋50% 增长价值；验收通过即生效；11-28 条目五，股东 11-27 授权验收通过即生效",
+    "decision": "股东 11-27 批准：两层价值、买点线＝盈利能力价值＋50% 增长价值；验收通过即生效；11-28 条目五，股东 11-27 授权验收通过即生效；11-28 少数股东按利润占比分摊",
     "approved_by": "股东",
     "approved_at": "2026-11-27",
     "review_date": "2027-05-31",

@@ -257,6 +257,10 @@ def test_stock_card_structure_and_detail(card):
     assert len(detail.splitlines()) > len(lines) and "【详情】" in detail
     assert "两层价值用到的数" in detail and "正常化营收" in detail
     assert detail.rstrip().endswith("不构成投资建议。")
+    minority_detail = card("华特达因怎么样", detail=True).markdown
+    assert "合并股权价值（基准档，扣近似项前）" in minority_detail
+    assert "归母净利润 ÷ 净利润 ＝ 52.0%" in minority_detail
+    assert "账面少数股东权益 14.90 亿元 只作参考" in minority_detail
 
 
 def test_undetermined_stock_card_explains_why_and_hides_numbers(card):

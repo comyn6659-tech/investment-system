@@ -286,12 +286,40 @@ def _sensitivity_line(record: dict[str, Any], variable: str) -> str:
     return f"{label} " + "；".join(parts)
 
 
+def _bridge_lines(two: dict[str, Any]) -> list[str]:
+    """桥接与少数股东：合并口径股权价值 → 按利润占比分给母公司，与估值口径一致。"""
+    bridge = two.get("bridge") or {}
+    shares = float(bridge.get("shares") or 0.0)
+    base = (two.get("tiers") or {}).get("base") or {}
+    consolidated = None
+    if shares > 0 and base.get("enterprise_value") is not None:
+        consolidated = (float(base["enterprise_value"]) + float(bridge.get("available_cash") or 0.0)
+                        - float(bridge.get("debt") or 0.0)) / shares
+    share = bridge.get("parent_profit_share")
+    book = float(bridge.get("minority_equity") or 0.0)
+    if share is None:
+        parent = None if consolidated is None else consolidated - max(0.0, book) / shares
+        note = f"缺净利润或净利润 ≤ 0，按账面扣少数股东权益 {_scale(book)}（负值按 0）"
+        value = f"母公司价值 {money(parent)} 元/股"
+    else:
+        parent = None if consolidated is None else consolidated * float(share)
+        note = f"归母净利润 ÷ 净利润 ＝ {pct(share)}"
+        value = (f"母公司价值 ＝ 合并股权价值 × 占比 ＝ {money(parent)} 元/股；"
+                 f"账面少数股东权益 {_scale(book)} 只作参考")
+    return [
+        f"  - 桥接：可抵扣现金 {_scale(bridge.get('available_cash'))}"
+        f" − 有息负债 {_scale(bridge.get('debt'))}"
+        f" ＝ 合并股权价值（基准档，扣近似项前）{money(consolidated)} 元/股；"
+        f"股本 {shares / 1e8:,.2f} 亿股",
+        f"  - 少数股东：{note}；{value}",
+    ]
+
+
 def _two_layer_detail_lines(record: dict[str, Any]) -> list[str]:
     """--detail：两层价值用到的每个数与出处。"""
     two = record.get("two_layer") or {}
     if not two:
         return []
-    bridge = two.get("bridge") or {}
     lines = [
         "- 两层价值用到的数：",
         f"  - 正常化营收 {_scale(two.get('normalized_revenue'))}"
@@ -302,13 +330,13 @@ def _two_layer_detail_lines(record: dict[str, Any]) -> list[str]:
         f"；起始增速 {pct(two.get('growth_start'))}（近 5 年营收复合，已封顶）",
         f"  - 竞争优势期 {two.get('competitive_years')} 年；资金成本 {pct(two.get('wacc'), 2)}"
         f"；终值增长 {pct(two.get('terminal_growth'))}",
-        f"  - 桥接：可抵扣现金 {_scale(bridge.get('available_cash'))}"
-        f" − 有息负债 {_scale(bridge.get('debt'))}"
-        f" − 少数股东权益 {_scale(bridge.get('minority_equity'))}；"
-        f"股本 {float(bridge.get('shares') or 0) / 1e8:,.2f} 亿股",
+        *_bridge_lines(two),
         f"  - 五年以后的价值占企业价值 {pct(two.get('far_value_share'))}",
     ]
-    lines += [f"  - {note}" for note in two.get("notes") or []]
+    # 少数股东口径已在上面的桥接行列出，不再重复同一条说明。
+    lines += [
+        f"  - {note}" for note in two.get("notes") or [] if not str(note).startswith("少数股东：")
+    ]
     return lines
 
 
