@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 
+# 1.01 修补期间（决策⑧）的临时提示：候选卡片/排行、回避卡片各用一句；
+# 个股 v1.3、银行 v2.3 生效任务撤掉这两句。
+CANDIDATE_REVIEW_NOTE = "估值规则修补中，候选只作研究线索，不作买入依据"
+AVOID_NOT_SELL_NOTE = "回避＝现在偏贵、不建议新买，不等于该卖"
+
 CONCLUSION_LABELS = {
     "candidate_buy_point": "候选买点",
     "wait": "等待",
@@ -49,15 +54,27 @@ def conclusion_label(conclusion: str | None) -> str:
     return CONCLUSION_LABELS.get(str(conclusion), "无法判断")
 
 
+def conclusion_note(conclusion: str | None) -> str | None:
+    """结论行下面的临时提示：候选一句、回避一句，其余结论没有。"""
+    if conclusion == "candidate_buy_point":
+        return CANDIDATE_REVIEW_NOTE
+    if conclusion == "avoid":
+        return AVOID_NOT_SELL_NOTE
+    return None
+
+
 def plain_condition_label(text: str) -> str:
     """条款标签转成股东能读的中文，不改变条件含义。"""
     return str(text).replace("ROE", "净资产收益率")
 
 
 __all__ = [
+    "AVOID_NOT_SELL_NOTE",
+    "CANDIDATE_REVIEW_NOTE",
     "CONCLUSION_LABELS",
     "POOL_LABELS",
     "conclusion_label",
+    "conclusion_note",
     "money",
     "pct",
     "pct_number",

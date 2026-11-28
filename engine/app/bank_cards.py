@@ -14,7 +14,13 @@ from engine.app.bank_data import bank_basics, bank_inputs
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type
 from engine.app.company_type import hint_line, type_line
-from engine.app.formatting import money, pct, pct_number, plain_condition_label
+from engine.app.formatting import (
+    conclusion_note,
+    money,
+    pct,
+    pct_number,
+    plain_condition_label,
+)
 from engine.app.intent import Intent
 from engine.app.plain import cycle_text
 from engine.app.resolve import Target
@@ -104,18 +110,27 @@ def _tier_text(valuation: dict[str, Any], name: str, *, with_unit: bool = False)
     return NO_PRICE_TEXT if roe is not None and roe <= 0 else "—"
 
 
-def _buy_point_line(valuation: dict[str, Any]) -> str:
-    """买点线＝悲观价值（按悲观 ROE 算出的价值 − 一次性压力损失）；悲观档不给价时买点线不存在。"""
+def _entry_or_value_line(valuation: dict[str, Any], *, in_pool: bool) -> str:
+    """池内写「买点线」（＝悲观价值）；池外只写「悲观价值」，不出现买点线。
+
+    买点线＝悲观价值（按悲观 ROE 算出的价值 − 一次性压力损失）；悲观档不给价时不存在。
+    """
+    if in_pool:
+        label = "买点线"
+        detail = "（＝悲观价值：悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
+    else:
+        label = "悲观价值"
+        detail = "（悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
     threshold = valuation.get("threshold_price")
     if threshold is not None:
-        return f"买点线 {money(threshold)} 元/股（＝悲观价值：悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
+        return f"{label} {money(threshold)} 元/股{detail}"
     pessimistic_roe = (valuation.get("roe") or {}).get("pessimistic")
     if pessimistic_roe is not None and pessimistic_roe <= 0:
-        return f"买点线不存在（悲观档{NO_PRICE_TEXT}）"
-    return "买点线 — 元/股（＝悲观价值：悲观 ROE 算出的价值 − 人行重度压力一次性损失）"
+        return f"{label}不存在（悲观档{NO_PRICE_TEXT}）"
+    return f"{label} — 元/股{detail}"
 
 
-def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
+def _v22_number_lines(valuation: dict[str, Any], *, in_pool: bool) -> list[str]:
     """v2.2 的数字区：普通股每股净资产、基准 ROE、三档价值、买点线与两组敏感度。"""
     cycle = valuation.get("cycle") or {}
     roe = valuation.get("roe") or {}
@@ -138,7 +153,7 @@ def _v22_number_lines(valuation: dict[str, Any]) -> list[str]:
         f"压力损失 {money(valuation.get('stress_loss_per_share'))} 元/股，全额从悲观价值扣）"
         f"｜基准 {_tier_text(valuation, 'base')}（基准 ROE）"
         f"｜乐观 {_tier_text(valuation, 'optimistic')}（最新报告 ROE）",
-        _buy_point_line(valuation),
+        _entry_or_value_line(valuation, in_pool=in_pool),
         "敏感度（基准价值）：" + premium,
         "敏感度（基准价值）：" + falloff,
     ]
@@ -171,13 +186,14 @@ def _pessimistic_detail_line(valuation: dict[str, Any]) -> str:
     )
 
 
-def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
-    """--detail：v2.2 的每个中间数与出处。"""
+def _valuation_detail_lines(valuation: dict[str, Any], *, in_pool: bool) -> list[str]:
+    """--detail：v2.2 的每个中间数与出处；池外银行不把悲观价值叫买点线。"""
     cycle = valuation.get("cycle") or {}
     roe = valuation.get("roe") or {}
     premium, falloff = _sensitivity_texts(valuation, valuation.get("sensitivities") or {})
     base_roe = roe.get("base")
     growth = pct(valuation.get("growth"))
+    entry_label = "（买点线）" if in_pool else ""
     if base_roe is not None and base_roe <= 0:
         formula = f"- 每股价值公式：基准 ROE ≤ 0，不给价（正常化后不盈利）；g {growth}"
     elif valuation.get("falloff_applicable"):
@@ -202,7 +218,7 @@ def _valuation_detail_lines(valuation: dict[str, Any]) -> list[str]:
         _pessimistic_detail_line(valuation),
         formula,
         f"- 基准价值 {_tier_text(valuation, 'base', with_unit=True)}；"
-        f"悲观 {_tier_text(valuation, 'pessimistic', with_unit=True)}（买点线）；"
+        f"悲观 {_tier_text(valuation, 'pessimistic', with_unit=True)}{entry_label}；"
         f"乐观 {_tier_text(valuation, 'optimistic', with_unit=True)}",
         f"- 资金成本 k：无风险 {pct(valuation.get('risk_free'), 2)} ＋ 股权风险溢价 "
         f"{pct(valuation.get('equity_risk_premium'), 2)} ＋ 银行溢价 "
@@ -247,6 +263,7 @@ def _bank_formal_lines(
     distance = ((float(price) / float(threshold) - 1.0) * 100.0
                 if price is not None and threshold is not None and threshold > 0 else None)
     headline, reason = FORMAL_HEADLINES[conclusion]
+    note = conclusion_note(conclusion)
     indicator = basics["indicator"]
     pb_text = f"{basics['pb']:.2f} 倍" if basics["pb"] is not None else "—"
     return [
@@ -254,6 +271,7 @@ def _bank_formal_lines(
         hint_line(),
         "",
         f"**结论：{headline}** — {reason}",
+        *([note] if note else []),
         _market_bet_line(valuation),
         "",
         f"现价 {money(price)} 元（{price_date or '日期未知'}）｜买点线 {money(threshold)} 元｜距买点线 {pct_number(distance)}",
@@ -265,8 +283,8 @@ def _bank_formal_lines(
         f"核心一级 {indicator.get('core_tier1_ratio') or '—'}%",
         "市净率口径：普通股口径 = 价格 ÷ 每股净资产；"
         "每股净资产 =（归母净资产 − 其他权益工具）÷ 股本（与银行 v2.2 估值同口径）。",
-        *_v22_number_lines(valuation),
-        "说明：合理价（基准）高于现价主要来自资金成本假设，只做对照，买点看买点线。",
+        *_v22_number_lines(valuation, in_pool=True),
+        "说明：三档价值（包括买点线＝悲观价值）都直接受资金成本 k 影响；k 的取法正在修补。",
         f"为什么：买点线＝悲观价值（不再另打安全边际折扣）；{reason}",
         bank_history.one_line(code),
         f"它是什么：银行池成员｜所有制 {basics['ownership']}｜周期属性 {cycle_text('bank')}｜等级 B（银行池最高等级）",
@@ -285,7 +303,7 @@ def _detail_lines(
         "",
         "【详情】",
         *_fact_detail_lines(basics),
-        *_valuation_detail_lines(valuation),
+        *_valuation_detail_lines(valuation, in_pool=basics["in_pool"]),
     ]
 
 
@@ -408,7 +426,7 @@ def _bank_value_only_lines(
         "市净率口径：普通股口径 = 价格 ÷ 每股净资产；每股净资产 =（归母净资产 − 其他权益工具）÷ 股本"
         + ("（与银行 v2.2 估值同口径）。" if pb is not None else "；该行普通股每股净资产缺失，市净率暂不展示。"),
         _indicator_facts_line(basics),
-        *_v22_number_lines(valuation),
+        *_v22_number_lines(valuation, in_pool=in_pool),
         bank_history.one_line(code),
         why_text,
         *bank_pool_condition_lines(service, code),

@@ -6,7 +6,7 @@ from typing import Any
 
 from engine.app.bank_data import bank_ownership
 from engine.app.company_type import TYPE_BANK
-from engine.app.formatting import money, pct_number
+from engine.app.formatting import CANDIDATE_REVIEW_NOTE, money, pct_number
 from engine.app.plain import cycle_text
 from engine.app.ranking_lines import closest_block, grouped_ranking_lines
 from engine.valuation.bank import valuation_for as bank_valuation_for
@@ -76,6 +76,7 @@ def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
     data_date = price_dates[-1] if price_dates else service.analysis_date.isoformat()
     lines = [
         headline,
+        CANDIDATE_REVIEW_NOTE,
         "",
         *_candidate_lines(candidates),
         *closest_block(rows, detail=detail),

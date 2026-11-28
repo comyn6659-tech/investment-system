@@ -1,5 +1,5 @@
 """问答卡片测试：意图分派、类型标注、排行分组、个股/银行/范围外卡片、
-账本写入与自动更新、两处临时提示。
+账本写入与自动更新、候选/回避临时提示。
 
 价格固定用批量快照（analysis_date=2026-11-14）；服务与卡片夹具见 conftest.py。
 固定样例的逐字比对见 test_golden.py。
@@ -32,6 +32,7 @@ from engine.app.company_type import (
     ordered_types,
     type_line,
 )
+from engine.app.formatting import AVOID_NOT_SELL_NOTE, CANDIDATE_REVIEW_NOTE
 from engine.app.intent import INDEX_ETF_REMOVED, SUPPORTED_QUESTIONS
 from engine.app.plain import BANNED_TERMS, REASON_PLAIN, reason_plain
 from engine.app.service import AskService
@@ -162,8 +163,10 @@ def test_ranking_cards_cover_every_shown_row_and_the_bank_section(card):
     for line in bank_lines:
         assert "距买点线" in line
     assert "入池不等于买入" in overall
+    assert overall.splitlines()[1] == CANDIDATE_REVIEW_NOTE
     bank_card_text = card("银行池里谁离买点最近").markdown
     assert "银行池" in bank_card_text and "买点线" in bank_card_text
+    assert bank_card_text.splitlines()[1] == CANDIDATE_REVIEW_NOTE
     for word in ("银行估值重做中", "报表事实"):
         assert word not in bank_card_text, word
 
@@ -242,7 +245,7 @@ def test_stock_card_structure_and_detail(card):
     assert lines[1].startswith("提示：系统不判断护城河")
     assert "**结论：回避**" in default.markdown
     assert FORMAL_LABEL in default.markdown
-    assert "不作为卖出依据" not in default.markdown
+    assert AVOID_NOT_SELL_NOTE in default.markdown
     for prefix in ("现价 ", "两层价值（元/股）：", "买点线 ", "为什么：", "它是什么：", "局限：",
                    "来源与日期："):
         assert any(line.startswith(prefix) for line in lines), prefix
@@ -279,7 +282,7 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
         assert label in text, label
     assert "**结论：" in text and "银行专用估值政策 v2.2，已批准" in text
     assert "市场在赌什么" in text and "只做对照，不参与结论" in text
-    assert "合理价（基准）高于现价主要来自资金成本假设" in text
+    assert "三档价值（包括买点线＝悲观价值）都直接受资金成本 k 影响" in text
     assert "银行估值复核中" not in text
     # 银行卡片按 T11f 会写「正常化/悲观 ROE」，ROE 这一项对银行行是允许的。
     for term in (set(BANNED_TERMS) | set(INTERNAL_TERMS)) - {"ROE"}:
@@ -289,8 +292,12 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
         outside = card(question).markdown
         assert "未通过入池筛选，数字不构成买点" in outside, question
         assert "是否在银行池：否" in outside, question
-        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "买点线"):
+        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "悲观价值"):
             assert label in outside, (question, label)
+        # 池外银行只写「悲观价值」，不出现买点线。
+        assert "买点线" not in outside and "距买点线" not in outside, question
+        outside_detail = card(question, detail=True).markdown
+        assert "买点线" not in outside_detail and "距买点线" not in outside_detail, question
         assert ownership in outside and "池外" in outside, question
         # 池外不给正式结论，也不写「候选买点」标签。
         assert "**结论：无法判断**" in outside, question
@@ -354,19 +361,43 @@ def test_stock_card_market_bet_line_and_pool_streak(card):
         assert label in detail, label
 
 
-def test_market_bet_line_sits_right_below_conclusion(card):
+def test_market_bet_line_sits_right_below_conclusion_note(card):
+    """结论行下面是临时提示（回避/候选），再下面是「市场在赌什么」。"""
     lines = card("贵州茅台怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
-    assert lines[index + 1].startswith("市场在赌什么：")
-    assert "结论" not in lines[index + 1].replace("市场在赌什么", "")
+    assert lines[index + 1] == AVOID_NOT_SELL_NOTE
+    assert lines[index + 2].startswith("市场在赌什么：")
+    assert "结论" not in lines[index + 2].replace("市场在赌什么", "")
+
+
+def test_candidate_cards_carry_review_note(card):
+    """1.01 修补期间：候选卡片的结论行下面一行是临时提示（个股与银行一致）。"""
+    for question in ("国药股份怎么样", "南京银行怎么样"):
+        lines = card(question).markdown.splitlines()
+        index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
+        assert lines[index + 1] == CANDIDATE_REVIEW_NOTE, question
+    for question in ("招商银行怎么样", "贵州茅台怎么样"):
+        assert CANDIDATE_REVIEW_NOTE not in card(question).markdown, question
+
+
+def test_conclusion_note_covers_candidate_and_avoid_only():
+    """临时提示只给候选与回避两种结论；等待、无法判断不加。"""
+    from engine.app.formatting import conclusion_note
+
+    assert conclusion_note("candidate_buy_point") == CANDIDATE_REVIEW_NOTE
+    assert conclusion_note("avoid") == AVOID_NOT_SELL_NOTE
+    assert conclusion_note("wait") is None and conclusion_note("undetermined") is None
 
 
 def test_bank_card_shows_v22_numbers_and_market_bet(card):
-    """v2.2 生效：银行卡片与 --detail 都给三档价值、买点线、敏感度与「市场在赌什么」。"""
+    """v2.2 生效：银行卡片与 --detail 都给三档价值、悲观价值、敏感度与「市场在赌什么」。"""
     for question in ("招商银行怎么样", "平安银行怎么样"):
         text = card(question).markdown
         assert "市场在赌什么" in text and "三档价值" in text, question
-        assert "买点线" in text and "敏感度（基准价值）" in text, question
+        assert "悲观价值" in text and "敏感度（基准价值）" in text, question
+    # 池内写买点线；池外只写悲观价值。
+    assert "买点线" in card("招商银行怎么样").markdown
+    assert "买点线" not in card("平安银行怎么样").markdown
     detail = card("招商银行怎么样", detail=True).markdown
     assert "【详情】" in detail and "总股本" in detail and "归母净资产" in detail
     assert "普通股每股净资产 B" in detail and "市场隐含资金成本" in detail

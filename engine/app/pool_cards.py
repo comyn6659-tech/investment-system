@@ -9,6 +9,7 @@ from engine.app.bank_ranking import bank_pool_ranking, bank_ranking_rows
 from engine.app.cards import out_of_scope_card
 from engine.app.company_type import classify as classify_company_type
 from engine.app.formatting import (
+    CANDIDATE_REVIEW_NOTE,
     POOL_LABELS,
     money,
     pct,
@@ -126,6 +127,7 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
         f"**结论：{'有 ' + str(len(candidates)) + ' 个候选买点' if candidates else '当前没有候选买点'}**"
         f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
         "只列状态完整、等级 A/B 的正式结论。",
+        CANDIDATE_REVIEW_NOTE,
         "",
     ]
     lines += _candidate_lines(candidates, detail=detail)

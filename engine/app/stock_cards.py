@@ -6,13 +6,8 @@ from typing import Any, Sequence
 
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
-from engine.app.formatting import (
-    POOL_LABELS,
-    conclusion_label,
-    money,
-    pct,
-    pct_number,
-)
+from engine.app.formatting import POOL_LABELS, conclusion_label, money, pct, pct_number
+from engine.app.formatting import conclusion_note
 from engine.app.intent import Intent
 from engine.app.plain import (
     condition_labels,
@@ -510,11 +505,14 @@ def _stock_card_lines(
         else f"政策结果（政策 {policy_id}，已批准）：无法判断"
     )
     warning = dividend_warning_line(record)
+    # 1.01 修补期间的临时提示：候选与回避各有固定一句，位置在结论行下面。
+    note = conclusion_note(conclusion)
     lines = [
         type_line(company_type),
         hint_line(),
         "",
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
+        *([note] if note else []),
         *([warning] if warning else []),
         _market_bet_line(reverse, bank_without_inputs=bank_without_inputs),
         f"{label}",
