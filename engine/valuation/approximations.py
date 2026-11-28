@@ -1,4 +1,8 @@
-"""近似项：把可量化与不可量化的会计口径差异逐项列出，并只把「可能让价值变低」的项目计入等级。"""
+"""近似项：把会计口径差异逐项列出。
+
+已量化、方向为「使价值变低」的近似项直接从三档价值扣减（条目五第 2 条）；
+只有无法量化的近似项才参与等级判定。
+"""
 
 from __future__ import annotations
 
@@ -45,7 +49,7 @@ def _minority_item(inputs: CompanyInputs, base_value: float | None) -> tuple[dic
         'minority_profit_share': minority_profit / inputs.net_profit if minority_profit is not None and inputs.net_profit not in (None, 0) else None,
         'book_value': inputs.minority_equity, 'implied_value': implied, 'difference': diff,
         'impact_per_share': abs(diff) / shares,
-        'note': '隐含值高于账面：差额计入近似项（使价值变低）' if counted else '隐含值不高于账面：只披露，不计入等级',
+        'note': '隐含值高于账面：差额从三档价值扣减（使价值变低）' if counted else '隐含值不高于账面：只披露，不扣减',
     }, False
 
 
@@ -93,7 +97,7 @@ def approximations(
     policy: EquityPolicy, *, inputs: CompanyInputs, base_value: float | None,
     bridge: Any | None,
 ) -> dict[str, Any]:
-    """近似项清单：只把「可能让价值变低」且可量化的项目计入等级。"""
+    """近似项清单：可量化且使价值变低的项目汇总成扣减额，只把无法量化的项目留给等级。"""
     items: list[dict[str, Any]] = []
     unquantified_counted: list[str] = []
     unquantified_disclosed: list[str] = []
@@ -121,10 +125,21 @@ def approximations(
     return {
         'items': items, 'counted_count': len(counted), 'disclosed_count': len(disclosed),
         'counted_total_per_share': counted_total, 'disclosed_total_per_share': disclosed_total,
-        'total_impact_per_share': counted_total if not unquantified_counted else None,
         'unquantified': unquantified_counted, 'unquantified_disclosed': unquantified_disclosed,
-        'note': '计入等级的合计只取「可能让价值变低」各项的绝对影响之和；「非现金等价物货币资金」只披露、不计入。存在无法量化的计入项时按政策不能给 A/B 级',
+        'note': (
+            '已量化、方向为使价值变低的近似项合计 '
+            f'{counted_total:,.2f} 元/股：直接从三档价值扣减，不参与等级；'
+            '存在无法量化的计入项时按政策不能给 A/B 级'
+        ),
     }
 
 
-__all__ = ["approximations"]
+def deduct_from_values(values: dict[str, float], result: dict[str, Any]) -> dict[str, float]:
+    """把已量化的近似项扣减额从三档价值里扣掉；没有扣减额时原样返回。"""
+    deduction = float(result.get('counted_total_per_share') or 0.0)
+    if deduction <= 0:
+        return dict(values)
+    return {key: float(value) - deduction for key, value in values.items()}
+
+
+__all__ = ["approximations", "deduct_from_values"]

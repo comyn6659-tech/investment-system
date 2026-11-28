@@ -260,9 +260,10 @@ def test_stock_card_structure_and_detail(card):
 
 
 def test_undetermined_stock_card_explains_why_and_hides_numbers(card):
-    text = card("贵州茅台怎么样").markdown
+    text = card("上峰材料怎么样").markdown
     assert "**结论：无法判断**" in text
-    assert "近似" in text
+    assert "强周期行业（水泥），系统不对周期股定价" in text
+    assert "这条路线资料不齐" not in text
     assert "两层价值：无（本次不给研究数字）" in text
     assert "增长价值" not in text
 
@@ -438,11 +439,12 @@ def test_index_and_etf_questions_get_one_scope_sentence(card):
             assert term not in result.markdown, (question, term)
 
 
-def test_byd_reason_text_is_explained_once(service, card):
-    text = card("比亚迪怎么样").markdown
+def test_undetermined_reason_text_is_explained_once(service, card):
+    text = card("五粮液怎么样").markdown
     assert text.count("**结论：无法判断**") == 1
     assert text.count("两层价值：无") == 1
-    assert "这家公司不是按通用方法选中的" in text
+    assert "最近一年的营业收入或利润同比变化过大" in text
+    assert "这家公司不是按通用方法选中的" not in text
     for term in ("FCFF", "主模型", "机制默认", "终值连续性护栏", "NOPAT", "ROIC", "EPV"):
         assert term not in text
     for question in ("为什么比亚迪不是好公司", "比亚迪算不算好公司", "比亚迪是好公司吗"):
@@ -570,7 +572,8 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
     for token in ("603337", "：现价 ", "｜评级 ", "｜状态 ", "｜盈利能力价值 ", "｜买点线 ",
                   "｜合理价 ", "｜乐观 ", "｜5 年后占比 ", "｜结论 回避"):
         assert token in line, (token, line)
-    undetermined = stock_cards.evaluate_stock(service, "600519", write_ledger=False)
-    tail = equity_report_line({"code": "600519", "name": undetermined["name"],
+    undetermined = stock_cards.evaluate_stock(service, "000858", write_ledger=False)
+    tail = equity_report_line({"code": "000858", "name": undetermined["name"],
                                "pools": undetermined["pools"], "record": undetermined["record"]})
     assert "｜结论 无法判断（" in tail and "）" in tail
+    assert "最近一年的营业收入或利润同比变化过大" in tail

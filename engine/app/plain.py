@@ -45,9 +45,6 @@ REASON_PLAIN = {
     "BASE_YEAR_ANOMALY": (
         "最近一年的营业收入或利润同比变化过大，口径可能断裂，系统不给结论。"
     ),
-    "ROUTE_DEFAULTED_GENERIC": (
-        "这家公司不是按通用方法选中的，系统只能用默认参数试算，不能作为结论。"
-    ),
     "LEVERAGE_GUARDRAIL_EXCEEDED": "有息负债占比较高，超过政策护栏，系统不给结论。",
     "POLICY_GRADE_C": "数据完整度或模型稳定性只到 C 级，系统只展示研究数字，不给正式结论。",
     "POLICY_STATUS_PARTIAL": "部分数据没有对上（例如护栏或数据缺口），本次只算部分完成。",
@@ -64,13 +61,12 @@ UNMET_PLAIN = {
     "pessimistic_value_nonpositive": "按盈利能力算出的价值不为正",
     "far_value_share_guardrail": "价值太依赖五年以后的假设",
     "normalized_profit_nonpositive": "正常化经营利润不为正",
-    "approximation_impact": "少量近似处理影响了等级",
+    "approximation_impact": "存在无法量化的近似项",
     "ocf_to_profit": "经营现金流与利润的匹配程度",
     "net_debt_to_ebitda": "有息负债相对经营利润偏高",
     "loss_years": "有亏损年份",
     "available_fiscal_years": "可用年报年份",
-    "dividend_coverage": "分红超过经营现金流减资本开支",
-    "route_not_evaluable": "这条路线资料不齐",
+    "route_not_evaluable": "缺少判断所需的业务资料",
     "leverage_guardrail": "有息负债超过护栏",
     "base_year_anomaly": "最近一年同比变化过大",
     "data_freshness": "数据太旧",
@@ -83,7 +79,6 @@ _PRIORITY = (
     "FAR_VALUE_SHARE_GUARDRAIL",
     "PESSIMISTIC_VALUE_NONPOSITIVE",
     "BASE_YEAR_ANOMALY",
-    "ROUTE_DEFAULTED_GENERIC",
     "LEVERAGE_GUARDRAIL_EXCEEDED",
     "STALE_PRICE",
     "STALE_FINANCIALS",
@@ -110,7 +105,6 @@ _CATEGORY = {
     "FAR_VALUE_SHARE_GUARDRAIL": "terminal",
     "PESSIMISTIC_VALUE_NONPOSITIVE": "pessimistic",
     "BASE_YEAR_ANOMALY": "base",
-    "ROUTE_DEFAULTED_GENERIC": "default",
     "LEVERAGE_GUARDRAIL_EXCEEDED": "leverage",
     "normalized_profit_nonpositive": "pessimistic",
     "pessimistic_value_nonpositive": "pessimistic",
@@ -141,8 +135,13 @@ def record_reasons(record: dict[str, Any], *, headline_only: bool = False) -> li
         if category:
             seen_category.add(category)
     grade = (record.get("grade") or {}).get("unmet_conditions") or []
+    route = record.get("route") or {}
     for name in grade:
-        text = unmet_plain(name)
+        text = (
+            route_reason(record)
+            if name == "route_not_evaluable" and route.get("status") == "family_not_implemented"
+            else unmet_plain(name)
+        )
         category = _CATEGORY.get(name)
         if text in seen_text or (category and category in seen_category):
             continue
@@ -155,11 +154,24 @@ def record_reasons(record: dict[str, Any], *, headline_only: bool = False) -> li
     return texts
 
 
+def undetermined_reason(record: dict[str, Any]) -> str:
+    """「无法判断」的一句话原因：路线不支持按实际原因，其余取第一条原因或状态原因。"""
+    route = record.get("route") or {}
+    if route.get("status") == "family_not_implemented":
+        return route_reason(record)
+    reasons = record_reasons(record)
+    if reasons:
+        return reasons[0]
+    return str(record.get("status_reason") or "未给出原因")
+
+
 def route_reason(record: dict[str, Any]) -> str:
+    """路线不支持时的具体原因：周期股如实说明，不再写成「这条路线资料不齐」。"""
     route = record.get("route") or {}
     family = route.get("family")
     if family == "cyclical":
-        return "明显周期企业需要先判断周期位置，本版还没有实现，系统不给结论。"
+        industry = str(record.get("industry") or "未分类")
+        return f"强周期行业（{industry}），系统不对周期股定价。"
     family_text = {
         "insurance": "保险公司",
         "broker": "证券公司",
@@ -177,11 +189,10 @@ CONDITION_LABELS = {
     "ocf_to_profit": "经营现金流/净利润",
     "net_debt_to_ebitda": "净有息负债/EBITDA",
     "approximation_impact": "近似项影响",
-    "dividend_coverage": "分红覆盖（分红 ≤ 经营现金流 − 资本开支）",
     "bank_risk_evidence": "银行资本与资产质量证据",
     "leverage_guardrail": "杠杆护栏",
     "data_freshness": "数据新鲜度",
-    "route_not_evaluable": "路线不可评估",
+    "route_not_evaluable": "路线判断资料",
     "price_missing": "缺现价",
     "shares_missing": "缺总股本",
 }
@@ -226,6 +237,7 @@ __all__ = [
     "reason_plain",
     "record_reasons",
     "route_reason",
+    "undetermined_reason",
     "unmet_plain",
 ]
 

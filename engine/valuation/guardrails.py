@@ -1,4 +1,4 @@
-"""个股两层价值的护栏：默认路线、远期占比、非正盈利能力价值、杠杆与基期异常。
+"""个股两层价值的护栏：远期占比、非正盈利能力价值、杠杆与基期异常。
 
 护栏只决定「能不能给正式结论」与状态，不改变任何价值数字。
 """
@@ -8,16 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from engine.valuation import grading, reason_codes as rc
-
-
-def route_guardrail(route_conclusions: list[str | None]) -> list[dict[str, str]]:
-    """适用性规则没选中、按机制默认路线试算的公司：研究数字不用于结论。"""
-    if any(str(item).endswith("_by_default") for item in route_conclusions if item):
-        return [{
-            "code": rc.ROUTE_DEFAULTED_GENERIC,
-            "reason": "这家公司不是按通用方法选中的，系统只能用默认参数试算，不能作为结论",
-        }]
-    return []
 
 
 def far_value_share_guardrail(share: float | None, *, limit: float) -> list[dict[str, str]]:
@@ -54,9 +44,8 @@ def base_year_anomaly(
 
 
 def _hits(
-    policy: Any, *, leverage: dict[str, Any], route_conclusions: list[str | None],
-    far_value_share: float | None, values: dict[str, float], revenue_yoy: float | None,
-    profit_yoy: float | None,
+    policy: Any, *, leverage: dict[str, Any], far_value_share: float | None,
+    values: dict[str, float], revenue_yoy: float | None, profit_yoy: float | None,
 ) -> list[dict[str, str]]:
     """全部护栏命中项；顺序即状态原因的书写顺序。"""
     hits: list[dict[str, str]] = []
@@ -65,7 +54,6 @@ def _hits(
             "code": rc.LEVERAGE_GUARDRAIL_EXCEEDED,
             "reason": f"净有息负债占比 {leverage['ratio']:.1%} 超过杠杆护栏 {leverage['limit']:.0%}",
         })
-    hits.extend(route_guardrail(route_conclusions))
     share_limit = policy.value("two_layer.far_value_share_max")
     hits.extend(far_value_share_guardrail(far_value_share, limit=share_limit))
     hits.extend(profitability_guardrail(values.get("pessimistic")))
@@ -81,13 +69,11 @@ def _hits(
 def apply_guardrails(
     policy: Any, *, grade: grading.GradeResult, status: str, status_reason: str,
     reason_codes: list[str], leverage: dict[str, Any], values: dict[str, float],
-    route_conclusions: list[str | None], far_value_share: float | None,
-    revenue_yoy: float | None, profit_yoy: float | None,
+    far_value_share: float | None, revenue_yoy: float | None, profit_yoy: float | None,
 ) -> tuple[grading.GradeResult, str, str]:
     """触发任一项即强制 C 级、状态 partial；状态原因写清触发了什么。"""
     hits = _hits(
-        policy, leverage=leverage, route_conclusions=route_conclusions,
-        far_value_share=far_value_share, values=values,
+        policy, leverage=leverage, far_value_share=far_value_share, values=values,
         revenue_yoy=revenue_yoy, profit_yoy=profit_yoy,
     )
     if not hits:
@@ -107,5 +93,5 @@ def apply_guardrails(
 
 __all__ = [
     "apply_guardrails", "base_year_anomaly", "far_value_share_guardrail",
-    "profitability_guardrail", "route_guardrail",
+    "profitability_guardrail",
 ]

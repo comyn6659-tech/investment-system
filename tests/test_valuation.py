@@ -12,7 +12,7 @@ from engine.app.service import AskService
 from engine.data.financials_dividends import DividendRecord, build_dividend_book
 from engine.data.financials_periods import parse_period
 from engine.valuation import grading, guardrails, reason_codes as rc
-from engine.valuation.approximations import approximations
+from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 from engine.valuation.company import CompanyInputs
 from engine.valuation.discount import build_discount
@@ -57,11 +57,9 @@ def _record(kind, per_10, fiscal_label, ex_date, status="实施") -> DividendRec
                           announce_date="2025-01-01", status=status)
 
 
-def _grade(policy, *, approximation=1.0, unquantified=(), model_id="equity_dcf_fcff", **overrides):
+def _grade(policy, *, unquantified=(), **overrides):
     return grading.evaluate_grade(
-        policy, inputs=_inputs(**overrides), base_value=100.0,
-        approximation_total_per_share=approximation,
-        approximation_unquantified=unquantified, model_id=model_id)
+        policy, inputs=_inputs(**overrides), approximation_unquantified=unquantified)
 
 
 def _conclude(policy, price, *, grade="A", status="complete", values=VALUES):
@@ -238,9 +236,7 @@ def test_two_layer_rejects_non_positive_normalized_profit(policy):
         two_layer_values(policy, inputs, _discount(policy, inputs), ("quality",))
 
 
-def test_guardrails_hit_on_far_share_defaults_and_non_positive_value():
-    assert guardrails.route_guardrail(["fcff_primary_by_default"])[0]["code"] == rc.ROUTE_DEFAULTED_GENERIC
-    assert guardrails.route_guardrail(["fcff_primary"]) == []
+def test_guardrails_hit_on_far_share_and_non_positive_value():
     assert guardrails.far_value_share_guardrail(0.9, limit=0.9)[0]["code"] == rc.FAR_VALUE_SHARE_GUARDRAIL
     assert guardrails.far_value_share_guardrail(0.8999, limit=0.9) == []
     assert guardrails.profitability_guardrail(0.0)[0]["code"] == rc.PESSIMISTIC_VALUE_NONPOSITIVE
@@ -333,26 +329,22 @@ def test_grade_boundaries_follow_policy_thresholds(policy, overrides, expected_g
     assert "margin_of_safety" not in result.to_dict()
 
 
-def test_grade_downgrades_to_c_and_nearest_threshold_alert(policy):
-    for kwargs, unmet in (({"approximation": None, "unquantified": ("restricted_cash",)},
-                           "approximation_impact"),
-                          ({"dividend_missing_years": (2023,), "model_id": "equity_dividend_discount"},
-                           "dividend_coverage")):
-        result = _grade(policy, **kwargs)
-        assert result.grade == "C" and unmet in result.unmet
-    at_ten = _grade(policy, approximation=0.0, ocf_5y=330.0)
+def test_grade_approx_condition_only_counts_unquantified_items(policy):
+    """条目五第 2 条：可量化的近似项直接扣价值，只有无法量化的项目才判不通过。"""
+    passed = _grade(policy)
+    assert passed.grade == "A"
+    assert "approximation_impact" not in passed.unmet
+    failed = _grade(policy, unquantified=("restricted_cash",))
+    assert failed.grade == "C" and "approximation_impact" in failed.unmet
+    assert "分红" not in "".join(failed.unmet)
+
+
+def test_grade_nearest_threshold_alert(policy):
+    at_ten = _grade(policy, ocf_5y=330.0)
     assert at_ten.grade == "B" and at_ten.nearest["condition"] == "ocf_to_profit"
     assert at_ten.nearest["distance"] == pytest.approx(0.1) and at_ten.nearest["alert"] is False
-    below_ten = _grade(policy, approximation=0.0, ocf_5y=320.0)
+    below_ten = _grade(policy, ocf_5y=320.0)
     assert below_ten.nearest["alert"] is True and below_ten.nearest["label"] == "临界"
-
-
-def test_dividend_coverage_only_applies_to_dividend_route(policy):
-    """分红覆盖条件与 v1.1 同口径：只对适用性判为「按分配路径看」的公司适用。"""
-    not_relevant = _grade(policy, dividend_missing_years=(2023,), model_id="equity_dcf_fcff")
-    assert "dividend_coverage" not in {c.name for c in not_relevant.conditions_a}
-    relevant = _grade(policy, dividend_missing_years=(2023,), model_id="equity_dividend_discount")
-    assert "dividend_coverage" in {c.name for c in relevant.conditions_a}
 
 
 @pytest.mark.parametrize(("price", "expected"), [
@@ -393,6 +385,34 @@ def test_approximations_follow_disclosure_and_direction(policy):
                     net_profit=100.990099, net_profit_parent=100.0)
     flat = approximations(policy, inputs=equal, base_value=10.0, bridge=None)
     assert next(item for item in flat["items"] if item["name"] == "minority_interest")["direction"] == "disclose_only"
+
+
+def test_quantified_approximations_are_deducted_from_all_three_tiers(policy):
+    """条目五第 2 条：已量化、使价值变低的近似项直接从三档价值扣减（手算核对）。"""
+    inputs = _inputs(non_cash_equivalents=0.0, minority_equity=10.0, minority_profit=10.0,
+                     net_profit=110.0, net_profit_parent=100.0, shares=100.0)
+    result = approximations(policy, inputs=inputs, base_value=10.0, bridge=None)
+    # 隐含少数股东价值 = 10 ×（10 × 100 ＋ 10）÷ 100 = 101；差额 91，摊到 100 股 = 0.91 元/股
+    assert result["counted_total_per_share"] == pytest.approx(0.91)
+    values = {"pessimistic": 8.0, "base": 10.0, "optimistic": 12.0}
+    assert deduct_from_values(values, result) == pytest.approx(
+        {"pessimistic": 7.09, "base": 9.09, "optimistic": 11.09})
+    assert deduct_from_values(values, {"counted_total_per_share": 0.0}) == values
+    # 无法量化的项目没有金额，不扣价值
+    unquantified = {"counted_total_per_share": 0.0, "unquantified": ["financial_subsidiary"]}
+    assert deduct_from_values(values, unquantified) == values
+
+
+def test_dividend_warning_replaces_the_grading_condition():
+    """条目五第 3 条：分红超过经营现金流减资本开支只做卡片警示，不再影响等级。"""
+    from engine.app.stock_cards import dividend_warning_line
+
+    record = {"dividend_warning": {"window_years": 3, "dividends": 12e8,
+                                   "ocf_minus_capex": 5e8, "excess": 7e8}}
+    line = dividend_warning_line(record)
+    assert line and "近 3 年分红合计超过经营现金流减资本开支" in line
+    assert "分红可能难以维持" in line and "亿元" in line
+    assert dividend_warning_line({}) is None
 
 
 def test_dividend_book_summing_special_ltm_and_ex_date_rules():
@@ -537,8 +557,8 @@ def test_cyclical_rerun_records_changes_without_ledger_writes(project_root):
 
 def test_ask_card_uses_chinese_condition_names():
     service = AskService(allow_update=False, write_ledger=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
-    text = service.ask("茅台怎么样").markdown
-    assert "少量近似处理" in text and "approximation_impact" not in text
+    text = service.ask("华特达因怎么样").markdown
+    assert "按盈利能力算出的每股价值不为正" in text and "PESSIMISTIC_VALUE_NONPOSITIVE" not in text
 
 
 # --- 固定池估值与账本 -------------------------------------------------------

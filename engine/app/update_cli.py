@@ -279,7 +279,7 @@ EQUITY_REPORT_COLUMNS = (
 def equity_report_line(item: dict[str, Any]) -> str:
     """一家公司一行：代码、名称、池、现价、评级、状态、两层价值、买点线与结论。"""
     from engine.app.formatting import CONCLUSION_LABELS, money, pct
-    from engine.app.plain import record_reasons
+    from engine.app.plain import undetermined_reason
 
     record = item["record"]
     conclusion = (record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"
@@ -288,8 +288,7 @@ def equity_report_line(item: dict[str, Any]) -> str:
     pools = "、".join(item.get("pools") or []) or "池外"
     tail = CONCLUSION_LABELS.get(conclusion, "无法判断")
     if conclusion == "undetermined":
-        reasons = record_reasons(record) or [str(record.get("status_reason") or "未给出原因")]
-        tail = f"{tail}（{reasons[0]}）"
+        tail = f"{tail}（{undetermined_reason(record)}）"
     return (
         f"{record['code']} {record.get('name') or ''}（{pools}）："
         f"现价 {money(record.get('price'))} 元｜评级 {(record.get('grade') or {}).get('grade') or '—'}"
@@ -338,8 +337,28 @@ def equity_report_command(as_json: bool) -> int:
         "",
     ]
     lines += [equity_report_line(item) for item in rows]
+    lines += undetermined_summary_lines(rows)
     print("\n".join(lines))
     return 0
+
+
+def undetermined_summary_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """报告末尾的「无法判断原因汇总」：按原因归并计数，供核对条目五的剩余原因。"""
+    from engine.app.plain import undetermined_reason
+
+    counts: dict[str, int] = {}
+    for item in rows:
+        record = item["record"]
+        conclusion = (record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"
+        if conclusion != "undetermined":
+            continue
+        reason = undetermined_reason(record)
+        counts[reason] = counts.get(reason, 0) + 1
+    total = sum(counts.values())
+    lines = ["", f"无法判断原因汇总（{total} 家）："]
+    for reason, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
+        lines.append(f"- {count} 家：{reason}")
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:

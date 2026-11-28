@@ -143,12 +143,26 @@ def limitation(service, result: dict[str, Any]) -> str:
     if far is not None and far >= 0.5 and "far_value_share_guardrail" not in unmet:
         parts.append(f"价值中有 {far:.1%} 来自五年以后的假设，对长期假设敏感")
     approximations = record.get("approximations") or {}
-    impact = approximations.get("total_impact_per_share")
-    if impact and "approximation_impact" not in unmet:
-        parts.append(f"少量近似处理影响了等级（合计 {impact:.2f} 元/股）")
+    deduction = approximations.get("counted_total_per_share")
+    conclusion = (result.get("block") or {}).get("conclusion")
+    if deduction and conclusion in ("candidate_buy_point", "wait", "avoid"):
+        parts.append(f"价值已扣减已量化的近似项（合计 {deduction:.2f} 元/股）")
     if not parts:
         parts.append("更多原始数字与条件见 --detail")
     return "；".join(parts) + "。"
+
+
+def dividend_warning_line(record: dict[str, Any]) -> str | None:
+    """分红超过经营现金流减资本开支：只做卡片警示，不参与等级（条目五第 3 条）。"""
+    warning = record.get("dividend_warning") or {}
+    if not warning:
+        return None
+    window = int(warning.get("window_years") or 0)
+    excess = warning.get("excess")
+    return (
+        f"分红警示：近 {window} 年分红合计超过经营现金流减资本开支 {excess / 1e8:,.2f} 亿元，"
+        "分红可能难以维持。"
+    )
 
 
 def sources_line(service, result: dict[str, Any]) -> str:
@@ -210,7 +224,16 @@ def stock_detail(
         for item in items:
             lines.append(
                 f"  - {item.get('name') or item.get('label')}：{money(item.get('impact_per_share'))} 元/股"
+                f"（{item.get('direction')}）"
             )
+    warning = record.get("dividend_warning") or {}
+    if warning:
+        lines.append(
+            f"- 分红与现金流（近 {warning.get('window_years')} 年）：分红合计 "
+            f"{_scale(warning.get('dividends'))}，经营现金流减资本开支合计 "
+            f"{_scale(warning.get('ocf_minus_capex'))}，超出 "
+            f"{float(warning.get('excess') or 0.0) / 1e8:,.2f} 亿元"
+        )
     lines += _reverse_detail_lines(record, reverse)
     ledger = result.get("ledger")
     if ledger:
@@ -458,11 +481,13 @@ def _stock_card_lines(
         if formal
         else f"政策结果（政策 {policy_id}，已批准）：无法判断"
     )
+    warning = dividend_warning_line(record)
     lines = [
         type_line(company_type),
         hint_line(),
         "",
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
+        *([warning] if warning else []),
         _market_bet_line(reverse, bank_without_inputs=bank_without_inputs),
         f"{label}",
         "",
@@ -532,6 +557,7 @@ def stock_card(
 
 __all__ = [
     "company_result",
+    "dividend_warning_line",
     "evaluate_stock",
     "limitation",
     "market_bet",

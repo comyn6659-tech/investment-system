@@ -272,12 +272,12 @@ def _ebitda(base: AnnualFinancials) -> float | None:
     return (ebit_base + _da(base)) if ebit_base is not None else None
 
 
-def _dividend_coverage(
+def _dividend_totals(
     history: FinancialHistory, book: DividendBook | None, base: AnnualFinancials, base_year: int,
     policy: EquityPolicy,
 ) -> tuple[float | None, float | None, list[int]]:
-    """R6：股息路线的 3 年分红覆盖条件（分红总额 ≤ 经营现金流 − 资本开支）。"""
-    coverage_window = int(policy.node("grade.dividend_coverage")["window_years"])
+    """近 3 年分红与（经营现金流 − 资本开支）合计：只用于卡片警示（条目五第 3 条）。"""
+    coverage_window = int(policy.node("reporting.dividend_warning")["window_years"])
     par = par_value(history, base_year)
     dividend_total = 0.0
     ocf_capex_total = 0.0
@@ -352,7 +352,7 @@ def extract_inputs(
         loss_years, loss_missing_10, loss_years_7, loss_missing_7,
     ) = _operating_windows(history, base_year, policy)
     ebitda = _ebitda(base)
-    dividend_3y_total, ocf_capex_3y_total, dividend_missing = _dividend_coverage(
+    dividend_3y_total, ocf_capex_3y_total, dividend_missing = _dividend_totals(
         history, book, base, base_year, policy,
     )
     notes = _extraction_notes(

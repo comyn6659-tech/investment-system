@@ -34,10 +34,11 @@ _REQUIRED_PARAMETERS = (
     "two_layer.profitability_value", "two_layer.growth_value",
     "two_layer.buy_line_growth_weight", "two_layer.far_value_share_max",
     "quality.cash", "quality.financial_subsidiary", "quality.leverage_guardrail",
-    "grade.A", "grade.B", "grade.C", "grade.dividend_coverage", "grade.threshold_distance",
+    "grade.A", "grade.B", "grade.C", "grade.approximation_impact", "grade.threshold_distance",
     "conclusion.candidate_buy_point", "conclusion.avoid", "conclusion.wait",
     "conclusion.undetermined", "sensitivity.discount_rate_delta",
     "sensitivity.competitive_years_delta", "reporting.base_year_anomaly",
+    "reporting.dividend_warning",
 )
 
 

@@ -131,8 +131,7 @@ _CONDITION_PLAIN = {
     "ocf_to_profit": "经营现金流与利润的匹配",
     "net_debt_to_ebitda": "有息负债水平",
     "approximation_impact": "近似项影响",
-    "dividend_coverage": "分红覆盖",
-    "route_not_evaluable": "这条路线资料不齐",
+    "route_not_evaluable": "缺少判断所需的业务资料",
 }
 
 
@@ -174,8 +173,9 @@ def _reversal_reason(record: dict[str, Any]) -> str:
             ) or {}
             group = match.get("group") or "周期行业"
             return (
-                f"明显周期企业：行业「{industry}」命中周期行业清单（{group}）；"
-                f"{category}路线首版未实现，按已批准政策改判为无法判断。"
+                f"强周期行业（{industry}），系统不对周期股定价"
+                f"（命中周期行业清单 {group}，{category}路线首版未实现）；"
+                "按已批准政策改判为无法判断。"
             )
         return f"{family}路线首版未实现（{category}）；按已批准政策改判为无法判断。"
     status = str(record.get("status") or "")

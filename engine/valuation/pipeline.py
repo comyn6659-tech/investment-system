@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Iterable
 
 from engine.data.financials_annual import FinancialHistory, load_annual_history, load_dividend_records
@@ -10,7 +11,7 @@ from engine.data.financials_dividends import build_dividend_book
 from engine.data.snapshot import Snapshot
 from engine.valuation import grading, guardrails
 from engine.valuation import reason_codes as rc
-from engine.valuation.approximations import approximations
+from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.company import CompanyInputs
 from engine.valuation.discount import build_discount, leverage_guardrail, leverage_ratio
 from engine.valuation.errors import PolicyModelError
@@ -21,7 +22,9 @@ from engine.valuation.policy import EquityPolicy
 from engine.valuation.record_inputs import (
     base_year_change, compute_selection_metrics, inputs_payload, price_fact, usable_number,
 )
-from engine.valuation.two_layer import normalized_nopat, sensitivities, two_layer_values
+from engine.valuation.two_layer import (
+    buy_line_value, normalized_nopat, sensitivities, two_layer_values,
+)
 
 
 def _base_record(
@@ -90,6 +93,37 @@ def _record_bridge(
     return bridge
 
 
+def _dividend_warning(policy: EquityPolicy, inputs: CompanyInputs) -> dict[str, Any] | None:
+    """分红超过经营现金流减资本开支：只做卡片警示，不再参与等级（条目五第 3 条）。"""
+    node = policy.node('reporting.dividend_warning')
+    dividends = inputs.dividend_3y_total
+    ocf_capex = inputs.ocf_capex_3y_total
+    if inputs.dividend_missing_years or dividends is None or ocf_capex is None:
+        return None
+    excess = dividends - ocf_capex
+    if excess <= 0:
+        return None
+    return {
+        'window_years': int(node['window_years']), 'dividends': dividends,
+        'ocf_minus_capex': ocf_capex, 'excess': excess,
+    }
+
+
+def _deduct_sensitivity(
+    rows: list[dict[str, Any]], deduction: float,
+) -> list[dict[str, Any]]:
+    """敏感度也按同一扣减额调整：它展示的是三档价值里的基准价。"""
+    if deduction <= 0:
+        return rows
+    return [
+        {**row, 'value_per_share': (
+            None if row.get('value_per_share') is None
+            else float(row['value_per_share']) - deduction
+        )}
+        for row in rows
+    ]
+
+
 def _model_values(
     policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
 ) -> Any:
@@ -150,25 +184,22 @@ def _run_policy_model(
             record, snapshot, name=name, industry=industry, reason=refusal.reason,
             status=refusal.status, reason_codes=refusal.reason_codes,
         )
-    values = two_layer.values
+    bridge = _record_bridge(policy, record, history, base_year)
+    approx = approximations(policy, inputs=inputs, base_value=two_layer.values['base'], bridge=bridge)
+    record['approximations'] = approx
+    values = deduct_from_values(two_layer.values, approx)
+    if values != two_layer.values:
+        two_layer = replace(two_layer, values=values, buy_line=buy_line_value(policy, values))
     record['two_layer'] = two_layer.to_dict()
     record['values'] = values
-    bridge = _record_bridge(policy, record, history, base_year)
-    approx = approximations(policy, inputs=inputs, base_value=values['base'], bridge=bridge)
-    record['approximations'] = approx
+    record['dividend_warning'] = _dividend_warning(policy, inputs)
     grade = grading.evaluate_grade(
-        policy, inputs=inputs, base_value=values['base'],
-        approximation_total_per_share=approx['total_impact_per_share'],
-        approximation_unquantified=tuple(approx['unquantified']),
-        model_id=record['route'].get('primary_model'),
+        policy, inputs=inputs, approximation_unquantified=tuple(approx['unquantified']),
     )
     reason_codes: list[str] = []
     grade, status, status_reason = guardrails.apply_guardrails(
         policy, grade=grade, status='complete', status_reason='政策模型完整执行',
         reason_codes=reason_codes, leverage=leverage, values=values,
-        route_conclusions=[
-            reason.get('conclusion') for reason in record['route'].get('reasons') or []
-        ],
         far_value_share=two_layer.far_value_share,
         revenue_yoy=revenue_yoy, profit_yoy=profit_yoy,
     )
@@ -177,7 +208,10 @@ def _run_policy_model(
     _conclusion_record(
         policy, record, grade=grade, status=status, price=price['value'], values=values,
     )
-    record['sensitivity'] = sensitivities(policy, inputs, discount, pools)
+    record['sensitivity'] = _deduct_sensitivity(
+        sensitivities(policy, inputs, discount, pools),
+        float(approx['counted_total_per_share'] or 0.0),
+    )
     record['status'] = status
     record['status_reason'] = status_reason
     return record

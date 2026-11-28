@@ -53,9 +53,6 @@ MODEL_CROSS_CHECK_ONLY = _register(
 LEVERAGE_GUARDRAIL_EXCEEDED = _register(
     "LEVERAGE_GUARDRAIL_EXCEEDED", "model",
     "账面有息负债占比超过政策护栏，研究价值仅供参考，不给正式结论")
-ROUTE_DEFAULTED_GENERIC = _register(
-    "ROUTE_DEFAULTED_GENERIC", "model",
-    "适用性规则没有选中、按机制默认路线试算：研究价值不用于结论")
 FAR_VALUE_SHARE_GUARDRAIL = _register(
     "FAR_VALUE_SHARE_GUARDRAIL", "model",
     "五年以后的价值占企业价值达到政策上限：远期假设主导，研究价值不用于结论")
@@ -90,6 +87,6 @@ __all__ = [
     "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE", "MISSING_POLICY_FIELD",
     "MODEL_CROSS_CHECK_ONLY", "MODEL_FAMILY_NOT_IMPLEMENTED", "MODEL_NOT_APPLICABLE_TO_BANK",
     "NORMALIZED_PROFIT_NONPOSITIVE", "PESSIMISTIC_VALUE_NONPOSITIVE", "POLICY_GRADE_C",
-    "POLICY_STATUS_PARTIAL", "ROUTE_DEFAULTED_GENERIC", "ReasonCode", "STALE_FINANCIALS",
-    "STALE_PRICE", "describe", "get",
+    "POLICY_STATUS_PARTIAL", "ReasonCode", "STALE_FINANCIALS", "STALE_PRICE", "describe",
+    "get",
 ]

@@ -300,7 +300,7 @@ def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
     assert reversal["reason_codes"] == [
         "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
     ]
-    assert "明显周期" in reversal["reason"]
+    assert "强周期行业" in reversal["reason"] and "系统不对周期股定价" in reversal["reason"]
     assert ledger.check() == []
 
     again = append_evaluation(ledger, _undetermined(), policy=POLICY, analysis_date="2026-11-13")

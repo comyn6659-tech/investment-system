@@ -73,46 +73,17 @@ def _missing_note(missing: tuple[int, ...]) -> str:
     return "窗口内缺少年份：" + "、".join(str(y) for y in missing)
 
 
-def _approx_condition(
-    limit: float, *, approx_pct: float | None, total: float | None, unquantified: tuple[str, ...],
-) -> Condition:
+def _approx_condition(unquantified: tuple[str, ...]) -> Condition:
+    """近似项条件只统计无法量化的项目：可量化的已直接从三档价值扣减（条目五）。"""
+    required = "没有无法量化的近似项"
     if unquantified:
         return Condition(
-            "approximation_impact", f"< 每股价值 {limit:.0%}", None, False,
-            "存在无法量化的「计入等级」近似项：" + "、".join(unquantified),
-        )
-    if approx_pct is None:
-        return Condition(
-            "approximation_impact", f"< 每股价值 {limit:.0%}", None, False, "没有可用的每股价值"
+            "approximation_impact", required, None, False,
+            "存在无法量化的计入项：" + "、".join(unquantified),
         )
     return Condition(
-        "approximation_impact", f"< 每股价值 {limit:.0%}", approx_pct, approx_pct < limit,
-        f"计入等级的近似项合计 {total:,.2f} 元/股",
-        distance=_relative_distance(approx_pct, limit, upper=True),
-    )
-
-
-def _coverage_condition(
-    inputs: CompanyInputs, dividend_node: dict[str, Any], *, applies: bool,
-) -> Condition | None:
-    if not applies:
-        return None
-    window = dividend_node["window_years"]
-    required = f"近 {window} 年现金分红合计 ≤（经营现金流 − 资本开支）合计"
-    if inputs.dividend_missing_years:
-        return Condition(
-            "dividend_coverage", required, None, False,
-            _missing_note(inputs.dividend_missing_years),
-        )
-    assert inputs.dividend_3y_total is not None and inputs.ocf_capex_3y_total is not None
-    gap = inputs.ocf_capex_3y_total - inputs.dividend_3y_total
-    base = abs(inputs.ocf_capex_3y_total) if inputs.ocf_capex_3y_total else None
-    return Condition(
-        "dividend_coverage", required,
-        {"dividends": inputs.dividend_3y_total, "ocf_minus_capex": inputs.ocf_capex_3y_total, "gap": gap},
-        gap >= 0 and not inputs.dividend_missing_years,
-        "分红总额与（经营现金流 − 资本开支）均按同一 3 个财年合计",
-        distance=(gap / base) if base else None,
+        "approximation_impact", required, None, True,
+        "可量化的近似项已从三档价值扣减；没有无法量化的项目",
     )
 
 
@@ -120,13 +91,11 @@ def _common_conditions(
     node: dict[str, Any], inputs: CompanyInputs, *,
     loss_years: int, missing: tuple[int, ...], label: str,
     ocf_ratio: float | None, leverage: float | None,
-    approx_pct: float | None, approximation_total_per_share: float | None,
-    approximation_unquantified: tuple[str, ...], dividend_node: dict[str, Any],
-    coverage_applies: bool,
+    approximation_unquantified: tuple[str, ...],
 ) -> tuple[Condition, ...]:
-    """A/B 两级共用的条件清单：可得财年、亏损、现金转化、杠杆、近似项与分红覆盖。"""
+    """A/B 两级共用的条件清单：可得财年、亏损、现金转化、杠杆与无法量化的近似项。"""
     minimum_years = node.get("min_available_fiscal_years", node["lookback_fiscal_years"])
-    items: list[Condition] = [
+    return (
         Condition(
             "available_fiscal_years", f">= {minimum_years}", inputs.available_years,
             inputs.available_years >= minimum_years,
@@ -156,15 +125,8 @@ def _common_conditions(
             "（有息负债 − 可抵扣现金）/ EBITDA，净口径",
             distance=_relative_distance(leverage, float(node["net_debt_to_ebitda_max"]), upper=True),
         ),
-        _approx_condition(
-            node["approximation_impact_max"], approx_pct=approx_pct,
-            total=approximation_total_per_share, unquantified=approximation_unquantified,
-        ),
-    ]
-    coverage = _coverage_condition(inputs, dividend_node, applies=coverage_applies)
-    if coverage is not None:
-        items.append(coverage)
-    return tuple(items)
+        _approx_condition(approximation_unquantified),
+    )
 
 
 def _nearest(
@@ -186,24 +148,16 @@ def _nearest(
 
 
 def evaluate_grade(
-    policy: EquityPolicy, *, inputs: CompanyInputs, base_value: float | None,
-    approximation_total_per_share: float | None,
-    approximation_unquantified: tuple[str, ...] = (), model_id: str | None = None,
+    policy: EquityPolicy, *, inputs: CompanyInputs,
+    approximation_unquantified: tuple[str, ...] = (),
 ) -> GradeResult:
+    """A/B/C 等级：近似项只统计无法量化的项目，可量化的已从三档价值扣减。"""
     a = policy.node("grade.A")
     b = policy.node("grade.B")
     notes: list[str] = []
-    approx_pct = (
-        approximation_total_per_share / base_value
-        if base_value and approximation_total_per_share is not None else None
-    )
-    dividend_node = policy.node("grade.dividend_coverage")
-    coverage_applies = model_id in set(dividend_node.get("applies_to") or ())
     shared = dict(
-        ocf_ratio=_ocf_ratio(inputs), leverage=_net_debt_ebitda(inputs), approx_pct=approx_pct,
-        approximation_total_per_share=approximation_total_per_share,
-        approximation_unquantified=approximation_unquantified, dividend_node=dividend_node,
-        coverage_applies=coverage_applies,
+        ocf_ratio=_ocf_ratio(inputs), leverage=_net_debt_ebitda(inputs),
+        approximation_unquantified=approximation_unquantified,
     )
     conditions_a = _common_conditions(
         a, inputs, loss_years=inputs.loss_years, missing=inputs.loss_missing_10, label="A", **shared,
