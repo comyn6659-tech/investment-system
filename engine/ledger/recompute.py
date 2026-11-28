@@ -18,7 +18,7 @@ from engine.valuation.pipeline import evaluate_company
 from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.3.json"
 BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
@@ -286,7 +286,11 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
         return _not_recomputable(record, "只读：v2.1 代码已按股东 11-25 决定删除，不再复算")
     if policy_version == "equity-policy-v1.1":
         return _not_recomputable(record, "只读：v1.1 个股代码已按 v1.2 替换删除，不再复算")
+    if policy_version == "equity-policy-v1.2":
+        return _not_recomputable(record, "只读：v1.2 个股代码已按 v1.3 替换删除，不再复算")
     if policy_version == "bank-valuation-v2.2":
+        return _not_recomputable(record, "只读：v2.2 银行代码已按 v2.3 替换删除，不再复算")
+    if policy_version == "bank-valuation-v2.3":
         if trace:
             _batch, error = _verify_trace(record, trace)
             if error:

@@ -15,7 +15,7 @@ from engine.valuation import reason_codes as rc
 EVIDENCE_SCHEMA_VERSION = "business-evidence/1"
 POLICY_VERSION = "model-applicability/1"
 ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_LIST_PATH = ROOT / "data" / "policies" / "cyclical-industries-v1.json"
+DEFAULT_LIST_PATH = ROOT / "data" / "policies" / "cyclical-industries-v2.json"
 
 
 class EvidenceError(RuntimeError):
@@ -163,7 +163,7 @@ def _load(path: str) -> dict[str, Any]:
     if not node.exists():
         raise CyclicalListError(f"周期行业清单不存在：{node}")
     payload = json.loads(node.read_text(encoding="utf-8"))
-    if payload.get("schema_version") != "cyclical-industry-list/1":
+    if payload.get("schema_version") != "cyclical-industry-list/2":
         raise CyclicalListError(f"周期行业清单 schema 不合法：{payload.get('schema_version')!r}")
     if not payload.get("groups"):
         raise CyclicalListError("周期行业清单缺少 groups")
@@ -206,7 +206,7 @@ SELECTION_POLICY: dict[str, Any] = {
     "status": "research_candidate_pending_approval",
     "revenue_volatility_cyclical": 0.08,
     "revenue_drawdown_cyclical": 0.15,
-    "cyclical_list_id": "cyclical-industries-v1",
+    "cyclical_list_id": "cyclical-industries-v2",
     "cyclical_industries": [
         "煤炭", "钢铁", "有色", "化工", "航运", "港口", "房地产", "水泥",
         "建材", "工程机械", "养殖", "石油", "航空",
@@ -217,7 +217,7 @@ SELECTION_POLICY: dict[str, Any] = {
     "notes": [
         "阈值是研究起点，不是已批准政策；提高或降低门槛会改变主模型但不改变已算出的价值。",
         "判定只读业务证据与经营指标，不读当前股价。",
-        "行业线索自 2026-11-13 起来自版本化清单 data/policies/cyclical-industries-v1.json"
+        "行业线索自 2026-11-28 起来自版本化清单 data/policies/cyclical-industries-v2.json"
         "（依据申万行业分类 2021 版）；清单只补全线索，不改变阈值。",
     ],
 }

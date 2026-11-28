@@ -16,10 +16,10 @@ def project_root() -> Path:
 
 @pytest.fixture(scope="session")
 def policy(project_root):
-    """已批准个股政策（equity-policy-v1.2），估值与账本测试共用。"""
+    """待审查个股政策（equity-policy-v1.3），估值与账本测试共用。"""
     from engine.valuation.policy import load_policy
 
-    return load_policy(project_root / "data" / "policies" / "equity-policy-v1.2.json")
+    return load_policy(project_root / "data" / "policies" / "equity-policy-v1.3.json")
 
 
 # --- 问答服务：每个测试文件共用一个（232 家口径，重建一次约 1 秒） -----------

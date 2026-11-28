@@ -53,6 +53,10 @@ def inputs_payload(inputs: CompanyInputs) -> dict[str, Any]:
         'ocf_capex_3y_total': inputs.ocf_capex_3y_total,
         'dividend_missing_years': list(inputs.dividend_missing_years),
         'available_years': inputs.available_years, 'ebitda': inputs.ebitda,
+        'ebit_margin_ttm': inputs.ebit_margin_ttm,
+        'ytd_revenue_yoy': inputs.ytd_revenue_yoy, 'ytd_profit_yoy': inputs.ytd_profit_yoy,
+        'operating_occupation': inputs.operating_occupation,
+        'operating_fields_missing': inputs.operating_fields_missing,
         'notes': list(inputs.notes),
     }
 

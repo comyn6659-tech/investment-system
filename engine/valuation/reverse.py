@@ -1,61 +1,40 @@
-"""反向估值：按现价反推市场默认的竞争优势期（非银行）。
+"""反向估值「市场在赌什么」：用正式两层模型反解竞争优势期（非银行）。
 
-出处：Mauboussin & Rappaport《Expectations Investing》的市场隐含竞争优势期（CAP）公式
-价值 ＝ 盈利 ÷ 资金成本 ＋ 每年新投入 ×（回报率 − 资金成本）× N ÷ [资金成本 ×（1＋资金成本）]。
-本模块按股权口径反解 N。这里只算数、只报缺了哪项，不排卡片文字，也不改任何结论、
-买点与账本。银行的「市场隐含 ROE」在 engine/valuation/bank.py 里算（草案修订 3）。
+v1.3（审查 2-2）：不再用 Mauboussin & Rappaport 的 CAP 老公式，而是把正式模型的
+同一个 NOPAT₀、WACC、ROIC₀、g₀ 与回落方式原样搬过来，只把竞争优势期 N 当未知数，
+反解「现价相当于高回报还能维持几年」（0–60 年，按整年）。
+
+这里只算数、只报缺了哪项，不排卡片文字，也不改任何结论、买点与账本；
+银行的市场隐含 ROE 在 engine/valuation/bank.py 里算。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from statistics import fmean
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping
 
-from engine.data.financials_annual import FinancialHistory, load_annual_history
+from engine.data.financials_annual import load_annual_history
 from engine.valuation.numbers import to_float
+from engine.valuation.two_layer import ParentAllocation, value_chain
 
-# 展示口径（任务清单 T10）：N 超过 50 年只写「超过 50 年」；ROE 最多回看 10 年、至少 5 年。
-CAP_YEARS_DISPLAY_MAX = 50.0
+MAX_YEARS = 60
 ROE_LOOKBACK_YEARS = 10
 ROE_MIN_YEARS = 5
-EARNINGS_YEARS = 3
 
 
-@dataclass(frozen=True)
-class CapCalculation:
-    """公式结果；status 见 `cap_years`。"""
-
-    status: str
-    years: float | None = None
-    zero_growth_value: float | None = None
-
-
-def cap_years(
-    *, earnings: float | None, cost_of_equity: float | None, roe: float | None,
-    investment: float | None, market_cap: float | None,
-) -> CapCalculation:
-    """按 CAP 公式反解隐含竞争优势期；不满足公式条件时只回状态，不抛异常。
-
-    status：computed（正常）／over_cap（超过展示上限）／below_zero_growth
-    （总市值不高于零增长价值）／roe_not_above_cost（回报不高于资金成本）／not_computed。
-    """
-    values = (earnings, cost_of_equity, roe, investment, market_cap)
-    if any(value is None for value in values):
-        return CapCalculation("not_computed")
-    if earnings <= 0 or investment <= 0 or cost_of_equity <= 0:
-        return CapCalculation("not_computed")
-    zero_growth_value = earnings / cost_of_equity
-    if market_cap <= zero_growth_value:
-        return CapCalculation("below_zero_growth", None, zero_growth_value)
-    if roe <= cost_of_equity:
-        return CapCalculation("roe_not_above_cost", None, zero_growth_value)
-    years = (
-        (market_cap - zero_growth_value) * cost_of_equity * (1.0 + cost_of_equity)
-        / (investment * (roe - cost_of_equity))
-    )
-    status = "over_cap" if years > CAP_YEARS_DISPLAY_MAX else "computed"
-    return CapCalculation(status, years, zero_growth_value)
+def qualified_years(
+    roe_rows: tuple[tuple[int, float], ...], threshold: float,
+) -> int | None:
+    """最近连续 M 年 ROE ≥ 门槛（只看已有且连续的年报）。"""
+    if not roe_rows:
+        return None
+    streak = 0
+    for _year, roe in sorted(roe_rows, reverse=True):
+        if roe < threshold:
+            break
+        streak += 1
+    return streak
 
 
 @dataclass(frozen=True)
@@ -63,210 +42,152 @@ class ImpliedCap:
     """一家非银行公司的反推结果与用到的每个数；missing 非空时不计算。"""
 
     status: str
-    years: float | None = None
-    missing: tuple[str, ...] = ()
-    earnings: float | None = None
-    earnings_rows: tuple[tuple[int, float], ...] = ()
-    roe: float | None = None
-    roe_rows: tuple[tuple[int, float], ...] = ()
-    payout: float | None = None
-    payout_years: tuple[int, ...] = ()
-    investment: float | None = None
-    market_cap: float | None = None
-    zero_growth_value: float | None = None
+    years: int | None = None
+    current_years: int | None = None
+    value_zero: float | None = None
+    value_at_max: float | None = None
     price: float | None = None
-    price_date: str | None = None
-    shares: float | None = None
-    cost_of_equity: float | None = None
+    wacc: float | None = None
+    roic_start: float | None = None
+    growth_start: float | None = None
+    terminal_growth: float | None = None
+    nopat0: float | None = None
+    deduction: float | None = None
+    missing: tuple[str, ...] = ()
     qualified_years: int | None = None
     roe_threshold: float | None = None
+    average_roe: float | None = None
+    roe_rows: tuple[tuple[int, float], ...] = ()
 
 
-def _base_year(record: Mapping[str, Any], history: FinancialHistory | None) -> int | None:
-    """基准财年：优先用估值记录里的基准年，没有就用最新年报年。"""
-    year = record.get("base_year")
-    if isinstance(year, int):
-        return year
-    latest = history.latest if history is not None else None
-    return latest.fiscal_year if latest is not None else None
-
-
-def _earnings_rows(
-    history: FinancialHistory, base_year: int,
-) -> tuple[tuple[tuple[int, float], ...], tuple[int, ...]]:
-    """最近 3 个财年的归母净利润；返回（年与值，缺失年份）。"""
-    rows: list[tuple[int, float]] = []
-    missing: list[int] = []
-    for offset in range(EARNINGS_YEARS):
-        year = base_year - offset
-        annual = history.year(year)
-        profit = annual.number("net_profit_parent") if annual is not None else None
-        if profit is None:
-            missing.append(year)
-            continue
-        rows.append((year, profit))
-    return tuple(rows), tuple(missing)
-
-
-def _roe_rows(
-    history: FinancialHistory, base_year: int,
-) -> tuple[tuple[int, float], ...]:
-    """近 10 年逐年 ROE ＝ 归母净利润 ÷ 平均归母净资产（与三池口径一致）。"""
+def _history_roe_rows(snapshot: Any, base_year: int | None) -> tuple[tuple[int, float], ...]:
+    """近 10 年平均 ROE（归母净利润 ÷ 归母净资产）与连续达标年数用的逐年值。"""
+    if snapshot is None or base_year is None:
+        return ()
+    history = load_annual_history(snapshot)
     rows: list[tuple[int, float]] = []
     for offset in range(ROE_LOOKBACK_YEARS):
-        year = base_year - offset
-        annual = history.year(year)
-        previous = history.year(year - 1)
-        if annual is None or previous is None:
+        annual = history.year(base_year - offset)
+        if annual is None:
             continue
         profit = annual.number("net_profit_parent")
         equity = annual.number("equity_parent")
-        prior = previous.number("equity_parent")
-        if profit is None or equity is None or prior is None:
+        if profit is None or equity is None or equity <= 0:
             continue
-        average = (equity + prior) / 2.0
-        if average <= 0:
-            continue
-        rows.append((year, profit / average))
+        rows.append((base_year - offset, profit / equity))
     return tuple(rows)
 
 
-def qualified_years(roe_rows: Sequence[tuple[int, float]], threshold: float) -> int:
-    """从最近一个财年往回数连续达到门槛的年数（行按财年降序）。"""
-    count = 0
-    for _year, roe in roe_rows:
-        if roe < threshold:
-            break
-        count += 1
-    return count
+def _per_share(
+    nopat0: float, *, wacc: float, roic0: float, growth0: float, years: int,
+    terminal_growth: float, parent: ParentAllocation, deduction: float,
+) -> float:
+    chain = value_chain(
+        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
+        terminal_growth=terminal_growth,
+    )
+    return parent.per_share(chain.enterprise_value) - deduction
 
 
-def _payout_missing(inputs: Mapping[str, Any], payout: float | None) -> list[str]:
-    """近 3 年平均分红率可用吗：缺年份就写缺哪几年，没有记录就写没有。"""
-    years = tuple(inputs.get("payout_years") or ())
-    missing_years = tuple(inputs.get("payout_missing_years") or ())
-    if payout is None or not years:
-        return [f"没有近 {EARNINGS_YEARS} 年年度分红记录"]
-    if missing_years or len(years) < EARNINGS_YEARS:
-        return [f"近 {EARNINGS_YEARS} 年平均分红率缺 {_join_years(missing_years)}"]
-    return []
+def _parent_from_record(record: Mapping[str, Any]) -> ParentAllocation | None:
+    """从记录的两层价值桥接块还原母公司分摊口径。"""
+    bridge = ((record.get("two_layer") or {}).get("bridge")) or {}
+    shares = to_float(bridge.get("shares"))
+    cash = to_float(bridge.get("available_cash"))
+    debt = to_float(bridge.get("debt"))
+    if shares is None or cash is None or debt is None:
+        return None
+    from engine.valuation.model import EquityBridge
+
+    return ParentAllocation(
+        bridge=EquityBridge(debt=debt, cash=cash, shares=shares),
+        profit_share=to_float(bridge.get("parent_profit_share")),
+        minority_equity=to_float(bridge.get("minority_equity")) or 0.0,
+    )
 
 
-def _join_years(years: Iterable[Any]) -> str:
-    return "、".join(str(year) for year in years) if years else "年份"
-
-
-def _missing_inputs(
-    *, earnings_missing: Sequence[int], roe: float | None, roe_rows: Sequence[tuple[int, float]],
-    inputs: Mapping[str, Any], payout: float | None, cost_of_equity: float | None,
-    price: float | None, shares: float | None, earnings: float | None,
-    investment: float | None,
-) -> list[str]:
-    """凑不齐公式要的数时逐项写清缺什么，不做默认填充。"""
+def _missing(record: Mapping[str, Any], price: float | None) -> list[str]:
+    two = record.get("two_layer") or {}
     missing: list[str] = []
-    if earnings_missing:
-        missing.append(f"近 {EARNINGS_YEARS} 年归母净利润缺 {_join_years(earnings_missing)}")
-    if roe is None and not roe_rows:
-        missing.append(
-            f"近 {ROE_LOOKBACK_YEARS} 年平均 ROE 无法计算（年报缺归母净利润或归母净资产）"
-        )
-    elif roe is None:
-        missing.append(
-            f"近 {ROE_LOOKBACK_YEARS} 年平均 ROE 只有 {len(roe_rows)} 年可算"
-            f"（至少 {ROE_MIN_YEARS} 年）"
-        )
-    missing += _payout_missing(inputs, payout)
-    if cost_of_equity is None:
-        missing.append("股权成本未算出（估值政策模型未执行）")
-    elif cost_of_equity <= 0:
-        missing.append("股权成本不为正")
+    for key, label in (
+        ("wacc", "资金成本"), ("terminal_growth", "终值增长"),
+        ("normalized_nopat", "正常化经营利润"), ("roic_start", "起始回报"),
+        ("growth_start", "起始增速"), ("competitive_years", "竞争优势期"),
+    ):
+        if two.get(key) is None:
+            missing.append(label)
+    if (two.get("bridge") or {}).get("shares") in (None, ""):
+        missing.append("总股本")
     if price is None:
         missing.append("现价")
-    if shares is None:
-        missing.append("总股本")
-    if earnings is not None and earnings <= 0:
-        missing.append("近 3 年归母净利润平均为负")
-    elif investment is not None and investment <= 0:
-        missing.append(f"近 3 年平均分红率 {payout:.1%}，没有留存新投入")
     return missing
 
 
 def equity_reverse(
-    record: Mapping[str, Any],
-    snapshot: Any,
-    *,
-    in_pool: bool,
-    roe_threshold: float | None,
+    record: Mapping[str, Any], snapshot: Any, *, in_pool: bool, roe_threshold: float | None,
 ) -> ImpliedCap:
-    """非银行：从估值记录与快照凑齐 CAP 公式要的数，再按现价反推 N。
-
-    in_pool 指在好公司池或稳定收息池（M 只在池内显示，池外只说明没有连续达标记录）；
-    roe_threshold 是规则文件里的单年 ROE 门槛（15%），只在池内使用。
-    """
-    history = load_annual_history(snapshot) if snapshot is not None else None
-    base_year = _base_year(record, history)
-    if history is None or base_year is None:
-        return ImpliedCap(status="not_computed", missing=("没有可用的年报数据",))
+    """反解「现价相当于高回报还能维持几年」；不满足条件时只回状态与原因。"""
+    price = to_float(record.get("price"))
+    missing = _missing(record, price)
+    if missing:
+        return ImpliedCap(status="not_computed", price=price, missing=tuple(missing))
+    two = record.get("two_layer") or {}
     inputs = record.get("inputs") or {}
-    discount = record.get("discount") or {}
-    earnings_rows, earnings_missing = _earnings_rows(history, base_year)
-    roe_rows = _roe_rows(history, base_year)
-    earnings = (
-        fmean(value for _year, value in earnings_rows)
-        if len(earnings_rows) == EARNINGS_YEARS
+    parent = _parent_from_record(record)
+    if parent is None:
+        return ImpliedCap(status="not_computed", price=price, missing=("两层价值的桥接数据",))
+    nopat0 = float(two["normalized_nopat"])
+    wacc = float(two["wacc"])
+    roic0 = float(two["roic_start"])
+    growth0 = float(two["growth_start"])
+    terminal_growth = float(two["terminal_growth"])
+    current_years = int(two["competitive_years"])
+    deduction = float((record.get("approximations") or {}).get("counted_total_per_share") or 0.0)
+    base_year = record.get("base_year")
+    roe_rows = _history_roe_rows(snapshot, int(base_year) if base_year is not None else None)
+    average_roe = fmean(value for _year, value in roe_rows) if len(roe_rows) >= ROE_MIN_YEARS else None
+    streak = (
+        qualified_years(roe_rows, float(roe_threshold))
+        if in_pool and roe_threshold is not None and roe_rows
         else None
     )
-    roe = fmean(value for _year, value in roe_rows) if len(roe_rows) >= ROE_MIN_YEARS else None
-    payout = to_float(inputs.get("payout"))
-    price = to_float(record.get("price"))
-    shares = to_float(record.get("shares"))
-    cost_of_equity = to_float(discount.get("cost_of_equity"))
-    investment = earnings * (1.0 - payout) if earnings is not None and payout is not None else None
-    market_cap = price * shares if price is not None and shares is not None else None
-    missing = _missing_inputs(
-        earnings_missing=earnings_missing, roe=roe, roe_rows=roe_rows, inputs=inputs,
-        payout=payout, cost_of_equity=cost_of_equity, price=price, shares=shares,
-        earnings=earnings, investment=investment,
-    )
-    calculation = (
-        cap_years(
-            earnings=earnings, cost_of_equity=cost_of_equity, roe=roe,
-            investment=investment, market_cap=market_cap,
-        )
-        if not missing
-        else CapCalculation("not_computed")
-    )
-    return ImpliedCap(
-        status="not_computed" if missing else calculation.status,
-        years=calculation.years,
-        missing=tuple(missing),
-        earnings=earnings,
-        earnings_rows=earnings_rows,
-        roe=roe,
-        roe_rows=roe_rows,
-        payout=payout,
-        payout_years=tuple(int(year) for year in inputs.get("payout_years") or ()),
-        investment=investment,
-        market_cap=market_cap,
-        zero_growth_value=calculation.zero_growth_value,
-        price=price,
-        price_date=str(record.get("price_as_of") or "") or None,
-        shares=shares,
-        cost_of_equity=cost_of_equity,
-        qualified_years=(
-            qualified_years(roe_rows, float(roe_threshold))
-            if in_pool and roe_threshold is not None and roe_rows
-            else None
-        ),
+    common = dict(
+        price=price, wacc=wacc, roic_start=roic0, growth_start=growth0,
+        terminal_growth=terminal_growth, nopat0=nopat0,
+        deduction=deduction, current_years=current_years, qualified_years=streak,
         roe_threshold=float(roe_threshold) if in_pool and roe_threshold is not None else None,
+        average_roe=average_roe, roe_rows=roe_rows,
+    )
+    value_zero = _per_share(
+        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=0,
+        terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+    )
+    if roic0 <= wacc:
+        return ImpliedCap(status="roe_not_above_cost", value_zero=value_zero, **common)
+    if price <= value_zero:
+        return ImpliedCap(status="below_zero_growth", value_zero=value_zero, **common)
+    value_max = _per_share(
+        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=MAX_YEARS,
+        terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+    )
+    if value_max < price:
+        return ImpliedCap(
+            status="over_model", value_zero=value_zero, value_at_max=value_max, **common,
+        )
+    low, high = 0, MAX_YEARS
+    while high - low > 1:
+        middle = (low + high) // 2
+        value = _per_share(
+            nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=middle,
+            terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+        )
+        if value < price:
+            low = middle
+        else:
+            high = middle
+    return ImpliedCap(
+        status="computed", years=high, value_zero=value_zero, value_at_max=value_max, **common,
     )
 
 
-__all__ = [
-    "CAP_YEARS_DISPLAY_MAX",
-    "CapCalculation",
-    "ImpliedCap",
-    "cap_years",
-    "equity_reverse",
-    "qualified_years",
-]
+__all__ = ["ImpliedCap", "MAX_YEARS", "equity_reverse", "qualified_years"]

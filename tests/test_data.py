@@ -446,17 +446,18 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v22_approved_and_ask_gives_formal_conclusion(project_root):
-    """v2.2 于 2026-11-27 批准生效：问答给银行正式结论，并展示三档价值与买点线。"""
-    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.2.json").read_text(encoding="utf-8"))
-    assert policy["status"] == "approved" and policy["approved"] is True
+def test_bank_valuation_v23_pending_review_still_shows_numbers(project_root):
+    """v2.3 待独立审查：问答照常算并展示数字与结论，但卡片标待审查、不写正式账本。"""
+    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.3.json").read_text(encoding="utf-8"))
+    assert policy["status"] == "pending_review" and policy["approved"] is False
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     payload = json.loads(run.stdout)
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-    assert "银行专用估值政策 v2.2，已批准" in payload["markdown"]
+    assert payload["data"]["ledger"]["status"] in ("skipped", "error", None) or payload["data"]["ledger"] is None
+    assert "银行专用估值政策 v2.3" in payload["markdown"] and "待审查" in payload["markdown"]
     for term in ("三档价值", "距买点线", "敏感度（基准价值）", "市场在赌什么", "正常化"):
         assert term in payload["markdown"], term
 
@@ -485,7 +486,8 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
     assert "data/income-pool/snapshot-" in ASK_OWNERSHIP.as_posix()
     assert CACHE_MARKERS[0] not in ASK_OWNERSHIP.as_posix()
     required = [ASK_OWNERSHIP] + [project_root / relative for relative in (
-        "data/policies/equity-policy-v1.2.json", "data/policies/cyclical-industries-v1.json",
+        "data/policies/equity-policy-v1.3.json", "data/policies/bank-valuation-v2.3.json",
+        "data/policies/cyclical-industries-v2.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
         "data/ledger/update-log.jsonl",
         "data/pool-valuation/live/manifest.json", "data/ask/aliases.json")]

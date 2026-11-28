@@ -139,7 +139,7 @@ def _change_entry(item: dict[str, Any], *, today: str) -> dict[str, Any]:
             "old": item["old"],
             "new": item["new"],
             "outcome": outcome,
-            "policy": "equity-policy-v1.2 / bank-valuation-v2.2",
+            "policy": "equity-policy-v1.3 / bank-valuation-v2.3",
         },
     }
 
@@ -154,21 +154,26 @@ def _recheck_latest(
     ledger_path: Path,
     bank_codes: Collection[str],
     bank_formal: bool,
+    equity_formal: bool,
     pool_sets: Mapping[str, set[str]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """逐家重跑正式结论；返回（结论变化的公司、出错的公司、跳过的银行）。
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
+    """逐家重跑正式结论；返回（结论变化的公司、出错的公司、跳过的银行、跳过的个股）。
 
-    银行估值政策未批准时，银行正式结论不重跑、不写账本，只在结果里记原因。
+    规则文件未批准时，对应正式结论不重跑、不写账本，只在结果里记原因。
     """
     banks = set(bank_codes)
     changes: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     skipped_banks: list[str] = []
+    skipped_equity: list[str] = []
     for _instrument, record in sorted(latest.items()):
         code = str(record.get("code") or "").zfill(6)
         old = str(record.get("conclusion") or "")
         if code in banks and not bank_formal:
             skipped_banks.append(code)
+            continue
+        if code not in banks and not equity_formal:
+            skipped_equity.append(code)
             continue
         try:
             if code in banks:
@@ -193,7 +198,7 @@ def _recheck_latest(
             continue
         item["name"] = market.batch.name_for(code)
         changes.append(item)
-    return changes, errors, skipped_banks
+    return changes, errors, skipped_banks, skipped_equity
 
 
 def refresh_conclusions(
@@ -219,16 +224,19 @@ def refresh_conclusions(
     if not latest:
         return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
     bank_formal = bank_formal_enabled()
+    equity_policy = load_equity_policy(POLICY_PATH)
+    equity_formal = equity_policy.status == "approved" and equity_policy.approved
     pool_sets = effective_sets(store=store)
-    changes, errors, skipped_banks = _recheck_latest(
+    changes, errors, skipped_banks, skipped_equity = _recheck_latest(
         latest,
         market=market,
-        policy=load_equity_policy(POLICY_PATH),
+        policy=equity_policy,
         macro=load_macro_series(MACRO_PATH),
         analysis_date=analysis_date,
         ledger_path=ledger_path,
         bank_codes=bank_codes,
         bank_formal=bank_formal,
+        equity_formal=equity_formal,
         pool_sets=pool_sets,
     )
 
@@ -269,6 +277,13 @@ def refresh_conclusions(
             "count": len(skipped_banks),
             "codes": skipped_banks,
             "reason": "" if bank_formal else BANK_FORMAL_PAUSED_REASON,
+        },
+        "equity_skipped": {
+            "count": len(skipped_equity),
+            "codes": skipped_equity,
+            "reason": "" if equity_formal else (
+                "个股规则待独立审查（v1.3）：不重跑、不写正式账本"
+            ),
         },
         "errors": errors,
         "added_changes": added_changes,

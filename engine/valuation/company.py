@@ -26,6 +26,11 @@ class CompanyInputs:
     dividend_3y_total: float | None = None; ocf_capex_3y_total: float | None = None
     dividend_missing_years: tuple[int, ...] = (); payout_missing_years: tuple[int, ...] = ()
     interest_missing: bool = False
+    ebit_margin_ttm: float | None = None
+    ytd_revenue_yoy: float | None = None
+    ytd_profit_yoy: float | None = None
+    operating_occupation: float | None = None
+    operating_fields_missing: bool = False
 
 
 __all__ = ["CompanyInputs"]

@@ -89,7 +89,7 @@ class TwoLayerValues:
     values: dict[str, float]
     growth_value: float
     buy_line: float
-    far_value_share: float | None
+    growth_value_share: float | None
     notes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -105,7 +105,7 @@ class TwoLayerValues:
                 ("optimistic", self.optimistic),
             )},
             "values": dict(self.values), "growth_value": self.growth_value,
-            "buy_line": self.buy_line, "far_value_share": self.far_value_share,
+            "buy_line": self.buy_line, "growth_value_share": self.growth_value_share,
             "notes": list(self.notes),
         }
 
@@ -161,8 +161,14 @@ def growth_inputs(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, f
     if inputs.revenue_cagr5 is None:
         growth0 = 0.0
         notes.append("缺近 5 年营业收入：起始增速按 0")
-    else:
-        growth0 = min(cap, max(floor, float(inputs.revenue_cagr5)))
+        return roic0, growth0, notes
+    growth0 = min(cap, max(floor, float(inputs.revenue_cagr5)))
+    window = int(policy.value("forecast.growth_window"))
+    normalized, _note = normalized_revenue(inputs)
+    old_revenue = inputs.revenue / (1.0 + float(inputs.revenue_cagr5)) ** window
+    if old_revenue > 0 and normalized > 0:
+        normalized_cagr = (normalized / old_revenue) ** (1.0 / window) - 1.0
+        growth0 = min(growth0, max(floor, normalized_cagr))
     return roic0, growth0, notes
 
 
@@ -309,6 +315,9 @@ def two_layer_values(
         nopat0, wacc=wacc, roic0=roic0, growth0=min(growth_cap, growth0 + optimistic_delta),
         years=years + optimistic_years, terminal_growth=terminal_growth,
     )
+    if years == 0:
+        # 审查 3-4：池外公司（没有连续高回报证据）乐观档也不计增长。
+        optimistic = pessimistic
     parent = parent_allocation(inputs)
     values = {
         "pessimistic": parent.per_share(pessimistic.enterprise_value),
@@ -317,63 +326,86 @@ def two_layer_values(
     }
     growth_value = values["base"] - values["pessimistic"]
     buy_line = buy_line_value(policy, values)
-    far_share = (
-        base.beyond_five_years / base.enterprise_value if base.enterprise_value > 0 else None
-    )
+    growth_share = 0.5 * growth_value / buy_line if buy_line > 0 else None
     allocation_note = (parent.note,) if _has_minority(inputs) else ()
+    outside_note = (
+        ("池外公司：乐观档也不计增长",) if years == 0 else ()
+    )
     return TwoLayerValues(
         wacc=wacc, terminal_growth=terminal_growth, competitive_years=years,
         normalized_revenue=normalized_revenue(inputs)[0], normalized_nopat=nopat0,
         roic_start=roic0, growth_start=growth0, parent=parent,
         pessimistic=pessimistic, base=base, optimistic=optimistic,
         values=values, growth_value=growth_value, buy_line=buy_line,
-        far_value_share=far_share,
-        notes=(years_note, revenue_note, *notes, *allocation_note),
+        growth_value_share=growth_share,
+        notes=(years_note, revenue_note, *notes, *outside_note, *allocation_note),
     )
+
+
+def _tier_values(
+    policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
+    years: int, terminal_growth: float, parent: ParentAllocation,
+) -> dict[str, float]:
+    """一组假设下的三档每股价值（未扣近似项）；池外公司乐观档也不计增长。"""
+    optimistic_delta = policy.value("competitive_advantage.optimistic_growth_delta")
+    optimistic_years = int(policy.value("competitive_advantage.optimistic_years_add"))
+    growth_cap = policy.value("forecast.growth_cap")
+    pessimistic = _profitability_value(nopat0, wacc)
+    base = value_chain(
+        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
+        terminal_growth=terminal_growth,
+    )
+    optimistic = value_chain(
+        nopat0, wacc=wacc, roic0=roic0, growth0=min(growth_cap, growth0 + optimistic_delta),
+        years=years + optimistic_years, terminal_growth=terminal_growth,
+    )
+    if years == 0:
+        optimistic = pessimistic
+    return {
+        "pessimistic": parent.per_share(pessimistic.enterprise_value),
+        "base": parent.per_share(base.enterprise_value),
+        "optimistic": parent.per_share(optimistic.enterprise_value),
+    }
 
 
 def sensitivities(
     policy: EquityPolicy, inputs: CompanyInputs, discount: DiscountBuild,
     pools: Iterable[str],
 ) -> list[dict[str, Any]]:
-    """两组敏感度：资金成本 ±1pp、竞争优势期 ±5 年；都重算合理价（基准）。"""
+    """两组敏感度各重算整套三档与买点线（v1.3），供临界判断；顺序为 +1pp/−1pp/+5 年/−5 年。"""
     base = two_layer_values(policy, inputs, discount, pools)
     years, _note = competitive_years(policy, pools)
-    nopat0 = base.normalized_nopat
-    parent = base.parent
-    roic0, growth0, _notes = growth_inputs(policy, inputs)
-    terminal_growth = base.terminal_growth
     wacc_delta = policy.value("sensitivity.discount_rate_delta")
     years_delta = int(policy.value("sensitivity.competitive_years_delta"))
     rows: list[dict[str, Any]] = []
-    for delta in (-wacc_delta, wacc_delta):
-        chain = value_chain(
-            nopat0, wacc=base.wacc + delta, roic0=roic0, growth0=growth0, years=years,
-            terminal_growth=terminal_growth,
+    for delta in (wacc_delta, -wacc_delta):
+        values = _tier_values(
+            policy, nopat0=base.normalized_nopat, wacc=base.wacc + delta,
+            roic0=base.roic_start, growth0=base.growth_start, years=years,
+            terminal_growth=base.terminal_growth, parent=base.parent,
         )
         rows.append({
-            "variable": "discount_rate", "delta": delta,
-            "value_per_share": parent.per_share(chain.enterprise_value),
-            "note": "",
+            "variable": "discount_rate", "delta": delta, "values": values,
+            "value_per_share": values["base"], "note": "",
         })
-    for delta in (-years_delta, years_delta):
+    for delta in (years_delta, -years_delta):
         target = years + delta
         if target < 0:
             rows.append({
-                "variable": "competitive_years", "delta": delta, "value_per_share": None,
-                "note": "不适用（竞争优势期不能为负）",
+                "variable": "competitive_years", "delta": delta, "values": None,
+                "value_per_share": None, "note": "不适用（竞争优势期不能为负）",
             })
             continue
-        chain = value_chain(
-            nopat0, wacc=base.wacc, roic0=roic0, growth0=growth0, years=target,
-            terminal_growth=terminal_growth,
+        values = _tier_values(
+            policy, nopat0=base.normalized_nopat, wacc=base.wacc,
+            roic0=base.roic_start, growth0=base.growth_start, years=target,
+            terminal_growth=base.terminal_growth, parent=base.parent,
         )
         rows.append({
-            "variable": "competitive_years", "delta": delta,
-            "value_per_share": parent.per_share(chain.enterprise_value), "note": "",
+            "variable": "competitive_years", "delta": delta, "values": values,
+            "value_per_share": values["base"], "note": "",
         })
     return rows
-
 
 __all__ = [
     "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TwoLayerValues",

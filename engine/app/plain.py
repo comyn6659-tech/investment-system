@@ -36,9 +36,6 @@ REASON_PLAIN = {
     "NORMALIZED_PROFIT_NONPOSITIVE": (
         "正常化之后的经营利润不为正（按最近一年营收只往下调算），两层价值不成立，系统不给结论。"
     ),
-    "FAR_VALUE_SHARE_GUARDRAIL": (
-        "价值主要来自五年以后的假设，长期假设稍有变化结论就会变，系统不给结论。"
-    ),
     "PESSIMISTIC_VALUE_NONPOSITIVE": (
         "按盈利能力算出的每股价值不为正，负价值无法解释，系统不给结论。"
     ),
@@ -59,7 +56,6 @@ REASON_PLAIN = {
 
 UNMET_PLAIN = {
     "pessimistic_value_nonpositive": "按盈利能力算出的价值不为正",
-    "far_value_share_guardrail": "价值太依赖五年以后的假设",
     "normalized_profit_nonpositive": "正常化经营利润不为正",
     "approximation_impact": "存在无法量化的近似项",
     "ocf_to_profit": "经营现金流与利润的匹配程度",
@@ -102,13 +98,11 @@ def unmet_plain(name: str) -> str:
 
 _CATEGORY = {
     "NORMALIZED_PROFIT_NONPOSITIVE": "pessimistic",
-    "FAR_VALUE_SHARE_GUARDRAIL": "terminal",
     "PESSIMISTIC_VALUE_NONPOSITIVE": "pessimistic",
     "BASE_YEAR_ANOMALY": "base",
     "LEVERAGE_GUARDRAIL_EXCEEDED": "leverage",
     "normalized_profit_nonpositive": "pessimistic",
     "pessimistic_value_nonpositive": "pessimistic",
-    "far_value_share_guardrail": "terminal",
     "approximation_impact": "approx",
     "ocf_to_profit": "bridge",
     "base_year_anomaly": "base",

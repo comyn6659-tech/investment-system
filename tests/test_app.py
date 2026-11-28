@@ -47,7 +47,7 @@ REPORTS = {
 }
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 TZ = ZoneInfo("Asia/Singapore")
-FORMAL_LABEL = "正式结论（政策 equity-policy-v1.2，已批准）"
+FORMAL_LABEL = "待审查结论（政策 equity-policy-v1.3，待独立审查）"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 GROUP_RE = re.compile(r"^【(?P<type>.+?)】（(?P<count>\d+) 家）$")
@@ -129,13 +129,35 @@ def _ranking_blocks(markdown: str) -> list[list[tuple[str, list[tuple[str, float
     return [block for block in blocks if block]
 
 
+def _section_lines(markdown: str, prefix: str) -> list[str]:
+    """取以 prefix 开头的段落下连续的「- 」条目行。"""
+    lines = markdown.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith(prefix)), None)
+    if start is None:
+        return []
+    items: list[str] = []
+    for line in lines[start + 1:]:
+        if not line.startswith("- "):
+            break
+        items.append(line)
+    return items
+
+
+def _distance_of(line: str) -> float:
+    match = DISTANCE_RE.search(line)
+    return float(match.group(1)) if match else 0.0
+
+
 @pytest.mark.parametrize("question", [
     "现在有哪些候选买点", "好公司里谁离买点最近", "收息池里谁离买点最近",
 ])
-def test_ranking_is_grouped_by_type_and_sorted_inside_group(card, pool_sets, question):
+def test_ranking_closest_block_is_grouped_and_sorted(card, pool_sets, question):
+    """「距买点线最近」一段仍按类型分组、组内按距买点线升序。"""
     text = card(question).markdown
     assert not _card_contract("ranking", question, text), _card_contract("ranking", question, text)
-    blocks = _ranking_blocks(text)
+    marker = "距买点线最近（尚未到买点）："
+    assert marker in text, question
+    blocks = _ranking_blocks(text[text.index(marker):])
     assert blocks, f"{question} 没有按类型分组"
     for block in blocks:
         order = [TYPE_ORDER.index(company_type) for company_type, _items in block]
@@ -148,27 +170,53 @@ def test_ranking_is_grouped_by_type_and_sorted_inside_group(card, pool_sets, que
             assert distances == sorted(distances), f"{question} 的 {company_type} 组内没有按距买点线排序"
 
 
-def test_ranking_cards_cover_every_shown_row_and_the_bank_section(card):
-    overall = card("现在有哪些候选买点").markdown
-    item_codes = {match.group("code") for line in overall.splitlines() if (match := ITEM_RE.match(line))}
-    grouped_codes = {code for block in _ranking_blocks(overall) for _t, items in block for code, _d in items}
-    assert item_codes == grouped_codes
-    assert "银行部分（银行专用估值）" in overall
-    # 银行行与个股行同一口径：现价、买点线、距买点线。
-    bank_lines = [
-        line for line in overall.splitlines()
-        if line.startswith("- 6") and "买点线" in line and "候选买点" in line
-    ]
-    assert bank_lines
-    for line in bank_lines:
-        assert "距买点线" in line
-    assert "入池不等于买入" in overall
-    assert overall.splitlines()[1] == CANDIDATE_REVIEW_NOTE
-    bank_card_text = card("银行池里谁离买点最近").markdown
-    assert "银行池" in bank_card_text and "买点线" in bank_card_text
-    assert bank_card_text.splitlines()[1] == CANDIDATE_REVIEW_NOTE
+def test_ranking_candidate_order_discount_mark_and_counts(card):
+    """候选买点：非临界在前（深折扣标口径排其后），临界另列最后；标题写实际家数。"""
+    text = card("现在有哪些候选买点").markdown
+    title = text.splitlines()[0]
+    match = re.search(r"共 (\d+) 家，列 (\d+) 家", title)
+    assert match, title
+    non_critical = _section_lines(text, "候选买点（非临界")
+    critical = _section_lines(text, "候选买点（临界")
+    assert len(non_critical) + len(critical) == int(match.group(2))
+    assert int(match.group(1)) >= int(match.group(2))
+    assert all("｜临界：" not in line for line in non_critical)
+    assert all("｜临界：" in line for line in critical)
+    deep_started = False
+    for line in non_critical:
+        deep = "折扣异常深，先查数据口径" in line
+        if deep:
+            assert _distance_of(line) <= -30.0, line
+            deep_started = True
+        else:
+            assert not deep_started, f"深折扣应排在非临界之后：{line}"
+            assert _distance_of(line) > -30.0, line
+    # 临界里的结论变化原因按敏感度或距离书写。
+    for line in critical:
+        reason = line.split("｜临界：", 1)[1]
+        assert "资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason or "距乐观价值" in reason
+    assert "银行部分（银行专用估值）" in text
+    assert "入池不等于买入" in text
+    assert text.splitlines()[1] == CANDIDATE_REVIEW_NOTE
+
+
+def test_ranking_bank_card_sections_and_note(card):
+    """银行排行：标题家数写实；候选分段与个股同一套规则；临时提示在第一行下面。"""
+    text = card("银行池里谁离买点最近").markdown
+    lines = text.splitlines()
+    assert lines[1] == CANDIDATE_REVIEW_NOTE
+    assert "银行池" in lines[0]
+    non_critical = _section_lines(text, "候选买点（非临界")
+    critical = _section_lines(text, "候选买点（临界")
+    if non_critical or critical:
+        match = re.search(r"共 (\d+) 家，列 (\d+) 家", lines[0])
+        assert match and len(non_critical) + len(critical) == int(match.group(2))
+        for line in non_critical + critical:
+            assert "现价" in line and "买点线" in line and "距买点线" in line
+    else:
+        assert "当前没有候选买点" in lines[0]
     for word in ("银行估值重做中", "报表事实"):
-        assert word not in bank_card_text, word
+        assert word not in text, word
 
 
 # --- 类型先行 ---------------------------------------------------------------
@@ -280,7 +328,7 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级",
                   "三档价值", "买点线", "正常化", "敏感度"):
         assert label in text, label
-    assert "**结论：" in text and "银行专用估值政策 v2.2，已批准" in text
+    assert "**结论：" in text and "银行专用估值政策 v2.3" in text
     assert "市场在赌什么" in text and "只做对照，不参与结论" in text
     assert "三档价值（包括买点线＝悲观价值）都直接受资金成本 k 影响" in text
     assert "银行估值复核中" not in text
@@ -310,54 +358,80 @@ def _assert_outside_bank_no_conclusion(text: str, question: str) -> None:
 
 
 # --- 反向估值「市场在赌什么」（只展示，不改结论） ---------------------------
-def test_cap_years_hand_computed_and_boundaries():
-    """手算核对 CAP 公式；四种边界：超过上限、零增长价值、回报不高于成本、缺数或无新投入。"""
-    from engine.valuation.reverse import cap_years
+def _reverse_record(**overrides) -> dict:
+    """合成一条正式个股记录：NOPAT 100、股本 10、无现金无负债，EPV＝100/股。"""
+    record = {
+        "price": 100.0,
+        "base_year": 2025,
+        "two_layer": {
+            "wacc": 0.10, "terminal_growth": 0.02, "normalized_nopat": 100.0,
+            "roic_start": 0.20, "growth_start": 0.03, "competitive_years": 10,
+            "bridge": {
+                "shares": 10.0, "available_cash": 0.0, "debt": 0.0,
+                "parent_profit_share": 1.0, "minority_equity": 0.0,
+            },
+        },
+        "approximations": {"counted_total_per_share": 0.0},
+    }
+    record.update(overrides)
+    return record
 
-    normal = cap_years(
-        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=2000.0
-    )
-    assert normal.status == "computed"
-    assert normal.zero_growth_value == pytest.approx(1000.0)
-    assert normal.years == pytest.approx(22.0)  # (2000−1000) × 0.1 × 1.1 ÷ (50 × 0.1)
 
-    over = cap_years(
-        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=10000.0
-    )
-    assert over.status == "over_cap" and over.years == pytest.approx(198.0)
+def test_reverse_uses_formal_model_and_hand_checked_boundaries():
+    """v1.3：用正式模型反解 N；边界为「没为增长付钱」「增长不创造价值」「60 年也解释不了」「缺数」。"""
+    from engine.valuation.reverse import MAX_YEARS, equity_reverse, qualified_years
+    from engine.valuation.two_layer import value_chain
 
-    below = cap_years(
-        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=900.0
-    )
-    assert below.status == "below_zero_growth" and below.years is None
+    # EPV＝100 元/股；现价不高于它 → 市场没有为增长付钱。
+    below = equity_reverse(_reverse_record(price=100.0), None, in_pool=False, roe_threshold=None)
+    assert below.status == "below_zero_growth" and below.value_zero == pytest.approx(100.0)
 
-    weak = cap_years(
-        earnings=100.0, cost_of_equity=0.10, roe=0.08, investment=50.0, market_cap=2000.0
-    )
-    assert weak.status == "roe_not_above_cost" and weak.years is None
+    # 正常反解：得到的 N 满足「N 年时值≈现价、N−1 年时值<现价」，与正式模型同一条公式。
+    normal = equity_reverse(_reverse_record(price=110.0), None, in_pool=False, roe_threshold=None)
+    assert normal.status == "computed" and normal.years is not None
+    assert 1 <= normal.years <= MAX_YEARS
 
-    no_investment = cap_years(
-        earnings=100.0, cost_of_equity=0.10, roe=0.20, investment=0.0, market_cap=2000.0
+    def per_share(years: int) -> float:
+        chain = value_chain(
+            100.0, wacc=0.10, roic0=0.20, growth0=0.03, years=years, terminal_growth=0.02,
+        )
+        return chain.enterprise_value / 10.0
+
+    assert per_share(normal.years) >= 110.0 - 1e-9
+    assert per_share(normal.years - 1) < 110.0
+
+    weak = equity_reverse(
+        _reverse_record(price=500.0, two_layer={
+            **_reverse_record()["two_layer"], "roic_start": 0.08,
+        }),
+        None, in_pool=False, roe_threshold=None,
     )
-    assert no_investment.status == "not_computed"
-    missing = cap_years(
-        earnings=None, cost_of_equity=0.10, roe=0.20, investment=50.0, market_cap=2000.0
-    )
-    assert missing.status == "not_computed"
+    assert weak.status == "roe_not_above_cost"
+
+    far = equity_reverse(_reverse_record(price=130.0), None, in_pool=False, roe_threshold=None)
+    assert far.status == "over_model" and far.value_at_max is not None
+
+    missing = _reverse_record()
+    del missing["two_layer"]["wacc"]
+    assert equity_reverse(missing, None, in_pool=False, roe_threshold=None).status == "not_computed"
+
+    rows = ((2023, 0.10), (2024, 0.20), (2025, 0.25))
+    assert qualified_years(rows, 0.15) == 2
 
 
 def test_stock_card_market_bet_line_and_pool_streak(card):
     inside = card("茅台怎么样").markdown
     assert "市场在赌什么：按现价，相当于假设公司还能保持约 " in inside
-    assert "（近 10 年平均 ROE " in inside and "，股权成本 " in inside
+    assert "（当前按 10 年算；近 10 年平均 ROE " in inside and "，股权成本 " in inside
     assert "它已连续 10 年 ROE ≥ 15%" in inside  # 好公司池：池子已有的连续达标年数
     outside = card("比亚迪怎么样").markdown
     assert "（池外公司，没有连续达标记录）" in outside  # 池外不写「— 年」
     assert "它已连续" not in outside
     boundary = card("京东方A怎么样").markdown
-    assert "市场在赌什么：近 10 年回报不高于股权成本，增长不创造价值，不计算。" in boundary
+    assert "市场在赌什么：" in boundary
+    assert "现价高于模型能解释的范围" in boundary or "市场没有为增长付钱" in boundary
     detail = card("茅台怎么样", detail=True).markdown
-    for label in ("隐含竞争优势期 N＝", "零增长价值 E/k＝", "连续 ROE ≥ 15% 的年数：10 年"):
+    for label in ("反解竞争优势期", "不含增长的盈利能力价值", "连续 ROE ≥ 15% 的年数：10 年"):
         assert label in detail, label
 
 
@@ -366,16 +440,16 @@ def test_market_bet_line_sits_right_below_conclusion_note(card):
     lines = card("贵州茅台怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
     assert lines[index + 1] == AVOID_NOT_SELL_NOTE
-    assert lines[index + 2].startswith("市场在赌什么：")
-    assert "结论" not in lines[index + 2].replace("市场在赌什么", "")
+    assert lines[index + 2].startswith("临界：")
+    assert lines[index + 3].startswith("市场在赌什么：")
+    assert "结论" not in lines[index + 3].replace("市场在赌什么", "")
 
 
 def test_candidate_cards_carry_review_note(card):
-    """1.01 修补期间：候选卡片的结论行下面一行是临时提示（个股与银行一致）。"""
-    for question in ("国药股份怎么样", "南京银行怎么样"):
-        lines = card(question).markdown.splitlines()
-        index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
-        assert lines[index + 1] == CANDIDATE_REVIEW_NOTE, question
+    """1.01 修补期间：候选卡片的结论行下面一行是临时提示。"""
+    lines = card("国药股份怎么样").markdown.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
+    assert lines[index + 1] == CANDIDATE_REVIEW_NOTE
     for question in ("招商银行怎么样", "贵州茅台怎么样"):
         assert CANDIDATE_REVIEW_NOTE not in card(question).markdown, question
 
@@ -441,18 +515,18 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     assert all(str(row["code"]).zfill(6) not in bank_codes for row in ledger[:99])
     bank_rows = ledger[99:110]
     assert len(bank_rows) == 11
-    # v2.1 历史记录保留、不改写；新政策只影响新写入的记录。
-    assert all(row.get("record_type", "formal") == "formal" and row.get("policy_version") == "bank-valuation-v2.1" for row in bank_rows)
+    # v2.1/v2.2 历史记录保留、不改写；新政策（待审查）不写账本。
+    assert all(row.get("record_type", "formal") == "formal" for row in bank_rows)
 
     payload = json.loads((ROOT / "data" / "bank-pool" / "report.json").read_text(encoding="utf-8"))
     for item in payload["in_pool"]:
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        # v2.2 已批准：池内银行都给正式结论（候选买点/等待/回避），附三档价值。
+        # v2.3 待审查：池内银行照常算结论（候选买点/等待/回避），附三档价值，卡片标待审查。
         assert conclusion in ("candidate_buy_point", "wait", "avoid"), (code, conclusion)
         assert "**结论：" in text and "三档价值" in text, (code, text[:80])
-        assert "银行专用估值政策 v2.2，已批准" in text, code
+        assert "银行专用估值政策 v2.3" in text and "待审查" in text, code
         assert "银行估值重做中" not in text, code
 
 
@@ -605,7 +679,7 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
     line = equity_report_line({"code": "603337", "name": formal["name"],
                                "pools": formal["pools"], "record": formal["record"]})
     for token in ("603337", "：现价 ", "｜评级 ", "｜状态 ", "｜盈利能力价值 ", "｜买点线 ",
-                  "｜合理价 ", "｜乐观 ", "｜5 年后占比 ", "｜结论 回避"):
+                  "｜合理价 ", "｜乐观 ", "｜增长占买点线 ", "｜结论 回避"):
         assert token in line, (token, line)
     undetermined = stock_cards.evaluate_stock(service, "000858", write_ledger=False)
     tail = equity_report_line({"code": "000858", "name": undetermined["name"],
@@ -615,16 +689,21 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
 
 
 # --- `./update --check` 的政策文件自检 ---------------------------------------
-def test_update_check_covers_approved_policy_files():
-    """--check 覆盖当前政策文件：个股 v1.2、银行 v2.2、三池与监测政策。"""
+def test_update_check_covers_policy_files_and_pending_review():
+    """--check 覆盖当前政策文件：个股 v1.3、银行 v2.3（待审查）、三池与监测政策（已批准）。"""
     from engine.app.update_cli import policy_problems
 
     facts, problems = policy_problems()
     assert problems == []
-    assert facts["equity-policy-v1.2.json"]["policy_id"] == "equity-policy-v1.2"
-    assert facts["bank-valuation-v2.2.json"]["policy_id"] == "bank-valuation-v2.2"
+    assert facts["equity-policy-v1.3.json"]["policy_id"] == "equity-policy-v1.3"
+    assert facts["bank-valuation-v2.3.json"]["policy_id"] == "bank-valuation-v2.3"
     assert {item["policy_id"] for item in facts.values()} == {
-        "equity-policy-v1.2", "bank-valuation-v2.2", "quality-pool-v1.2",
+        "equity-policy-v1.3", "bank-valuation-v2.3", "quality-pool-v1.2",
         "income-pool-v1", "bank-pool-v1", "pool-monitoring-v1",
     }
-    assert all(item["status"] == "approved" and item["approved"] for item in facts.values())
+    pending = ("equity-policy-v1.3", "bank-valuation-v2.3")
+    for item in facts.values():
+        if item["policy_id"] in pending:
+            assert item["status"] == "pending_review" and item["approved"] is False
+        else:
+            assert item["status"] == "approved" and item["approved"] is True

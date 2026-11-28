@@ -17,7 +17,7 @@ from engine.app.formatting import (
 )
 from engine.app.intent import Intent
 from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
-from engine.app.ranking_lines import closest_block, grouped_ranking_lines
+from engine.app.ranking_lines import candidate_section, closest_block, grouped_ranking_lines
 from engine.app.resolve import Target
 from engine.app.stock_cards import company_result, evaluate_stock
 
@@ -25,10 +25,9 @@ POOL_TEXT = {"all": "两个池（去重、非银行）", "quality": "好公司�
 
 
 def _policy_source_text(service) -> str:
-    """排行卡的来源行：政策标识与批准日期都从政策文件读，不在卡片里另写一份。"""
+    """排行卡的来源行：政策标识与批准状态都从政策文件读，不在卡片里另写一份。"""
     policy = service.policy
-    approval = policy.data.get("approval") or {}
-    return f"政策 {policy.policy_id}（已批准 {approval.get('approved_at')}）"
+    return f"政策 {policy.policy_id}（{policy.approval_label}）"
 
 
 def pool_codes(service, pool: str | None) -> list[str]:
@@ -71,47 +70,48 @@ def _equity_ranking_rows(service, codes: list[str]) -> list[dict[str, Any]]:
                 "industry": result.get("industry"),
                 "ownership": result.get("ownership"),
                 "cycle": result.get("cycle_label"),
+                "critical": result["record"].get("critical") or {},
             }
         )
     rows.sort(key=lambda item: item["distance"])
     return rows
 
 
-def _candidate_lines(candidates: list[dict[str, Any]], *, detail: bool) -> list[str]:
-    if not candidates:
-        return ["当前没有现价不高于买点线的标的。"]
-    return ["候选买点（现价不高于买点线＝盈利能力价值 ＋ 一半增长价值）："] + grouped_ranking_lines(
-        candidates,
-        limit=None if detail else 10,
-        render=lambda row: (
-            f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-            f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-            f"｜等级 {row['grade']}"
-        ),
+def _candidate_render(row: dict[str, Any]) -> str:
+    return (
+        f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
+        f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
+        f"｜等级 {row['grade']}"
+    )
+
+
+def _bank_render(row: dict[str, Any]) -> str:
+    return (
+        f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
+        f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
+        f"｜候选买点"
     )
 
 
 def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
     """买点总览里的银行部分：银行专用估值单独一段，不与个股混排；默认列前 3 家。"""
     bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
-    selected = bank_candidates if detail else bank_candidates[:3]
     lines = ["", "银行部分（银行专用估值）"]
-    if bank_candidates:
-        more = "" if len(selected) == len(bank_candidates) else f"，列前 {len(selected)} 家"
-        lines[-1] += f"｜银行候选买点（{len(bank_candidates)} 家{more}）："
-        lines += grouped_ranking_lines(
-            selected,
-            limit=None,
-            render=lambda row: (
-                f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-                f"｜买点线 {money(row['entry'])}｜距买点线 {pct_number(row['distance'])}"
-                f"｜候选买点"
-            ),
-        )
-    else:
-        lines[-1] += "："
+    if not bank_candidates:
         lines.append("银行池当前没有候选买点。")
-    return lines
+        return lines
+    blocks, shown = candidate_section(
+        bank_candidates, detail=detail, render=_bank_render,
+        noncritical_limit=3, critical_limit=3,
+    )
+    lines[0] += f"：银行候选买点共 {len(bank_candidates)} 家，列 {shown} 家"
+    return lines + blocks
+
+
+def _candidate_title(count: int, shown: int) -> str:
+    if not count:
+        return "**结论：当前没有候选买点**"
+    return f"**结论：有 {count} 个候选买点（共 {count} 家，列 {shown} 家）**"
 
 
 def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
@@ -123,14 +123,15 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     candidates = [row for row in rows if row["conclusion"] == "candidate_buy_point"]
     price_dates = sorted({row["price_date"] for row in rows if row["price_date"]})
     data_date = price_dates[-1] if price_dates else service.analysis_date.isoformat()
+    blocks, shown = candidate_section(candidates, detail=detail, render=_candidate_render)
     lines = [
-        f"**结论：{'有 ' + str(len(candidates)) + ' 个候选买点' if candidates else '当前没有候选买点'}**"
-        f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
+        _candidate_title(len(candidates), shown)
+        + f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
         "只列状态完整、等级 A/B 的正式结论。",
         CANDIDATE_REVIEW_NOTE,
         "",
     ]
-    lines += _candidate_lines(candidates, detail=detail)
+    lines += blocks or ["当前没有现价不高于买点线的标的。"]
     lines += closest_block(rows, detail=detail)
     bank_rows: list[dict[str, Any]] = []
     if pool == "all":

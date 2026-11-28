@@ -49,8 +49,12 @@ def _policy_state(service) -> dict[str, Any]:
         "equity_policy": {
             "policy_id": policy.policy_id,
             "status": policy.status,
+            "status_label": policy.approval_label,
+            "approved": policy.approved,
             "approved_at": approval.get("approved_at"),
-            "review_date": approval.get("review_date"),
+            "review_date": approval.get("review_date") or (
+                None if policy.approved else "待审查通过后确定"
+            ),
         },
         "pool_rules": {
             "approved_at": q_policy.get("approved_at"),
@@ -157,8 +161,8 @@ def status_card(service, *, detail: bool = False) -> str:
         f"- 财务：{data['financial']}",
     ]
     lines += [
-        f"- 个股政策：{policy['policy_id']}（{policy['status']}；批准 {policy['approved_at']}；"
-        f"复核 {policy['review_date']}）",
+        f"- 个股政策：{policy['policy_id']}（{policy['status_label']}；"
+        f"批准 {policy['approved_at'] or '—'}；复核 {policy['review_date'] or '—'}）",
         f"- 池规则：好公司池 quality-pool-v1.2 / 收息池 income-pool-v1 / 银行池 bank-pool-v1"
         f"（批准 {pool_rules['approved_at']}；下次复核 {pool_rules['next_review_date']}）",
         f"- 前向更新：{state['run_at'] or '尚未运行'}（{state['status'] or '—'}）；"

@@ -9,8 +9,8 @@ from __future__ import annotations
 CODE_VERSION = "phase4-1.0.0"
 
 # 政策版本：投资政策（范围、模型适用性、门槛）变化才升版本。
-# 2026-11-12 股东决策②批准 equity-policy-v1.1；2026-11-27 股东批准 v1.2（两层价值）后使用该标识。
-POLICY_VERSION = "equity-policy-v1.2"
+# 2026-11-28 v1.3 修补草案（待独立审查）；批准前结果标「待审查」、不写正式账本。
+POLICY_VERSION = "equity-policy-v1.3"
 
 # 模型版本：默认给未批准/研究路径；个股政策正式结果在 pipeline 中改用 VALIDATED_MODEL_VERSION
 

@@ -150,7 +150,7 @@ def test_normalized_revenue_only_revises_down_not_up():
 def _policy():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    return load_policy(root / "data/policies/equity-policy-v1.2.json")
+    return load_policy(root / "data/policies/equity-policy-v1.3.json")
 
 
 def test_growth_chain_falls_back_and_terminal_growth_matches_hand_calculation():
@@ -184,16 +184,18 @@ def test_roic_not_above_wacc_makes_growth_value_zero(policy):
     assert result.buy_line == pytest.approx(result.values["pessimistic"])
 
 
-def test_outside_pool_has_no_growth_value_and_optimistic_starts_from_zero(policy):
+def test_outside_pool_has_no_growth_value_in_any_tier(policy):
+    """审查 3-4：池外公司 N＝0，乐观档也不计增长（三档同值）。"""
     inputs = _inputs()
     discount = _discount(policy, inputs)
     years, _note = competitive_years(policy, ())
     assert years == 0
     result = two_layer_values(policy, inputs, discount, ())
     assert result.values["base"] == pytest.approx(result.values["pessimistic"])
+    assert result.values["optimistic"] == pytest.approx(result.values["pessimistic"])
     assert result.buy_line == pytest.approx(result.values["pessimistic"])
-    assert result.optimistic.years == int(policy.value("competitive_advantage.optimistic_years_add"))
-    assert result.optimistic.enterprise_value >= result.pessimistic.enterprise_value
+    assert result.optimistic.years == 0
+    assert result.growth_value == pytest.approx(0.0)
 
 
 def test_pool_evidence_sets_competitive_years(policy):
@@ -212,7 +214,7 @@ def test_three_tiers_are_ordered_and_buy_line_sits_between(policy):
     assert values["pessimistic"] - tolerance <= result.buy_line <= values["base"] + tolerance
     assert values["pessimistic"] - tolerance <= values["base"] <= values["optimistic"] + tolerance
     assert result.growth_value > 0
-    assert 0.0 < result.far_value_share < 1.0
+    assert 0.0 < result.growth_value_share < 1.0
 
 
 def test_wacc_and_competitive_year_sensitivities(policy):
@@ -237,20 +239,28 @@ def test_two_layer_rejects_non_positive_normalized_profit(policy):
         two_layer_values(policy, inputs, _discount(policy, inputs), ("quality",))
 
 
-def test_guardrails_hit_on_far_share_and_non_positive_value():
-    assert guardrails.far_value_share_guardrail(0.9, limit=0.9)[0]["code"] == rc.FAR_VALUE_SHARE_GUARDRAIL
-    assert guardrails.far_value_share_guardrail(0.8999, limit=0.9) == []
+def test_guardrails_hit_on_non_positive_value_and_ytd_drop(policy):
+    """v1.3：删远期占比护栏；基期异常新增「今年大幅下滑」一项（只看下滑）。"""
     assert guardrails.profitability_guardrail(0.0)[0]["code"] == rc.PESSIMISTIC_VALUE_NONPOSITIVE
     assert guardrails.profitability_guardrail(1.0) == []
+    hit = guardrails.base_year_anomaly(
+        policy, revenue_yoy=None, profit_yoy=None,
+        ytd_revenue_yoy=-0.45, ytd_profit_yoy=None,
+    )
+    assert any("今年累计营业收入" in item for item in hit)
+    assert guardrails.base_year_anomaly(
+        policy, revenue_yoy=0.50, profit_yoy=0.0,
+        ytd_revenue_yoy=-0.39, ytd_profit_yoy=0.70,
+    ) == ["营业收入同比 50.0%"]
 
 
 # --- 个股政策 ---------------------------------------------------------------
-def test_policy_is_approved_and_single_source_of_truth(policy, project_root):
-    assert policy.status == "approved" and policy.approved is True
-    assert policy.policy_id == "equity-policy-v1.2"
+def test_policy_is_pending_review_and_single_source_of_truth(policy, project_root):
+    assert policy.status == "pending_review" and policy.approved is False
+    assert policy.policy_id == "equity-policy-v1.3"
     tampered = copy.deepcopy(policy.data)
-    tampered.update(approved=True, status="draft_unapproved")
-    assert any("approved" in problem or "status" in problem
+    tampered.update(approved=True)
+    assert any("approved" in problem
                for problem in EquityPolicy(data=tampered, path="mem").validate())
 
     def walk(node, path):
@@ -275,7 +285,7 @@ def test_policy_is_approved_and_single_source_of_truth(policy, project_root):
     years = policy.node("competitive_advantage.years_by_pool")
     assert (years["quality"], years["income"], years["outside"]) == (10, 5, 0)
     assert policy.value("two_layer.buy_line_growth_weight") == pytest.approx(0.5)
-    assert policy.value("two_layer.far_value_share_max") == pytest.approx(0.9)
+    assert policy.value("critical.distance_threshold") == pytest.approx(0.05)
     assert policy.value("sensitivity.discount_rate_delta") == pytest.approx(0.01)
     assert int(policy.value("sensitivity.competitive_years_delta")) == 5
     assert policy.value("competitive_advantage.terminal_growth") == pytest.approx(0.02)
@@ -503,7 +513,7 @@ def test_cyclical_classification_records_matched_list_entry():
     family, reasons = classify_family(_evidence("化学原料", annual=[
         (2020, 100.0, 10.0), (2021, 140.0, 14.0), (2022, 110.0, 11.0), (2025, 150.0, 15.0)]))
     assert family == "cyclical"
-    assert reasons[0]["observed"]["cyclical_list"]["list_id"] == "cyclical-industries-v1"
+    assert reasons[0]["observed"]["cyclical_list"]["list_id"] == "cyclical-industries-v2"
     stable = _evidence("化学原料", annual=[(2020, 100.0, 10.0), (2021, 101.0, 10.0),
                                           (2022, 102.0, 10.0)])
     assert classify_family(stable)[0] == "non_financial"
@@ -561,13 +571,13 @@ def test_selection_is_price_independent_and_stops_at_insufficient_evidence():
 # --- 周期行业清单 -----------------------------------------------------------
 def test_cyclical_list_is_versioned_and_matching_is_exact(project_root):
     payload = json.loads(
-        (project_root / "data/policies/cyclical-industries-v1.json").read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "cyclical-industry-list/1" and payload["version"]
+        (project_root / "data/policies/cyclical-industries-v2.json").read_text(encoding="utf-8"))
+    assert payload["schema_version"] == "cyclical-industry-list/2" and payload["version"]
     assert "申万" in payload["basis"]["classification"]
     assert payload["basis"]["source_url"].startswith("http")
     names = {name for group in payload["groups"] for name in group.get("listed_names") or []}
     required = ("煤炭开采", "油气开采Ⅱ", "普钢", "特钢Ⅱ", "工业金属", "小金属", "能源金属",
-                "贵金属", "化学原料", "化学纤维", "农化制品", "塑料", "橡胶", "水泥",
+                "贵金属", "化学原料", "化学纤维", "农化制品", "塑料", "橡胶", "化学制品", "水泥",
                 "玻璃玻纤", "航运港口", "养殖业", "生猪养殖", "肉鸡养殖")
     assert set(required) <= names
     exact = match_industry("化学原料")
@@ -625,8 +635,8 @@ def test_pool_snapshot_and_live_600519_evaluation(policy, project_root):
         assert record["values"]["base"] > 0
         assert record["inputs"]["cash_equivalents_end"] is not None
         assert record["two_layer"]["normalized_nopat"] > 0
-    assert record["trial_conclusion"]["is_trial_only"] is False
-    assert record["trial_conclusion"]["label"] == "正式结论（政策 equity-policy-v1.2，已批准）"
+    assert record["trial_conclusion"]["is_trial_only"] is True
+    assert record["trial_conclusion"]["label"] == "待审查结论（政策 equity-policy-v1.3，待独立审查）"
 
 
 def test_committed_reports_and_ledger_are_unchanged(project_root):

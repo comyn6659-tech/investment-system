@@ -17,7 +17,7 @@ from engine.valuation.review import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _row(code, conclusion, date, *, policy="equity-policy-v1.2", grade="A", record_type=None):
+def _row(code, conclusion, date, *, policy="equity-policy-v1.3", grade="A", record_type=None):
     return {
         "code": code, "instrument_id": f"EQUITY:{code}.SH", "conclusion": conclusion,
         "analysis_date": date, "policy_version": policy, "grade": grade,

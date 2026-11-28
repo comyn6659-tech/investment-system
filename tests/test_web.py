@@ -269,7 +269,7 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     assert status == 200
     data = payload["status"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
-    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.2"
+    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.3"
     assert data["equity_policy"]["approved_at"] == "2026-11-27"
     assert data["pool_rules"]["next_review_date"] == "2027-11-13"
     # 银行估值 v2.2 已于 2026-11-27 批准；按 T11b-补 不设复核日期。
@@ -323,7 +323,7 @@ def test_page_ask_writes_ledger_like_ask_and_skips_repeat():
         assert matching, "页面提问没有写账本"
         assert len({row["snapshot_id"] for row in matching}) == len(matching)
         record = matching[-1]
-        assert record["policy_version"] == "equity-policy-v1.2"
+        assert record["policy_version"] == "equity-policy-v1.3"
         assert record["snapshot_id"] and record["values"]["base"]
         trace = record.get("trace") or {}
         assert trace.get("policy", {}).get("sha256")

@@ -9,7 +9,7 @@ from engine.data.financials_annual import FinancialHistory, load_annual_history,
 from engine.data.financials_bridge import build_fcff_bridge
 from engine.data.financials_dividends import build_dividend_book
 from engine.data.snapshot import Snapshot
-from engine.valuation import grading, guardrails
+from engine.valuation import critical, grading, guardrails
 from engine.valuation import reason_codes as rc
 from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.company import CompanyInputs
@@ -109,19 +109,24 @@ def _dividend_warning(policy: EquityPolicy, inputs: CompanyInputs) -> dict[str, 
     }
 
 
-def _deduct_sensitivity(
-    rows: list[dict[str, Any]], deduction: float,
+def _sensitivity_rows(
+    policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
+    *, status: str, grade: str, price: float | None, deduction: float,
 ) -> list[dict[str, Any]]:
-    """敏感度也按同一扣减额调整：它展示的是三档价值里的基准价。"""
-    if deduction <= 0:
-        return rows
-    return [
-        {**row, 'value_per_share': (
-            None if row.get('value_per_share') is None
-            else float(row['value_per_share']) - deduction
-        )}
-        for row in rows
-    ]
+    """重算整套三档与买点线，扣同一近似项，并按敏感度档位重判结论（临界用）。"""
+    rows = sensitivities(policy, inputs, discount, pools)
+    for row in rows:
+        tier_values = row.get('values')
+        if not tier_values:
+            continue
+        adjusted = {key: float(value) - deduction for key, value in tier_values.items()}
+        row['values'] = adjusted
+        row['buy_line'] = buy_line_value(policy, adjusted)
+        row['value_per_share'] = adjusted['base']
+        row['conclusion'] = grading.conclude(
+            policy, grade=grade, status=status, price=price, values=adjusted,
+        )['conclusion']
+    return rows
 
 
 def _model_values(
@@ -159,8 +164,12 @@ def _conclusion_record(
     conclusion = grading.conclude(
         policy, grade=grade.grade, status=status, price=price, values=values,
     )
-    conclusion['is_trial_only'] = False
-    conclusion['label'] = f'正式结论（政策 {policy.policy_id}，已批准）'
+    conclusion['is_trial_only'] = policy.approval_label != '已批准'
+    conclusion['label'] = (
+        f'正式结论（政策 {policy.policy_id}，{policy.approval_label}）'
+        if policy.approval_label == '已批准'
+        else f'待审查结论（政策 {policy.policy_id}，{policy.approval_label}）'
+    )
     record['trial_conclusion'] = conclusion
 
 
@@ -185,7 +194,10 @@ def _run_policy_model(
             status=refusal.status, reason_codes=refusal.reason_codes,
         )
     bridge = _record_bridge(policy, record, history, base_year)
-    approx = approximations(policy, inputs=inputs, base_value=two_layer.values['base'], bridge=bridge)
+    # 审查 3-7：金融子公司近似项的扣减额按盈利能力价值算，不随增长假设变。
+    approx = approximations(
+        policy, inputs=inputs, base_value=two_layer.values['pessimistic'], bridge=bridge,
+    )
     record['approximations'] = approx
     values = deduct_from_values(two_layer.values, approx)
     if values != two_layer.values:
@@ -200,18 +212,25 @@ def _run_policy_model(
     grade, status, status_reason = guardrails.apply_guardrails(
         policy, grade=grade, status='complete', status_reason='政策模型完整执行',
         reason_codes=reason_codes, leverage=leverage, values=values,
-        far_value_share=two_layer.far_value_share,
         revenue_yoy=revenue_yoy, profit_yoy=profit_yoy,
+        ytd_revenue_yoy=inputs.ytd_revenue_yoy, ytd_profit_yoy=inputs.ytd_profit_yoy,
     )
     record['reason_codes'] = reason_codes
     record['grade'] = grade.to_dict()
     _conclusion_record(
         policy, record, grade=grade, status=status, price=price['value'], values=values,
     )
-    record['sensitivity'] = _deduct_sensitivity(
-        sensitivities(policy, inputs, discount, pools),
-        float(approx['counted_total_per_share'] or 0.0),
+    record['sensitivity'] = _sensitivity_rows(
+        policy, inputs, discount, pools,
+        status=status, grade=grade.grade, price=price['value'],
+        deduction=float(approx['counted_total_per_share'] or 0.0),
     )
+    base_conclusion = str((record.get('trial_conclusion') or {}).get('conclusion') or 'undetermined')
+    record['critical'] = critical.evaluate(
+        base_conclusion=base_conclusion, price=price['value'],
+        buy_line=buy_line_value(policy, values), optimistic_value=values.get('optimistic'),
+        outcomes=record['sensitivity'], threshold=policy.value('critical.distance_threshold'),
+    ).to_dict()
     record['status'] = status
     record['status_reason'] = status_reason
     return record

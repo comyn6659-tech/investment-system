@@ -157,6 +157,16 @@ def test_earnings_builds_new_snapshot_keeps_old_and_notes_missing_report(tmp_pat
     assert "财报未更新" in stock_card(service, service.target_index.match("000333"))["markdown"]
 
 
+def _approved_equity_policy():
+    """测试用「已批准」个股政策：分支上 v1.3 是待审查，正式账本写入路径要显式模拟批准。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        policy_id="equity-policy-v1.3", policy_digest="pol-test",
+        status="approved", approved=True, approval_label="已批准",
+    )
+
+
 def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
     pool, _previous = _make_pool(tmp_path, ["600519", "000333", "600036"])
     build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
@@ -191,6 +201,7 @@ def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
         return refresh_conclusions(market=market, analysis_date=date(2027, 5, day), ledger_path=ledger_path,
                                    store=store, now=datetime(2027, 5, day, 18, 30, tzinfo=TZ))
 
+    monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
     monkeypatch.setattr(conclusions_module, "evaluate_equity", lambda code, **kwargs: fake("candidate_buy_point"))
     assert refresh(6)["changed"] == 1
     rows = ledger.load()
@@ -323,6 +334,7 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
     def fake_bank(code: str, **kwargs) -> dict:
         return {"conclusion": "candidate_buy_point", "name": "招商银行", "values": {}}
 
+    monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
     monkeypatch.setattr(conclusions_module, "evaluate_equity", fake_stock)
     monkeypatch.setattr(conclusions_module, "bank_valuation_for", fake_bank)
     monkeypatch.setattr(conclusions_module, "bank_formal_enabled", lambda: False)

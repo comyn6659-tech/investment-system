@@ -40,7 +40,7 @@ NORMALIZED_PROFIT_NONPOSITIVE = _register(
     "正常化经营利润不为正，两层价值不成立：本次不给三档价值与结论")
 CYCLICAL_INDUSTRY_LIST_MATCH = _register(
     "CYCLICAL_INDUSTRY_LIST_MATCH", "model",
-    "行业线索命中版本化周期行业清单（cyclical-industries-v1），按强周期企业处理")
+    "行业线索命中版本化周期行业清单（cyclical-industries-v2），按强周期企业处理")
 MODEL_FAMILY_NOT_IMPLEMENTED = _register(
     "MODEL_FAMILY_NOT_IMPLEMENTED", "model",
     "该企业族首版未实现估值路线，已给出适用模型类别与本版不能处理的原因")
@@ -53,9 +53,6 @@ MODEL_CROSS_CHECK_ONLY = _register(
 LEVERAGE_GUARDRAIL_EXCEEDED = _register(
     "LEVERAGE_GUARDRAIL_EXCEEDED", "model",
     "账面有息负债占比超过政策护栏，研究价值仅供参考，不给正式结论")
-FAR_VALUE_SHARE_GUARDRAIL = _register(
-    "FAR_VALUE_SHARE_GUARDRAIL", "model",
-    "五年以后的价值占企业价值达到政策上限：远期假设主导，研究价值不用于结论")
 PESSIMISTIC_VALUE_NONPOSITIVE = _register(
     "PESSIMISTIC_VALUE_NONPOSITIVE", "model",
     "盈利能力价值（悲观档）非正，负价值不可解释：状态 partial、无法判断")
@@ -83,7 +80,7 @@ def describe(code: str) -> str:
 
 
 __all__ = [
-    "BASE_YEAR_ANOMALY", "CYCLICAL_INDUSTRY_LIST_MATCH", "FAR_VALUE_SHARE_GUARDRAIL",
+    "BASE_YEAR_ANOMALY", "CYCLICAL_INDUSTRY_LIST_MATCH",
     "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE", "MISSING_POLICY_FIELD",
     "MODEL_CROSS_CHECK_ONLY", "MODEL_FAMILY_NOT_IMPLEMENTED", "MODEL_NOT_APPLICABLE_TO_BANK",
     "NORMALIZED_PROFIT_NONPOSITIVE", "PESSIMISTIC_VALUE_NONPOSITIVE", "POLICY_GRADE_C",
