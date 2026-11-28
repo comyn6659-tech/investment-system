@@ -11,6 +11,7 @@ from engine.app.company_type import classify as classify_company_type
 from engine.app.formatting import (
     CANDIDATE_REVIEW_NOTE,
     POOL_LABELS,
+    financial_period_text,
     money,
     pct,
     pct_number,
@@ -28,6 +29,13 @@ def _policy_source_text(service) -> str:
     """排行卡的来源行：政策标识与批准状态都从政策文件读，不在卡片里另写一份。"""
     policy = service.policy
     return f"政策 {policy.policy_id}（{policy.approval_label}）"
+
+
+def _finance_period_text(service) -> str:
+    """总览底部的财务报告期：与个股卡片同一写法（最新年报＋最新季报，不写快照日期）。"""
+    batch = service.market.batch
+    years = [int(str(period)[:4]) for period in batch.report_periods if str(period)[5:7] == "12"]
+    return financial_period_text(years, batch.latest_interim_period())
 
 
 def pool_codes(service, pool: str | None) -> list[str]:
@@ -141,8 +149,8 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
         "",
         "入池不等于买入：池名单只说明历史公开数据满足规则，不代表现在值得买。",
         "说明：排序只按「现价距买点线」，不代表公司质量或收益预期；无法判断的标的不参与排行。",
-        f"来源与日期：价格 腾讯财经（{data_date}）；{_policy_source_text(service)}；"
-        "财务 东方财富批量快照 2026-11-12。",
+        f"来源与日期：财务：{_finance_period_text(service)}（东方财富）｜"
+        f"行情 腾讯财经 {data_date}；{_policy_source_text(service)}。",
         "不构成投资建议。",
     ]
     return {

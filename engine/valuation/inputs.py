@@ -400,7 +400,7 @@ def _extraction_notes(
     if operating_fields_missing:
         notes.append(
             "快照缺经营性科目（合同负债、预收款项、预付款项、合同资产、应收款项融资）："
-            "现金未扣经营性占用，列为无法量化的近似项（只披露）"
+            "现金未扣经营性占用，列为无法量化的计入项（按政策不能给 A/B 级）"
         )
     if missing_debt:
         notes.append("报表未列示的有息负债科目按零处理：" + "、".join(missing_debt))

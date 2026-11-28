@@ -31,14 +31,14 @@ def _non_cash_item(inputs: CompanyInputs) -> tuple[dict[str, Any], bool]:
 
 
 def _operating_fields_item(inputs: CompanyInputs) -> dict[str, Any] | None:
-    """v1.3：快照缺经营性科目时，现金未扣经营性占用——只披露，不参与等级。"""
+    """v1.3：快照缺经营性科目时，现金未扣经营性占用——计入等级、无法量化（不能给 A/B）。"""
     if not inputs.operating_fields_missing:
         return None
     return {
         'name': 'operating_liabilities', 'label': '经营性占用（现金扣减）',
-        'direction': 'disclose_only', 'quantified': False, 'impact_per_share': None,
+        'direction': 'counted', 'quantified': False, 'impact_per_share': None,
         'note': '快照缺经营性科目（合同负债、预收款项、预付款项、合同资产、应收款项融资 5 项），'
-                '现金未扣经营性占用；列为无法量化的近似项，只披露、不参与等级（流水线刷新后可量化）',
+                '现金未扣经营性占用；列为无法量化的计入项，按政策不能给 A/B 级（流水线刷新后可量化）',
     }
 
 
@@ -86,7 +86,7 @@ def approximations(
     operating = _operating_fields_item(inputs)
     if operating is not None:
         items.append(operating)
-        unquantified_disclosed.append('operating_liabilities')
+        unquantified_counted.append('operating_liabilities')
     subsidiary, subsidiary_unquantified = _subsidiary_item(policy, inputs, base_value, bridge)
     if subsidiary is not None:
         items.append(subsidiary)

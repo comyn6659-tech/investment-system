@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from engine.clock import now as clock_now
 from engine.data.jsonio import write_json
@@ -358,8 +358,13 @@ def build_balance_refresh(
     cache_tables: Path | None = None,
     now: datetime | None = None,
     note: Any = None,
+    on_step: Callable[[int], None] | None = None,
 ) -> SnapshotBuild:
-    """只重抓一个年报期的资产负债表，替换旧表并切换 `current` 指针；旧快照保留。"""
+    """只重抓一个年报期的资产负债表，替换旧表并切换 `current` 指针；旧快照保留。
+
+    `on_step` 在「开始联网抓取」前回调 2、在「开始生成新快照」前回调 3，
+    让 CLI 能在每一步真正开始时打印 [n/3]（`note` 只带这一行的细节）。
+    """
     if not re.fullmatch(r"\d{4}-12-31", str(period)):
         raise ValueError(f"只接受年报期 YYYY-12-31，收到 {period!r}")
     clock = clock_now(default=now)
@@ -372,6 +377,8 @@ def build_balance_refresh(
     old_dir, old_manifest = current_snapshot_dir(pool_dir)
     old_id = str(old_manifest.get("snapshot_id") or "")
     stamp = clock.isoformat(timespec="seconds")
+    if on_step is not None:
+        on_step(2)
     if note is not None:
         note(f"联网抓取 {period} 年报资产负债表")
     rows = source.fetch_statement("balance", period)
@@ -388,6 +395,8 @@ def build_balance_refresh(
     ]
     build_stats = dict(old_manifest.get("build_stats") or {})
     build_stats.update({"balance_refresh_period": period, "balance_refreshed_at": stamp})
+    if on_step is not None:
+        on_step(3)
     directory, manifest = build_snapshot_dir(
         old_paths + [new_path],
         parent=pool_dir,

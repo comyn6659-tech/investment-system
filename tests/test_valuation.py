@@ -394,6 +394,21 @@ def test_approximations_follow_disclosure_and_direction(policy):
     assert with_minority["counted_total_per_share"] == pytest.approx(0.0)
 
 
+def test_missing_operating_fields_count_in_grade_not_just_disclosed(policy):
+    """缺经营性科目：现金未扣经营性占用，列为「计入等级、无法量化」的近似项。
+
+    v1.3 条目五：只有无法量化的**计入项**才判不通过；把它写成只披露项会让缺数据的公司
+    照样拿 A/B，和草案「按条目五降级」不符。这里锁 direction / quantified 与归属。
+    """
+    result = approximations(
+        policy, inputs=_inputs(operating_fields_missing=True), base_value=10.0, bridge=None)
+    item = next(item for item in result["items"] if item["name"] == "operating_liabilities")
+    assert (item["direction"], item["quantified"]) == ("counted", False)
+    assert "operating_liabilities" in result["unquantified"]
+    assert "operating_liabilities" not in result["unquantified_disclosed"]
+    assert result["counted_total_per_share"] == pytest.approx(0.0)
+
+
 def test_quantified_approximations_are_deducted_from_all_three_tiers(policy):
     """条目五第 2 条：已量化、使价值变低的近似项直接从三档价值扣减（手算核对）。"""
     inputs = _inputs(non_cash_equivalents=0.0, loan_advance=1200.0,

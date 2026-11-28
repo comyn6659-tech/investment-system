@@ -84,7 +84,11 @@ def _make_pool(tmp_path: Path, codes: list[str]) -> tuple[Path, str]:
     for period in ("2024-12-31", "2025-12-31"):
         last = period.startswith("2025")
         paths.append(_write_table(tables, "balance", "balance_full", period, BALANCE_COLUMNS,
-                                  [{"SECURITY_CODE": c, "TOTAL_PARENT_EQUITY": 1000 if last else 900, "REPORT_DATE": period} for c in codes]))
+                                  [{"SECURITY_CODE": c, "TOTAL_PARENT_EQUITY": 1000 if last else 900,
+                                    "CONTRACT_LIAB": 50, "ADVANCE_RECEIVABLES": 10, "PREPAYMENT": 5,
+                                    "CONTRACT_ASSET": 3, "FINANCE_RECE": 2,
+                                    "NOTE_ACCOUNTS_PAYABLE": 40, "ACCOUNTS_PAYABLE": 30,
+                                    "REPORT_DATE": period} for c in codes]))
         paths.append(_write_table(tables, "income", "income_full", period, INCOME_COLUMNS,
                                   [{"SECURITY_CODE": c, "PARENT_NETPROFIT": 100 if last else 90, "REPORT_DATE": period} for c in codes]))
         paths.append(_write_table(tables, "cashflow", "cashflow_full", period, CASHFLOW_COLUMNS,
@@ -413,3 +417,46 @@ def test_balance_refresh_rejects_non_annual_period(tmp_path):
             period="2025-06-30", source=FakeBalanceSource([]), pool_dir=pool,
             cache_tables=tmp_path / "cache2",
         )
+
+
+def test_annual_history_reads_new_operating_fields(tmp_path):
+    """白名单回归：批量快照 → Snapshot → 年报历史要能读到 7 个经营性科目。
+
+    真实数据上曾漏加白名单，`_operating_occupation` 永远判「缺字段」；手算夹具直接构造
+    AnnualFinancials，绕过了 `load_annual_history`，所以没发现。这里从快照夹具走全路。
+    """
+    from engine.data.financials_annual import load_annual_history
+
+    pool, _snapshot_id = _make_pool(tmp_path, ["600519"])
+    current = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))["current"]
+    snapshot = build_snapshot(BatchStore(pool / current), "600519")
+    latest = load_annual_history(snapshot).latest
+    assert latest is not None and latest.fiscal_year == 2025
+    for name, expected in (
+        ("contract_liability", 50), ("advance_receipts", 10), ("prepayment", 5),
+        ("contract_asset", 3), ("finance_receivables", 2),
+        ("notes_payable", 40), ("accounts_payable", 30),
+    ):
+        assert latest.number(name) == pytest.approx(float(expected)), name
+
+
+def test_balance_refresh_reports_steps_at_their_start(tmp_path):
+    """--refresh-balance 进度：抓取前回调 [2/3]、生成新快照前回调 [3/3]。"""
+    pool, _old_id = _make_pool(tmp_path, ["600519"])
+    events: list[tuple[str, object]] = []
+    build_balance_refresh(
+        period="2025-12-31",
+        source=FakeBalanceSource([{"SECURITY_CODE": "600519", "TOTAL_PARENT_EQUITY": 1200}]),
+        pool_dir=pool, cache_tables=tmp_path / "cache2",
+        now=datetime(2026, 11, 28, 21, 0, tzinfo=TZ),
+        note=lambda message: events.append(("note", message)),
+        on_step=lambda index: events.append(("step", index)),
+    )
+    steps = [value for kind, value in events if kind == "step"]
+    assert steps == [2, 3]
+    fetch_note = next(i for i, event in enumerate(events)
+                      if event[0] == "note" and str(event[1]).startswith("联网抓取"))
+    build_note = next(i for i, event in enumerate(events)
+                      if event[0] == "note" and str(event[1]).startswith("生成新快照"))
+    step2, step3 = events.index(("step", 2)), events.index(("step", 3))
+    assert step2 < fetch_note < step3 < build_note

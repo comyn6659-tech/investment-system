@@ -64,8 +64,8 @@ def refresh_balance_command(period: str, *, dry_run: bool, as_json: bool) -> int
     progress(REFRESH_BALANCE_STEPS[0])
     build = build_balance_refresh(
         period=period, source=EastmoneyEarningsSource(), now=None, note=progress,
+        on_step=lambda index: progress(REFRESH_BALANCE_STEPS[index - 1]),
     )
-    progress(REFRESH_BALANCE_STEPS[2])
     progress(
         f"完成：快照 {build.snapshot_id}（旧 {build.previous_snapshot_id} 保留），"
         f"资产负债表 {build.rows.get('balance_full', 0)} 行；"
@@ -74,8 +74,6 @@ def refresh_balance_command(period: str, *, dry_run: bool, as_json: bool) -> int
     if as_json:
         print(json.dumps(build.to_dict(), ensure_ascii=False, indent=2))
     return 0
-
-
 
 
 def monitoring_problems(store: MonitoringStore) -> list[str]:

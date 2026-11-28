@@ -196,6 +196,10 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
         reason = line.split("｜临界：", 1)[1]
         assert "资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason or "距乐观价值" in reason
     assert "银行部分（银行专用估值）" in text
+    assert re.search(
+        r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"
+        r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", text), "总览底部与个股卡片同一写法"
+    assert "东方财富批量快照" not in text
     assert "入池不等于买入" in text
     assert text.splitlines()[1] == CANDIDATE_REVIEW_NOTE
 
@@ -297,6 +301,10 @@ def test_stock_card_structure_and_detail(card):
     for prefix in ("现价 ", "两层价值（元/股）：", "买点线 ", "为什么：", "它是什么：", "局限：",
                    "来源与日期："):
         assert any(line.startswith(prefix) for line in lines), prefix
+    assert re.search(
+        r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"
+        r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", default.markdown), "财务与行情各写各的日期"
+    assert "财务截至" not in default.markdown
     assert any("盈利能力价值" in line and "增长价值" in line and "合理价（基准）" in line
                and "乐观" in line for line in lines)
     assert any("＝盈利能力价值 ＋ 一半增长价值" in line for line in lines)

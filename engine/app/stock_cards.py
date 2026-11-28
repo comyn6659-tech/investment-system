@@ -6,7 +6,9 @@ from typing import Any, Sequence
 
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
-from engine.app.formatting import POOL_LABELS, conclusion_label, money, pct, pct_number
+from engine.app.formatting import (
+    POOL_LABELS, conclusion_label, financial_period_text, money, pct, pct_number,
+)
 from engine.app.formatting import conclusion_note
 from engine.app.intent import Intent
 from engine.app.plain import (
@@ -19,7 +21,6 @@ from engine.app.plain import (
 )
 from engine.app.resolve import Target
 from engine.pools import evaluate_company as evaluate_pool_company
-from engine.valuation.batch import period_label
 from engine.valuation.equity import evaluate_equity
 from engine.valuation.reverse import MAX_YEARS, ImpliedCap, equity_reverse
 
@@ -159,18 +160,15 @@ def sources_line(service, result: dict[str, Any]) -> str:
     policy = block.get("policy") or {}
     snapshot = record.get("snapshot") or {}
     years = snapshot.get("annual_years") or []
-    year_text = f"{max(years)} 年报" if years else "年报"
     latest_interim = service.market.batch.latest_interim_period()
-    interim = (
-        " + " + period_label(latest_interim)
-        if latest_interim
+    has_interim = bool(
+        latest_interim
         and any(
-            str(fact.period or "") == latest_interim
+            fact.metric == "revenue" and str(fact.period or "") == latest_interim
             for fact in result["snapshot"].facts
-            if fact.metric == "revenue"
         )
-        else ""
     )
+    finance_text = financial_period_text(years, latest_interim if has_interim else None)
     price_date = block.get("price_date") or record.get("price_as_of") or "日期未知"
     approval = service.policy.data.get("approval") or {}
     approval_text = service.policy.approval_label
@@ -179,7 +177,7 @@ def sources_line(service, result: dict[str, Any]) -> str:
     review = approval.get("review_date")
     review_text = f"，复核 {review}" if review else ""
     return (
-        f"来源与日期：财务截至 {record.get('as_of')}（{year_text}{interim}）"
+        f"来源与日期：财务：{finance_text}（东方财富）"
         f"｜行情 腾讯财经 {price_date}；政策 {policy.get('policy_id')}"
         f"（{approval_text}{review_text}）；批量快照 {record.get('snapshot_id')}。"
     )

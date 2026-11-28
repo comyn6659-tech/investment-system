@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from engine.valuation.batch import period_label
+
 
 # 1.01 修补期间（决策⑧）的临时提示：候选卡片/排行、回避卡片各用一句；
 # 个股 v1.3、银行 v2.3 生效任务撤掉这两句。
@@ -63,6 +65,13 @@ def conclusion_note(conclusion: str | None) -> str | None:
     return None
 
 
+def financial_period_text(annual_years: Any, interim_period: str | None) -> str:
+    """卡片底部的财务报告期：最新年报 ＋ 最新季报，不写行情日、也不写快照 id。"""
+    years = [int(year) for year in annual_years or ()]
+    text = f"{max(years)} 年报" if years else "年报"
+    return text + (f"＋{period_label(interim_period)}" if interim_period else "")
+
+
 def plain_condition_label(text: str) -> str:
     """条款标签转成股东能读的中文，不改变条件含义。"""
     return str(text).replace("ROE", "净资产收益率")
@@ -75,6 +84,7 @@ __all__ = [
     "POOL_LABELS",
     "conclusion_label",
     "conclusion_note",
+    "financial_period_text",
     "money",
     "pct",
     "pct_number",
