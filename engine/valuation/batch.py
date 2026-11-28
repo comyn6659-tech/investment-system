@@ -25,6 +25,10 @@ BALANCE_MAP = {
     "ACCOUNTS_RECE": "receivables", "SHARE_CAPITAL": "share_capital",
     "LOAN_ADVANCE": "loan_advance", "ACCEPT_DEPOSIT_INTERBANK": "accept_deposit_interbank",
     "TOTAL_ASSETS": "total_assets", "TOTAL_LIABILITIES": "total_liabilities",
+    "CONTRACT_LIAB": "contract_liability", "ADVANCE_RECEIVABLES": "advance_receipts",
+    "PREPAYMENT": "prepayment", "CONTRACT_ASSET": "contract_asset",
+    "FINANCE_RECE": "finance_receivables",
+    "NOTE_ACCOUNTS_PAYABLE": "notes_payable", "ACCOUNTS_PAYABLE": "accounts_payable",
 }
 INCOME_MAP = {
     "TOTAL_OPERATE_INCOME": "revenue", "OPERATE_INCOME": "operating_revenue",

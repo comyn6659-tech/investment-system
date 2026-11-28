@@ -23,6 +23,7 @@ from engine.monitor.batch import (
     CASHFLOW_COLUMNS,
     INCOME_COLUMNS,
     annual_periods,
+    build_balance_refresh,
     build_earnings_snapshot,
 )
 from engine.monitor.conclusions import refresh_conclusions
@@ -47,6 +48,19 @@ class FakeEarningsSource:
         field = {"balance": ("TOTAL_PARENT_EQUITY", 1100), "income": ("PARENT_NETPROFIT", 110)}
         key, value = field.get(statement, ("NETCASH_OPERATE", 150))
         return [{"SECURITY_CODE": code, key: value, "REPORT_DATE": period} for code in self.codes]
+
+
+class FakeBalanceSource:
+    """只提供资产负债表；用来验证 --refresh-balance 只替换这一张表。"""
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+        self.calls: list[tuple[str, str]] = []
+
+    def fetch_statement(self, statement: str, period: str) -> list[dict]:
+        self.calls.append((statement, period))
+        assert statement == "balance"
+        return [dict(row, REPORT_DATE=period) for row in self.rows]
 
 
 # --- 财报季：新快照、旧快照保留、估值切换、缺报表注明、结论变化 -------------
@@ -332,3 +346,59 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
     assert not any(item["code"] == "600036" for item in result["changes"])
     assert not any("600036" in str(item.get("detail", "")) for item in store.changes())
 
+
+# --- §1 数据：--refresh-balance 只替换资产负债表，其它表与旧快照保留 -----------
+def test_balance_refresh_replaces_one_table_and_keeps_rest(tmp_path):
+    pool, old_id = _make_pool(tmp_path, ["600519", "000333"])
+    old_pointer = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))
+    old_dir = pool / old_pointer["current"]
+    source = FakeBalanceSource([
+        {"SECURITY_CODE": "600519", "TOTAL_PARENT_EQUITY": 1200,
+         "CONTRACT_LIAB": 50, "ADVANCE_RECEIVABLES": 10, "PREPAYMENT": 5,
+         "CONTRACT_ASSET": 3, "FINANCE_RECE": 2,
+         "NOTE_ACCOUNTS_PAYABLE": 40, "ACCOUNTS_PAYABLE": 30},
+        {"SECURITY_CODE": "000333", "TOTAL_PARENT_EQUITY": 1300,
+         "CONTRACT_LIAB": 60, "ADVANCE_RECEIVABLES": 0, "PREPAYMENT": 0,
+         "CONTRACT_ASSET": 0, "FINANCE_RECE": 0,
+         "NOTE_ACCOUNTS_PAYABLE": 0, "ACCOUNTS_PAYABLE": 0},
+    ])
+    build = build_balance_refresh(
+        period="2025-12-31", source=source, pool_dir=pool,
+        cache_tables=tmp_path / "cache2", now=datetime(2026, 11, 28, 21, 0, tzinfo=TZ),
+    )
+    pointer = json.loads((pool / "manifest.json").read_text(encoding="utf-8"))
+    assert source.calls == [("balance", "2025-12-31")]
+    assert build.snapshot_id != old_id and old_dir.exists() and build.directory.exists()
+    assert pointer["current"] == build.directory.name
+    assert pointer["earnings_applied"][-1]["kind"] == "balance_refresh"
+    manifest = json.loads((build.directory / "manifest.json").read_text(encoding="utf-8"))
+    names = [entry["file"] for entry in manifest["tables"]]
+    assert names.count("balance-2025-12-31.csv.gz") == 1
+    for name in ("balance-2024-12-31.csv.gz", "income-2025-12-31.csv.gz", "cashflow-2025-12-31.csv.gz"):
+        assert name in names
+
+    store = BatchStore(build.directory)
+    facts = {fact.metric: fact.value for fact in build_snapshot(store, "600519").facts}
+    assert facts["equity_parent"] == 1200
+    assert facts["contract_liability"] == 50
+    assert facts["advance_receipts"] == 10
+    assert facts["prepayment"] == 5
+    assert facts["contract_asset"] == 3
+    assert facts["finance_receivables"] == 2
+    assert facts["notes_payable"] == 40 and facts["accounts_payable"] == 30
+    # 其它表没有重抓，仍按原值可用。
+    assert facts["net_profit_parent"] == 100
+
+    # 旧快照保持原值（只读）。
+    old_store = BatchStore(old_dir)
+    old_facts = {fact.metric: fact.value for fact in build_snapshot(old_store, "600519").facts}
+    assert old_facts["equity_parent"] == 1000
+
+
+def test_balance_refresh_rejects_non_annual_period(tmp_path):
+    pool, _old_id = _make_pool(tmp_path, ["600519"])
+    with pytest.raises(ValueError, match="YYYY-12-31"):
+        build_balance_refresh(
+            period="2025-06-30", source=FakeBalanceSource([]), pool_dir=pool,
+            cache_tables=tmp_path / "cache2",
+        )

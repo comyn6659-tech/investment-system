@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,7 @@ BALANCE_COLUMNS = [
     "TOTAL_LIABILITIES", "MINORITY_EQUITY", "INVENTORY", "NOTE_ACCOUNTS_RECE",
     "ACCOUNTS_RECE", "NOTE_ACCOUNTS_PAYABLE", "ACCOUNTS_PAYABLE", "SHARE_CAPITAL",
     "LOAN_ADVANCE", "ACCEPT_DEPOSIT_INTERBANK",
+    "CONTRACT_LIAB", "ADVANCE_RECEIVABLES", "PREPAYMENT", "CONTRACT_ASSET", "FINANCE_RECE",
 ]
 INCOME_COLUMNS = [
     "SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "NOTICE_DATE", "REPORT_DATE",
@@ -348,6 +350,72 @@ def build_earnings_snapshot(
     )
 
 
+def build_balance_refresh(
+    *,
+    period: str,
+    source: Any,
+    pool_dir: Path | None = None,
+    cache_tables: Path | None = None,
+    now: datetime | None = None,
+    note: Any = None,
+) -> SnapshotBuild:
+    """只重抓一个年报期的资产负债表，替换旧表并切换 `current` 指针；旧快照保留。"""
+    if not re.fullmatch(r"\d{4}-12-31", str(period)):
+        raise ValueError(f"只接受年报期 YYYY-12-31，收到 {period!r}")
+    clock = clock_now(default=now)
+    pool_dir = Path(pool_dir or POOL_DIR)
+    temporary_cache = None
+    if cache_tables is None:
+        temporary_cache = tempfile.TemporaryDirectory(prefix="balance-refresh-")
+        cache_tables = Path(temporary_cache.name)
+    cache_tables = Path(cache_tables)
+    old_dir, old_manifest = current_snapshot_dir(pool_dir)
+    old_id = str(old_manifest.get("snapshot_id") or "")
+    stamp = clock.isoformat(timespec="seconds")
+    if note is not None:
+        note(f"联网抓取 {period} 年报资产负债表")
+    rows = source.fetch_statement("balance", period)
+    new_path = _write_statement(
+        rows, kind="balance_full", period=period, columns=BALANCE_COLUMNS,
+        interface="RPT_F10_FINANCE_GBALANCE", cache_tables=cache_tables, stamp=stamp,
+    )
+    if note is not None:
+        note(f"写资产负债表（{len(rows)} 行），保留其它 {len(old_manifest.get('tables') or []) - 1} 张表")
+    old_paths = [
+        old_dir / str(entry["file"])
+        for entry in old_manifest.get("tables") or []
+        if str(entry.get("file")) != new_path.name
+    ]
+    build_stats = dict(old_manifest.get("build_stats") or {})
+    build_stats.update({"balance_refresh_period": period, "balance_refreshed_at": stamp})
+    directory, manifest = build_snapshot_dir(
+        old_paths + [new_path],
+        parent=pool_dir,
+        as_of=clock.date().isoformat(),
+        window=old_manifest.get("window") or {},
+        scope=old_manifest.get("scope") or {},
+        sources=list(old_manifest.get("sources") or []),
+        untested_conditions=list(old_manifest.get("untested_conditions") or []),
+        build_stats=build_stats,
+    )
+    season = f"balance-refresh-{period}"
+    if note is not None:
+        note(f"生成新快照 {directory.name} 并切换 current 指针")
+    new_id = _switch_pointer(
+        pool_dir, directory=directory, manifest=manifest, season=season, period=period,
+        kind="balance_refresh", previous_id=old_id, stamp=stamp,
+        as_of=clock.date().isoformat(),
+    )
+    universe_codes = _universe_codes(old_dir / "universe.csv.gz")
+    new_codes = _statement_codes([new_path])
+    missing = len(universe_codes - new_codes) if universe_codes else 0
+    return SnapshotBuild(
+        snapshot_id=new_id, directory=directory, previous_snapshot_id=old_id,
+        period=period, season=season, kind="balance_refresh",
+        rows={"balance_full": len(rows)}, missing_companies=missing,
+    )
+
+
 def _universe_codes(path: Path) -> set[str]:
     if not path.exists():
         return set()
@@ -369,6 +437,7 @@ __all__ = [
     "POOL_DIR",
     "SnapshotBuild",
     "annual_periods",
+    "build_balance_refresh",
     "build_earnings_snapshot",
     "current_snapshot_dir",
     "interim_periods",

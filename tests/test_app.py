@@ -598,7 +598,7 @@ def test_help_lists_supported_questions(card):
 
 # --- 只读逐家报告 -----------------------------------------------------------
 def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
-    from engine.app.update_cli import equity_report_line
+    from engine.app.update_reports import equity_report_line
     from engine.app import stock_cards
 
     formal = stock_cards.evaluate_stock(service, "603337", write_ledger=False)
