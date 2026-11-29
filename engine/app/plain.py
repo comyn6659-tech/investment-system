@@ -33,7 +33,8 @@ FAMILY_PLAIN = {
 
 REASON_PLAIN = {
     "NORMALIZED_PROFIT_NONPOSITIVE": (
-        "正常化之后的经营利润不为正（按最近一年营收只往下调算），两层价值不成立，系统不给结论。"
+        "正常经营利润不为正（min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 税率）），"
+        "两层价值不成立，系统不给结论。"
     ),
     "PESSIMISTIC_VALUE_NONPOSITIVE": (
         "按盈利能力算出的每股价值不为正，负价值无法解释，系统不给结论。"
@@ -52,7 +53,7 @@ REASON_PLAIN = {
 
 UNMET_PLAIN = {
     "pessimistic_value_nonpositive": "按盈利能力算出的价值不为正",
-    "normalized_profit_nonpositive": "正常化经营利润不为正",
+    "normalized_profit_nonpositive": "正常经营利润不为正",
     "ocf_to_profit": "经营现金流与利润的匹配程度",
     "net_debt_to_ebitda": "有息负债相对经营利润偏高",
     "loss_years": "有亏损年份",

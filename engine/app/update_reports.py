@@ -24,32 +24,39 @@ REVIEW_STEPS = [
 
 EQUITY_REPORT_TITLE = "个股估值 v2.0 逐家结果（待独立审查）：只读，不写账本、不改结论"
 EQUITY_REPORT_COLUMNS = (
-    "代码 名称（池）：现价｜评级｜状态｜盈利能力价值｜买点线｜合理价｜乐观｜增长占买点线｜"
-    "临界｜结论（无法判断的原因）"
+    "代码 名称（池）：现价（行情日）｜评级｜正常经营利润｜可用现金｜起始回报｜增长起点｜"
+    "盈利能力价值｜买点线｜合理价｜乐观｜临界｜结论（无法判断的原因）"
 )
 
 
 def equity_report_line(item: dict[str, Any]) -> str:
-    """一家公司一行：代码、名称、池、现价、评级、状态、两层价值、买点线与结论。"""
-    from engine.app.formatting import CONCLUSION_LABELS, money, pct
+    """一家公司一行：代码、名称、池、评级、现价与行情日、四个输入、三档、买点线与结论。"""
+    from engine.app.formatting import CONCLUSION_LABELS, POOL_LABELS, money, pct, scale
     from engine.app.plain import undetermined_reason
 
     record = item["record"]
+    inputs = record.get("inputs") or {}
     conclusion = (record.get("trial_conclusion") or {}).get("conclusion") or "undetermined"
     values = record.get("values") or {}
     two_layer = record.get("two_layer") or {}
-    pools = "、".join(item.get("pools") or []) or "池外"
+    pools = "、".join(POOL_LABELS.get(name, name) for name in item.get("pools") or []) or "池外"
     tail = CONCLUSION_LABELS.get(conclusion, "无法判断")
     if conclusion == "undetermined":
         tail = f"{tail}（{undetermined_reason(record)}）"
     critical = "；".join((record.get("critical") or {}).get("items") or []) or "—"
+    roe_candidates = [value for value in (inputs.get("roe_5y"), inputs.get("roe_ttm")) if value is not None]
     return (
         f"{record['code']} {record.get('name') or ''}（{pools}）："
-        f"现价 {money(record.get('price'))} 元｜评级 {(record.get('grade') or {}).get('grade') or '—'}"
-        f"｜状态 {record.get('status')}｜盈利能力价值 {money(values.get('pessimistic'))}"
+        f"现价 {money(record.get('price'))} 元（{record.get('price_as_of') or '—'}）"
+        f"｜评级 {(record.get('grade') or {}).get('grade') or '—'}"
+        f"｜正常经营利润 {scale(two_layer.get('normalized_nopat'))}"
+        f"｜可用现金 {scale(inputs.get('available_cash'))}"
+        f"｜起始回报 {pct(min(roe_candidates)) if roe_candidates else '—'}"
+        f"｜增长起点 {pct(two_layer.get('growth_start'))}"
+        f"｜盈利能力价值 {money(values.get('pessimistic'))}"
         f"｜买点线 {money(two_layer.get('buy_line'))}｜合理价 {money(values.get('base'))}"
         f"｜乐观 {money(values.get('optimistic'))}"
-        f"｜增长占买点线 {pct(two_layer.get('growth_value_share'))}｜临界 {critical}｜结论 {tail}"
+        f"｜临界 {critical}｜结论 {tail}"
     )
 
 

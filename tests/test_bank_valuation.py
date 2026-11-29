@@ -42,7 +42,11 @@ def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
 
 
 def test_fair_pb_and_theory_price_hand_calculation(monkeypatch):
-    """合理市净率 ＝（ROE − g）÷（r − g）；理论价 ＝ 合理市净率 × 每股净资产。"""
+    """合理市净率 ＝（ROE − g）÷（r − g）；理论价 ＝ 合理市净率 × 每股净资产。
+
+    手算（r ＝ 7.9029%）：（0.11 − 0.02）÷（0.079029 − 0.02）＝ 0.09 ÷ 0.059029 ≈ 1.5247 倍；
+    理论价 ＝ 1.5247 × 9.00 元 ≈ 13.72 元；现价 8.00 元 → 现价/理论价 ≈ 0.583。
+    """
     module, policy, equity_policy, macro, inputs = _fixture(monkeypatch)
     out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
     r = out["cost_of_equity"]
@@ -56,6 +60,7 @@ def test_fair_pb_and_theory_price_hand_calculation(monkeypatch):
 
 
 def test_roe_not_above_growth_means_pb_roe_not_applicable(monkeypatch):
+    """ROE 1.5% ≤ g 2% → 分母（r − g）还能算、分子非正，PB-ROE 不适用：不给理论价、结论无法判断。"""
     module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, roe=0.015)
     out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
     assert out["fair_pb"] is None and out["theory_price"] is None
@@ -64,7 +69,12 @@ def test_roe_not_above_growth_means_pb_roe_not_applicable(monkeypatch):
 
 
 def test_candidate_requires_both_price_and_percentile(monkeypatch):
-    """两个条件同时满足才是候选；只满足一条（或都不满足）按规则给等待/回避。"""
+    """两个条件同时满足才是候选；只满足一条（或都不满足）按规则给等待/回避。
+
+    手算：现价 8.00 元 < 理论价 13.72 元、分位 45% → 只满足价格 → 等待；
+    现价 20 元 > 理论价、分位 95% → 回避（两条都触发，写价格那条）；
+    现价 8.00 元 < 理论价、分位 90% → 只满足价格 → 仍判回避（分位 > 80）。
+    """
     module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=45.0)
     out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
     assert out["conclusion"] == "wait" and "还没低于 20%" in out["reason"]

@@ -284,13 +284,13 @@ class ConclusionLedger:
         if rows:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             previous_line = self._last_line_text()
-            legacy = self._legacy_fields()
+            seal = self._seal_fields()
             with self.path.open("a", encoding="utf-8") as handle:
                 for index, row in enumerate(rows):
                     payload = dict(row)
                     payload[PREV_HASH_FIELD] = line_hash(previous_line)
-                    if index == 0 and legacy:
-                        payload.update(legacy)
+                    if index == 0 and seal:
+                        payload.update(seal)
                     line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
                     handle.write(line + "\n")
                     previous_line = line
@@ -307,7 +307,7 @@ class ConclusionLedger:
             return []
         return [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-    def _legacy_lines(self) -> list[str]:
+    def _sealed_lines(self) -> list[str]:
         """老段（还没有 prev_hash 的行）：链是空的时就是全部行。"""
         lines = self._line_texts()
         for index, line in enumerate(lines):
@@ -319,7 +319,7 @@ class ConclusionLedger:
                 return lines[:index]
         return lines
 
-    def _legacy_fields(self) -> dict[str, Any]:
+    def _seal_fields(self) -> dict[str, Any]:
         """第一条上链记录要带的旧段信息；已经上过链就不再写。"""
         lines = self._line_texts()
         if not lines:
@@ -338,13 +338,13 @@ class ConclusionLedger:
         lines = self._line_texts()
         if not lines:
             return None
-        legacy_lines = self._legacy_lines()
+        sealed = self._sealed_lines()
         payload = {
             "schema_version": CHAIN_SCHEMA_VERSION,
             "lines": len(lines),
             "head_hash": line_hash(lines[-1]),
-            "legacy_lines": len(legacy_lines),
-            "legacy_hash": lines_digest(legacy_lines),
+            "legacy_lines": len(sealed),
+            "legacy_hash": lines_digest(sealed),
         }
         self.anchor_path.write_text(
             json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
@@ -451,37 +451,37 @@ class ConclusionLedger:
              if data is not None and PREV_HASH_FIELD in data),
             None,
         )
-        legacy_count = len(lines) if chained_start is None else chained_start - 1
-        report["legacy_lines"] = legacy_count
-        report["chained"] = len(lines) - legacy_count
-        self._check_legacy(parsed, chained_start, legacy_count, problems)
+        sealed_count = len(lines) if chained_start is None else chained_start - 1
+        report["legacy_lines"] = sealed_count
+        report["chained"] = len(lines) - sealed_count
+        self._check_seal(parsed, chained_start, sealed_count, problems)
         self._check_prev_hash(parsed, chained_start, problems)
         self._check_anchor(anchor, lines, problems)
         return report
 
-    def _check_legacy(
+    def _check_seal(
         self, parsed: list[tuple[int, str, dict[str, Any] | None]],
-        chained_start: int | None, legacy_count: int, problems: list[str],
+        chained_start: int | None, sealed_count: int, problems: list[str],
     ) -> None:
         """旧段：总哈希与行数写在第一条上链记录里；没有上链记录时与链头锚点比。"""
-        legacy_texts = [line for _number, line, _data in parsed[:legacy_count]]
-        digest = lines_digest(legacy_texts)
+        sealed_texts = [line for _number, line, _data in parsed[:sealed_count]]
+        digest = lines_digest(sealed_texts)
         if chained_start is None:
-            self._check_anchor_legacy(legacy_texts, problems)
+            self._check_anchor_seal(sealed_texts, problems)
             return
         head = parsed[chained_start - 1][2] or {}
         declared_hash = head.get(LEGACY_HASH_FIELD)
         declared_count = head.get(LEGACY_LINES_FIELD)
         if declared_hash is None or declared_count is None:
-            if legacy_count:
+            if sealed_count:
                 problems.append(
                     f"第 {chained_start} 行是第一条上链记录，但缺 legacy_hash / legacy_lines："
                     "旧段无法校验"
                 )
             return
-        if int(declared_count) != legacy_count:
+        if int(declared_count) != sealed_count:
             problems.append(
-                f"旧段行数不一致：记录声明 {declared_count} 行，实际 {legacy_count} 行（删行或改行）"
+                f"旧段行数不一致：记录声明 {declared_count} 行，实际 {sealed_count} 行（删行或改行）"
             )
         if declared_hash != digest:
             problems.append("旧段总哈希与记录声明不一致（删行或改行）")
@@ -506,7 +506,7 @@ class ConclusionLedger:
                     )
             previous = line
 
-    def _check_anchor_legacy(self, legacy_texts: list[str], problems: list[str]) -> None:
+    def _check_anchor_seal(self, sealed_texts: list[str], problems: list[str]) -> None:
         """还没有上链记录时，旧段总哈希与行数只能与链头锚点比。"""
         try:
             anchor = self.read_anchor()
@@ -514,12 +514,12 @@ class ConclusionLedger:
             return  # 锚点格式问题已由 chain_report 报出
         if anchor is None or "legacy_hash" not in anchor:
             return
-        if int(anchor["legacy_lines"]) != len(legacy_texts):
+        if int(anchor["legacy_lines"]) != len(sealed_texts):
             problems.append(
                 f"旧段行数不一致：链头锚点记录 {anchor['legacy_lines']} 行，"
-                f"实际 {len(legacy_texts)} 行（删行或改行）"
+                f"实际 {len(sealed_texts)} 行（删行或改行）"
             )
-        if str(anchor["legacy_hash"]) != lines_digest(legacy_texts):
+        if str(anchor["legacy_hash"]) != lines_digest(sealed_texts):
             problems.append("旧段总哈希与链头锚点不一致（删行或改行）")
 
     def _check_anchor(
