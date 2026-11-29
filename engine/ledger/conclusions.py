@@ -1,4 +1,9 @@
-"""个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。"""
+"""个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。
+
+链式哈希把账本封起来：第一条带 prev_hash 的新记录同时写旧段总哈希与旧行数，
+链头锚点文件（`equity-conclusions.chain.json`）记总行数与最后一行哈希——删掉旧段、
+新段或最后一行都能查出来。锚点只覆盖结论账本，变动/扫描/池账本不在链内。
+"""
 
 from __future__ import annotations
 
@@ -12,6 +17,10 @@ from engine.data.snapshot import stable_digest
 
 LEDGER_SCHEMA_VERSION = "equity-conclusion-ledger/1"
 PREV_HASH_FIELD = "prev_hash"
+LEGACY_HASH_FIELD = "legacy_hash"
+LEGACY_LINES_FIELD = "legacy_lines"
+CHAIN_SCHEMA_VERSION = "equity-conclusion-chain/1"
+CHAIN_ANCHOR_SUFFIX = ".chain.json"
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 REVERSAL_TYPE = "reversal"
 FORMAL_TYPE = "formal"
@@ -29,6 +38,11 @@ def line_hash(line: str) -> str:
     if not line:
         return "0" * 64
     return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def lines_digest(lines: Iterable[str]) -> str:
+    """旧段总哈希：若干行原文按原顺序用换行连接后取 SHA256。"""
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 class ConclusionLedgerError(RuntimeError):
@@ -270,14 +284,84 @@ class ConclusionLedger:
         if rows:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             previous_line = self._last_line_text()
+            legacy = self._legacy_fields()
             with self.path.open("a", encoding="utf-8") as handle:
-                for row in rows:
+                for index, row in enumerate(rows):
                     payload = dict(row)
                     payload[PREV_HASH_FIELD] = line_hash(previous_line)
+                    if index == 0 and legacy:
+                        payload.update(legacy)
                     line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
                     handle.write(line + "\n")
                     previous_line = line
+            self.write_anchor()
         return {"added": added, "skipped": skipped}
+
+    @property
+    def anchor_path(self) -> Path:
+        """链头锚点：与账本同目录的 `<账本名>.chain.json`。"""
+        return self.path.with_name(self.path.stem + CHAIN_ANCHOR_SUFFIX)
+
+    def _line_texts(self) -> list[str]:
+        if not self.path.exists():
+            return []
+        return [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _legacy_lines(self) -> list[str]:
+        """老段（还没有 prev_hash 的行）：链是空的时就是全部行。"""
+        lines = self._line_texts()
+        for index, line in enumerate(lines):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and PREV_HASH_FIELD in data:
+                return lines[:index]
+        return lines
+
+    def _legacy_fields(self) -> dict[str, Any]:
+        """第一条上链记录要带的旧段信息；已经上过链就不再写。"""
+        lines = self._line_texts()
+        if not lines:
+            return {}
+        for line in lines:
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and PREV_HASH_FIELD in data:
+                return {}
+        return {LEGACY_HASH_FIELD: lines_digest(lines), LEGACY_LINES_FIELD: len(lines)}
+
+    def write_anchor(self) -> dict[str, Any] | None:
+        """把账本当前行数、最后一行哈希与旧段总哈希写进链头锚点；空账本不写。"""
+        lines = self._line_texts()
+        if not lines:
+            return None
+        legacy_lines = self._legacy_lines()
+        payload = {
+            "schema_version": CHAIN_SCHEMA_VERSION,
+            "lines": len(lines),
+            "head_hash": line_hash(lines[-1]),
+            "legacy_lines": len(legacy_lines),
+            "legacy_hash": lines_digest(legacy_lines),
+        }
+        self.anchor_path.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        return payload
+
+    def read_anchor(self) -> dict[str, Any] | None:
+        """读链头锚点；不存在返回 None，格式非法抛错。"""
+        if not self.anchor_path.exists():
+            return None
+        try:
+            payload = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConclusionLedgerError(f"链头锚点不是合法 JSON：{exc}") from exc
+        if not isinstance(payload, dict) or "lines" not in payload or "head_hash" not in payload:
+            raise ConclusionLedgerError("链头锚点缺 lines / head_hash")
+        return payload
 
     def _last_line_text(self) -> str:
         """账本最后一个非空行原文；空账本返回空串（链的起点）。"""
@@ -339,33 +423,129 @@ class ConclusionLedger:
         problems.extend(self.check_chain())
         return problems
 
-    def check_chain(self) -> list[str]:
-        """校验 prev_hash 链：每条带 prev_hash 的行必须等于上一行原文的哈希；删行/改行会被发现。"""
-        problems: list[str] = []
-        if not self.path.exists():
-            return problems
-        previous = ""
-        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), start=1):
-            if not line.strip():
-                continue
+    def chain_report(self) -> dict[str, Any]:
+        """校验旧段总哈希、新段链与链头锚点；返回统计与问题清单（供 --check 输出）。"""
+        lines = self._line_texts()
+        report: dict[str, Any] = {"chained": 0, "total": len(lines), "legacy_lines": 0, "problems": []}
+        problems: list[str] = report["problems"]
+        anchor: dict[str, Any] | None = None
+        try:
+            anchor = self.read_anchor()
+        except ConclusionLedgerError as exc:
+            problems.append(str(exc))
+        if not lines:
+            if anchor is not None:
+                problems.append(
+                    f"账本已空，但链头锚点记录 {anchor.get('lines')} 行：账本被整份删除"
+                )
+            return report
+        parsed: list[tuple[int, str, dict[str, Any] | None]] = []
+        for number, line in enumerate(lines, start=1):
             try:
                 data = json.loads(line)
             except json.JSONDecodeError:
-                continue  # load() 已报格式错误
-            declared = data.get(PREV_HASH_FIELD)
-            if declared is not None:
-                expected = line_hash(previous)
-                if declared != expected:
+                data = None  # load() 已报格式错误
+            parsed.append((number, line, data if isinstance(data, dict) else None))
+        chained_start = next(
+            (number for number, _line, data in parsed
+             if data is not None and PREV_HASH_FIELD in data),
+            None,
+        )
+        legacy_count = len(lines) if chained_start is None else chained_start - 1
+        report["legacy_lines"] = legacy_count
+        report["chained"] = len(lines) - legacy_count
+        self._check_legacy(parsed, chained_start, legacy_count, problems)
+        self._check_prev_hash(parsed, chained_start, problems)
+        self._check_anchor(anchor, lines, problems)
+        return report
+
+    def _check_legacy(
+        self, parsed: list[tuple[int, str, dict[str, Any] | None]],
+        chained_start: int | None, legacy_count: int, problems: list[str],
+    ) -> None:
+        """旧段：总哈希与行数写在第一条上链记录里；没有上链记录时与链头锚点比。"""
+        legacy_texts = [line for _number, line, _data in parsed[:legacy_count]]
+        digest = lines_digest(legacy_texts)
+        if chained_start is None:
+            self._check_anchor_legacy(legacy_texts, problems)
+            return
+        head = parsed[chained_start - 1][2] or {}
+        declared_hash = head.get(LEGACY_HASH_FIELD)
+        declared_count = head.get(LEGACY_LINES_FIELD)
+        if declared_hash is None or declared_count is None:
+            if legacy_count:
+                problems.append(
+                    f"第 {chained_start} 行是第一条上链记录，但缺 legacy_hash / legacy_lines："
+                    "旧段无法校验"
+                )
+            return
+        if int(declared_count) != legacy_count:
+            problems.append(
+                f"旧段行数不一致：记录声明 {declared_count} 行，实际 {legacy_count} 行（删行或改行）"
+            )
+        if declared_hash != digest:
+            problems.append("旧段总哈希与记录声明不一致（删行或改行）")
+
+    def _check_prev_hash(
+        self, parsed: list[tuple[int, str, dict[str, Any] | None]],
+        chained_start: int | None, problems: list[str],
+    ) -> None:
+        """新段：每条带 prev_hash 的行必须等于上一行原文的哈希，且上链后每行都要有。"""
+        if chained_start is None:
+            return
+        previous = parsed[chained_start - 2][1] if chained_start >= 2 else ""
+        for number, line, data in parsed[chained_start - 1:]:
+            if data is not None:
+                declared = data.get(PREV_HASH_FIELD)
+                if declared is None:
+                    problems.append(f"第 {number} 行缺 prev_hash：上链后不允许插入无链行")
+                elif declared != line_hash(previous):
                     problems.append(
                         f"第 {number} 行 prev_hash 与上一行内容哈希不一致："
-                        f"声明 {str(declared)[:12]}…，实际 {expected[:12]}…（删行或改行）"
+                        f"声明 {str(declared)[:12]}…，实际 {line_hash(previous)[:12]}…（删行或改行）"
                     )
             previous = line
-        return problems
+
+    def _check_anchor_legacy(self, legacy_texts: list[str], problems: list[str]) -> None:
+        """还没有上链记录时，旧段总哈希与行数只能与链头锚点比。"""
+        try:
+            anchor = self.read_anchor()
+        except ConclusionLedgerError:
+            return  # 锚点格式问题已由 chain_report 报出
+        if anchor is None or "legacy_hash" not in anchor:
+            return
+        if int(anchor["legacy_lines"]) != len(legacy_texts):
+            problems.append(
+                f"旧段行数不一致：链头锚点记录 {anchor['legacy_lines']} 行，"
+                f"实际 {len(legacy_texts)} 行（删行或改行）"
+            )
+        if str(anchor["legacy_hash"]) != lines_digest(legacy_texts):
+            problems.append("旧段总哈希与链头锚点不一致（删行或改行）")
+
+    def _check_anchor(
+        self, anchor: dict[str, Any] | None, lines: list[str], problems: list[str],
+    ) -> None:
+        """链头锚点：总行数与最后一行哈希；对不上即最后一行被删或被改写。"""
+        if anchor is None:
+            problems.append(
+                f"缺链头锚点 {self.anchor_path.name}：无法证明最后一行没被删除"
+            )
+            return
+        if int(anchor["lines"]) != len(lines):
+            problems.append(
+                f"链头锚点记录 {anchor['lines']} 行，实际 {len(lines)} 行（最后一行被删或追加未记账）"
+            )
+        if str(anchor["head_hash"]) != line_hash(lines[-1]):
+            problems.append("链头锚点的最后一行哈希与实际不一致（最后一行被改写成删行后重写）")
+
+    def check_chain(self) -> list[str]:
+        """兼容旧调用的链校验：返回同一份问题清单。"""
+        return self.chain_report()["problems"]
 
 
 __all__ = [
-    "ConclusionConflict", "ConclusionLedger", "ConclusionLedgerError", "ConclusionRecord",
-    "FORMAL_CONCLUSIONS", "FORMAL_TYPE", "LEDGER_SCHEMA_VERSION", "PREV_HASH_FIELD",
-    "REVERSAL_TYPE", "latest_for_instrument", "line_hash",
+    "CHAIN_ANCHOR_SUFFIX", "CHAIN_SCHEMA_VERSION", "ConclusionConflict", "ConclusionLedger",
+    "ConclusionLedgerError", "ConclusionRecord", "FORMAL_CONCLUSIONS", "FORMAL_TYPE",
+    "LEDGER_SCHEMA_VERSION", "LEGACY_HASH_FIELD", "LEGACY_LINES_FIELD", "PREV_HASH_FIELD",
+    "REVERSAL_TYPE", "latest_for_instrument", "line_hash", "lines_digest",
 ]

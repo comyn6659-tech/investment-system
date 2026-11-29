@@ -161,7 +161,8 @@ def check() -> int:
     policies, policy_failures = policy_problems()
     ledger = ConclusionLedger(ledger_paths.read_path("equity-conclusions.jsonl"))
     ledger_records = ledger.load()
-    ledger_chain = ledger.check_chain()
+    chain = ledger.chain_report()
+    ledger_chain = chain["problems"]
     problems.extend(task["problems"])
     problems.extend(pool_runner.check_all())
     problems.extend(monitoring_problems(monitoring))
@@ -180,6 +181,7 @@ def check() -> int:
                 "policies": policies,
                 "ledger": {
                     "records": len(ledger_records),
+                    "chain": f"已链 {chain['chained']} 行 / 共 {chain['total']} 行",
                     "chain_ok": not ledger_chain,
                 },
                 "problems": problems,

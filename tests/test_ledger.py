@@ -392,8 +392,53 @@ def test_ask_does_not_write_formal_ledger():
     assert len(ConclusionLedger(REAL_LEDGER).load()) == rows_before
 
 
-def test_prev_hash_chain_detects_deleted_line(tmp_path):
-    """v1.3 §5：链式哈希——删掉中间一行，后一行的 prev_hash 对不上。"""
+def _write_legacy(path: Path, records: list[ConclusionRecord]) -> None:
+    """按旧格式写没有 prev_hash 的行（模拟上链之前的历史）。"""
+    path.write_text(
+        "\n".join(json.dumps(row.to_dict(), ensure_ascii=False, sort_keys=True) for row in records)
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_first_chained_record_seals_legacy_segment(tmp_path):
+    """第一条带 prev_hash 的记录同时写旧段总哈希与旧行数；之后删旧行会被查出。"""
+    from engine.ledger.conclusions import LEGACY_HASH_FIELD, LEGACY_LINES_FIELD, lines_digest
+
+    path = tmp_path / "ledger.jsonl"
+    _write_legacy(path, [ConclusionRecord(**{**_formal().__dict__, "snapshot_id": "snap-old-1"}),
+                         ConclusionRecord(**{**_formal().__dict__, "snapshot_id": "snap-old-2"})])
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal(snapshot="snap-new")])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    first_chained = json.loads(lines[2])
+    assert first_chained[LEGACY_LINES_FIELD] == 2
+    assert first_chained[LEGACY_HASH_FIELD] == lines_digest(lines[:2])
+    report = ledger.chain_report()
+    assert (report["chained"], report["total"], report["problems"]) == (1, 3, [])
+
+    path.write_text(lines[0] + "\n" + lines[2] + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("旧段行数不一致" in item for item in problems)
+
+
+def test_chain_detects_deleted_old_line_before_first_chain(tmp_path):
+    """还没有上链记录时，删掉旧段一行靠链头锚点的旧段总哈希查出。"""
+    path = tmp_path / "ledger.jsonl"
+    rows = [_formal(snapshot=f"snap-{index}") for index in range(3)]
+    _write_legacy(path, rows)
+    ledger = ConclusionLedger(path)
+    ledger.write_anchor()
+    assert ledger.chain_report()["problems"] == []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:1] + lines[2:]) + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("旧段行数不一致" in item for item in problems)
+    assert any("旧段总哈希" in item for item in problems)
+
+
+def test_prev_hash_chain_detects_deleted_middle_line(tmp_path):
+    """删掉中间一行，后一行的 prev_hash 对不上。"""
     path = tmp_path / "ledger.jsonl"
     ledger = ConclusionLedger(path)
     rows = [
@@ -403,7 +448,39 @@ def test_prev_hash_chain_detects_deleted_line(tmp_path):
         ledger.append([row])
     lines = path.read_text(encoding="utf-8").splitlines()
     assert all("prev_hash" in line for line in lines)
-    assert ledger.check_chain() == []
+    assert ledger.chain_report()["problems"] == []
     path.write_text(lines[0] + "\n" + lines[2] + "\n", encoding="utf-8")
-    problems = ledger.check_chain()
+    problems = ledger.chain_report()["problems"]
     assert problems and "prev_hash" in problems[0] and "删行或改行" in problems[0]
+
+
+def test_chain_detects_deleted_last_line(tmp_path):
+    """删掉最后一行：链头锚点的总行数与最后一行哈希对不上。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    for index in range(2):
+        ledger.append([_formal(price=10.0 + index, snapshot=f"snap-{index}")])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("最后一行" in item for item in problems)
+
+
+def test_chain_detects_whole_ledger_deleted(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal()])
+    path.write_text("", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("整份删除" in item for item in problems)
+
+
+def test_committed_ledger_anchor_matches(tmp_path):
+    """仓库里的结论账本与链头锚点一致（已链 0 行 / 共 178 行）。"""
+    ledger = ConclusionLedger(REAL_LEDGER)
+    report = ledger.chain_report()
+    assert report["problems"] == []
+    assert report["total"] == len(ledger.load())
+    anchor = ledger.read_anchor()
+    assert anchor is not None and anchor["lines"] == report["total"]
+    assert anchor["legacy_lines"] == report["total"] - report["chained"]
