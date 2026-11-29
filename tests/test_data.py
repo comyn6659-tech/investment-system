@@ -446,9 +446,9 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v23_pending_review_still_shows_numbers(project_root):
-    """v2.3 待独立审查：问答照常算并展示数字与结论，但卡片标待审查、不写正式账本。"""
-    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.3.json").read_text(encoding="utf-8"))
+def test_bank_valuation_v30_pending_review_still_shows_numbers(project_root):
+    """v3.0 待独立审查：问答照常算并展示理论价与分位，但卡片标待审查、不写正式账本。"""
+    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v3.0.json").read_text(encoding="utf-8"))
     assert policy["status"] == "pending_review" and policy["approved"] is False
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)
@@ -457,9 +457,11 @@ def test_bank_valuation_v23_pending_review_still_shows_numbers(project_root):
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
     assert "ledger" not in payload["data"]
-    assert "银行专用估值政策 v2.3" in payload["markdown"] and "待审查" in payload["markdown"]
-    for term in ("三档价值", "距买点线", "敏感度（基准价值）", "市场在赌什么", "正常化"):
+    assert "银行专用估值政策 v3.0" in payload["markdown"] and "待审查" in payload["markdown"]
+    for term in ("PB-ROE 理论价", "现价/理论价", "市净率处于近 10 年", "市场普遍只给理论价的一半左右"):
         assert term in payload["markdown"], term
+    for term in ("三档价值", "买点线", "悲观价值", "资金成本 k"):
+        assert term not in payload["markdown"], term
 
 def test_index_and_etf_names_resolve_to_out_of_scope():
     service = _service()
@@ -486,7 +488,7 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
     assert "data/income-pool/snapshot-" in ASK_OWNERSHIP.as_posix()
     assert CACHE_MARKERS[0] not in ASK_OWNERSHIP.as_posix()
     required = [ASK_OWNERSHIP] + [project_root / relative for relative in (
-        "data/policies/equity-policy-v2.0.json", "data/policies/bank-valuation-v2.3.json",
+        "data/policies/equity-policy-v2.0.json", "data/policies/bank-valuation-v3.0.json",
         "data/policies/cyclical-industries-v2.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
         "data/ledger/update-log.jsonl",

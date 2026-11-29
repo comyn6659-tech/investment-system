@@ -1,4 +1,4 @@
-"""财报季刷新银行估值输入表（v2.2）。
+"""财报季刷新银行估值输入表。
 
 只更新由财报/行情决定的字段：报告期、归母净资产、每股净资产、市净率、股本、价格，
 以及年报季的 ROE 序列（净利润 ÷ 平均归母净资产）。不良率、拨备覆盖率仍来自银行池
@@ -155,7 +155,7 @@ def _write_inputs(
             "report_date": period,
             "source_id": "bank.valuation.inputs",
             "publisher": "东方财富",
-            "definition_note": "银行 v2.2 估值输入；财报季刷新资产负债表口径与 ROE 序列。",
+            "definition_note": "银行估值输入；财报季刷新资产负债表口径与 ROE 序列。",
             "generated_at": clock.isoformat(timespec="seconds"),
         },
     )

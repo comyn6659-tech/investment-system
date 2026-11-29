@@ -1,5 +1,6 @@
-"""把评估结果写进结论账本：个股与银行共用；问答卡片与监测都从这里记账。
+"""把个股评估结果写进结论账本：问答卡片与监测都从这里记账。
 
+银行 v3.0 没有三档价值，正式账本写入待政策批准后另出任务恢复；当前只跳过并写原因。
 本模块只管「算好的结论怎么落账」，不含任何计算，也不排卡片文字。
 """
 
@@ -8,20 +9,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from engine.ledger import trace as policy_trace
 from engine.ledger.conclusions import ConclusionConflict, ConclusionLedger
-from engine.valuation.bank import POLICY as BANK_VALUATION_POLICY
-from engine.valuation.bank import load_policy as load_bank_policy
-from engine.valuation.bank_ledger import append_bank_formal
 from engine.valuation.conclusion import append_evaluation
 
-BANK_FORMAL_PAUSED_REASON = "银行估值政策未批准：暂不给正式结论，不写银行正式账本"
-
-
-def bank_formal_enabled() -> bool:
-    """银行正式结论只在政策已批准时有效；v2.3 待审查（决策⑧），批准前不写银行正式账本。"""
-    policy = load_bank_policy(BANK_VALUATION_POLICY)
-    return policy.get("status") == "approved" and policy.get("approved") is True
+BANK_FORMAL_PAUSED_REASON = "银行估值政策待独立审查：暂不给正式结论，不写银行正式账本"
 
 
 def record_equity(
@@ -57,44 +48,4 @@ def record_equity(
     }
 
 
-def record_bank(
-    valuation: dict[str, Any],
-    *,
-    ledger_path: str | Path,
-    analysis_date: str,
-    price_date: str | None,
-    use_live_quotes: bool = True,
-) -> dict[str, Any]:
-    """追加银行正式结论；政策未批准时只返回原因，不写账本。"""
-    if not bank_formal_enabled():
-        return {"status": "skipped", "reason": BANK_FORMAL_PAUSED_REASON}
-    quote_ref = policy_trace.live_quote_reference(str(price_date)) if (
-        use_live_quotes and price_date
-    ) else None
-    if quote_ref is None:
-        inputs = policy_trace.bank_financial_reference()
-        quote_ref = {
-            "kind": "bank_inputs_price",
-            "snapshot_id": inputs["snapshot_id"],
-            "path": inputs["path"],
-            "sha256": inputs["sha256"],
-            "price_date": str(price_date or ""),
-        }
-    return append_bank_formal(
-        valuation,
-        ledger_path=ledger_path,
-        analysis_date=analysis_date,
-        trace=policy_trace.bank_trace(
-            policy_path=BANK_VALUATION_POLICY,
-            price_date=str(price_date or ""),
-            quote=quote_ref,
-        ),
-    )
-
-
-__all__ = [
-    "BANK_FORMAL_PAUSED_REASON",
-    "bank_formal_enabled",
-    "record_bank",
-    "record_equity",
-]
+__all__ = ["BANK_FORMAL_PAUSED_REASON", "record_equity"]

@@ -19,7 +19,7 @@ from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
-BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.3.json"
+BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v3.0.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
     ROOT / "data" / "pool-valuation" / "pool-member-valuation.json",
@@ -49,7 +49,7 @@ def _compare(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[st
     fields: list[dict[str, Any]] = []
     recorded_values = record.get("values") or {}
     recomputed_values = recomputed.get("values") or {}
-    for key in ("pessimistic", "base", "optimistic"):
+    for key in ("pessimistic", "base", "optimistic", "theory_price"):
         fields.append({
             "name": f"values.{key}",
             "recorded": recorded_values.get(key),
@@ -139,7 +139,7 @@ def _resolve_price(record: dict[str, Any], trace: dict[str, Any] | None) -> tupl
 def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     policy = trace.get("policy") or {}
     policy_file = (
-        BANK_POLICY if str(record.get("policy_version") or "").startswith("bank-valuation-v2")
+        BANK_POLICY if str(record.get("policy_version") or "").startswith("bank-valuation-v")
         else EQUITY_POLICY
     )
     if policy.get("sha256") != policy_trace.file_sha256(policy_file):
@@ -253,13 +253,11 @@ def _bank_summary(record: dict[str, Any]) -> dict[str, Any]:
     valuation = bank_valuation_for(str(record["code"]), price=record.get("price"), price_date=record.get("price_date"))
     if valuation is None:
         raise ValueError(f"银行估值输入中没有 {record['code']}")
-    values = valuation.get("values") or {}
     return {"price": valuation.get("price"), "price_date": str(valuation.get("price_date") or ""),
-            "values": {"pessimistic": values.get("pessimistic"), "base": values.get("base"),
-                       "optimistic": values.get("optimistic")},
-            "grade": "B", "margin_of_safety": valuation.get("margin_of_safety"),
+            "values": {"theory_price": valuation.get("theory_price")},
+            "grade": "B", "margin_of_safety": None,
             "conclusion": valuation.get("conclusion"),
-            "binding_condition": BINDING_TEXT.get(valuation.get("binding_condition"), "")}
+            "binding_condition": BINDING_TEXT["theory_price"]}
 
 
 def _checked_price(
@@ -286,11 +284,11 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
         return _not_recomputable(record, "只读：v2.1 代码已按股东 11-25 决定删除，不再复算")
     if policy_version == "equity-policy-v1.1":
         return _not_recomputable(record, "只读：v1.1 个股代码已按 v1.2 替换删除，不再复算")
-    if policy_version == "equity-policy-v1.2":
-        return _not_recomputable(record, "只读：v1.2 个股代码已按 v1.3 替换删除，不再复算")
-    if policy_version == "bank-valuation-v2.2":
-        return _not_recomputable(record, "只读：v2.2 银行代码已按 v2.3 替换删除，不再复算")
-    if policy_version == "bank-valuation-v2.3":
+    if policy_version in ("equity-policy-v1.2", "equity-policy-v1.3"):
+        return _not_recomputable(record, "只读：v1.2 / v1.3 个股代码已按 v2.0 替换删除，不再复算")
+    if policy_version in ("bank-valuation-v2.2", "bank-valuation-v2.3"):
+        return _not_recomputable(record, "只读：v2.2 / v2.3 银行代码已按 v3.0 替换删除，不再复算")
+    if policy_version == "bank-valuation-v3.0":
         if trace:
             _batch, error = _verify_trace(record, trace)
             if error:

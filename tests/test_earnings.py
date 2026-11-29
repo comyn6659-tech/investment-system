@@ -256,7 +256,7 @@ def test_bank_inputs_refresh_uses_new_report(tmp_path):
     assert row["report_date"] == "2026-12-31" and float(row["parent_equity"]) == 1100.0
     expected_roe = 110 / ((1000 + 1100) / 2)
     assert float(row["roe_latest"]) == pytest.approx(expected_roe)
-    assert BankValuationInputs.from_row(row, in_bank_pool=True).roe_latest == pytest.approx(expected_roe)
+    assert BankValuationInputs.from_row(row, in_bank_pool=True).bvps == pytest.approx(11.0)
 
 
 def test_applied_seasons_reads_current_snapshot_manifest(tmp_path):
@@ -304,7 +304,7 @@ def _old_formal(code: str, *, instrument: str, policy_version: str) -> dict:
 def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monkeypatch):
     """每日更新的结论步骤：银行政策未批准时必须不重跑、不写银行账本，个股照常。
 
-    v2.2 已于 2026-11-27 批准；这条用例覆盖政策万一退回未批准时的保护路径。
+    v3.0 待独立审查：银行正式结论不重跑，只在结果里写原因；个股照常。
     """
     from datetime import date
 
@@ -334,13 +334,8 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
             "block": {"conclusion": "candidate_buy_point"},
         }
 
-    def fake_bank(code: str, **kwargs) -> dict:
-        return {"conclusion": "candidate_buy_point", "name": "招商银行", "values": {}}
-
     monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
     monkeypatch.setattr(conclusions_module, "evaluate_equity", fake_stock)
-    monkeypatch.setattr(conclusions_module, "bank_valuation_for", fake_bank)
-    monkeypatch.setattr(conclusions_module, "bank_formal_enabled", lambda: False)
     store = MonitoringStore(tmp_path)
     result = conclusions_module.refresh_conclusions(
         market=MarketContext(use_live_quotes=False),
@@ -357,7 +352,7 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
     assert sum(1 for row in rows if row["code"] == "600036") == 1
     assert result["changed"] == 1
     assert result["bank_skipped"]["count"] == 1
-    assert "未批准" in result["bank_skipped"]["reason"]
+    assert "待独立审查" in result["bank_skipped"]["reason"]
     assert not any(item["code"] == "600036" for item in result["changes"])
     assert not any("600036" in str(item.get("detail", "")) for item in store.changes())
 

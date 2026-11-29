@@ -139,22 +139,6 @@ def new_records(tmp_path_factory) -> list[dict]:
     return ConclusionLedger(ledger_path).load()
 
 
-def test_bank_pending_policy_does_not_write_formal_record(tmp_path):
-    """银行估值 v2.3 待审查：问答照常算，但 record_bank 不写正式账本。"""
-    from engine.ledger.records import bank_formal_enabled, record_bank
-    from engine.valuation.bank import valuation_for
-
-    assert bank_formal_enabled() is False
-    ledger_path = tmp_path / "equity-conclusions.jsonl"
-    valuation = valuation_for("600036", price=42.58, price_date="2026-11-27")
-    outcome = record_bank(
-        valuation, ledger_path=ledger_path, analysis_date="2026-11-28",
-        price_date="2026-11-27", use_live_quotes=True,
-    )
-    assert outcome["status"] == "skipped" and "未批准" in outcome["reason"]
-    assert not ledger_path.exists() or ConclusionLedger(ledger_path).load() == []
-
-
 @pytest.fixture(scope="module")
 def snapshot():
     return build_snapshot(BATCH, "600519")

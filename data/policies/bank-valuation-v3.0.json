@@ -1,0 +1,99 @@
+{
+  "schema_version": "bank-valuation-policy/4",
+  "policy_id": "bank-valuation-v3.0",
+  "label": "银行专用估值政策 v3.0（待独立审查）",
+  "status": "pending_review",
+  "approved": false,
+  "version_date": "2026-11-29",
+  "supersedes": "bank-valuation-v2.3（不推进）；v2.2 现行",
+  "source_document": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29 草案，待独立审查）",
+  "revision_note": "v3.0（决策⑨）：改用券商最常用的两种方法合用——PB-ROE 推出的合理市净率 × 普通股每股净资产得理论价；市净率在近 10 年月末序列里的分位。两个条件同时满足才是候选。删掉损失率正常化、人行压力损失、悲观趋势外推、三档、k 锚定、最差年下限与市场隐含指标。",
+  "scope": {
+    "applies_to": "bank",
+    "decision_use": "review_preview",
+    "note": "待独立审查（决策⑧）：银行池 11 家照 v3.0 输出候选买点/等待/回避（卡片标「待审查」），不写正式账本；批准前不标「已批准」。池外银行照算理论价与分位，结论固定「池外，不给正式结论」。",
+    "approval": {
+      "approved": false,
+      "approver": null,
+      "status": "待独立审查（决策⑧）",
+      "preconditions": [
+        "原型与合理性检查（36 家，验收工具/银行v3-原型结果.json）",
+        "独立审查通过后由股东批准；批准前规则文件不标已批准"
+      ],
+      "after_approval": "股东批准后另出任务生效：替换生效政策、恢复正式账本写入；v2.2 旧记录只读。"
+    }
+  },
+  "parameters": {
+    "fair_pb": {
+      "rule": "(reported_roe - g) / (r - g)",
+      "theory_price_rule": "fair_pb * bvps",
+      "roe_rule": "最近年报加权平均净资产收益率原值，不做正常化",
+      "bvps_rule": "普通股口径每股净资产（归母净资产 − 其他权益工具）÷ 股本，取现有银行估值输入表",
+      "basis": "PB-ROE：由股息折现模型推出的合理市净率。ROE 用最近年报加权 ROE 原值（不正常化）；g 与个股终值增长同一个字段；r 与个股同一个股权成本（无风险 ＋ Damodaran 股权风险溢价，β 取 1），一把尺子，不另设银行参数。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.1；国信证券银行团队 2019《银行股是否运行在估值走廊下限？》从 DDM 推导 PB 的写法"
+    },
+    "growth": {
+      "rule": "equity_policy.parameters.competitive_advantage.terminal_growth",
+      "basis": "g 直接读个股规则的终值增长（2%），不在银行政策里另写一份数字。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.1（g 与个股终值增长同）"
+    },
+    "cost_of_equity": {
+      "rule": "normalized_risk_free + equity_risk_premium + company_specific_premium",
+      "company_specific_premium": 0.0,
+      "basis": "r 与个股同一个函数、同一日期：规范化无风险利率 ＋ Damodaran 中国股权风险溢价，公司溢价 0（约 7.90%）。不另设银行参数。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.1；equity-policy-v2.0 的 discount_rate"
+    },
+    "percentile": {
+      "window_months": 120,
+      "min_months": 60,
+      "low": 20.0,
+      "high": 80.0,
+      "basis": "市净率在过去 10 年月末序列里的分位；低于 20% 为低位、高于 80% 为高位（五分位，研报常用「处于十年 X% 分位」）。序列不足 5 年（60 个月）不给分位、也不给结论。股息率分位只展示。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.2"
+    },
+    "conclusion": {
+      "candidate": "price < theory_price and pb_percentile < low",
+      "avoid": "price > theory_price or pb_percentile > high",
+      "wait": "otherwise",
+      "basis": "候选 ＝ 现价低于理论价 且 市净率分位低于 20%；回避 ＝ 现价高于理论价 或 市净率分位高于 80%；其余等待。两个条件同时满足才算候选（股东确认）。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.3"
+    },
+    "critical": {
+      "percentile_points": 5.0,
+      "distance_threshold": 0.05,
+      "basis": "临界 ＝ 分位离 20 或 80 不到 5 个点，或现价离理论价不到 5%；复用个股 critical.py 的距离写法，只标注、不改结论。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.3；项目总纲第 6 节"
+    }
+  },
+  "sources": [
+    {"name": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md", "role": "v3.0 规则原文与参数出处", "reference": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29）"},
+    {"name": "设计文件/验收工具/银行v3-原型.py", "role": "36 家原型结果（r 7.9%、g 2%、20/80/5）", "reference": "设计文件/验收工具/银行v3-原型结果.json"},
+    {"name": "国信证券银行团队（2019）《银行股是否运行在估值走廊下限？》", "role": "由 DDM 推导合理市净率的 PB-ROE 写法", "reference": "简化方案 二.1 出处"},
+    {"name": "东方财富", "role": "银行输入表（每股净资产、股本、市净率与股息率的月末序列）", "reference": "data/bank-pool/valuation-v2/inputs.csv.gz"}
+  ],
+  "approval": {
+    "decision": "未批准：v3.0 简化草案，待独立审查（决策⑧）",
+    "approved_by": null,
+    "approved_at": null,
+    "review_date": null,
+    "review_cycle": "独立审查通过后由股东批准；批准前不写正式账本、卡片标「待审查」",
+    "basis": [
+      "简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29，决策⑨）",
+      "验收工具/银行v3-原型结果.json：36 家理论价、合理市净率、市净率分位与结论"
+    ],
+    "known_limitations": [
+      "PB-ROE 只用 ROE 与账面净资产，账面坏账可能低估；系统不替你判断折扣对不对。",
+      "市场普遍只给理论价的一半左右（原型 36 家现价/理论价中位数约 0.47），理论价不等于该买的价格。",
+      "历史分位只描述过去 10 年的相对位置；序列不足 5 年不给分位、也不给结论。",
+      "只能前向验证，不能历史回测。"
+    ],
+    "status": "待独立审查（决策⑧）"
+  },
+  "runtime_parameters": {
+    "note": "运行参数：决定何时拒绝给结论，不改变任何投资规则。",
+    "freshness": {
+      "rule": "套个股同一新鲜度规则（equity-policy-v2.0 runtime_parameters.freshness.price_max_trading_days）",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 二.4（价格过期套个股同一新鲜度规则）"
+    }
+  }
+}

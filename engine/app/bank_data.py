@@ -81,22 +81,15 @@ def _bank_equity_basis(service, code: str, inputs: dict | None) -> tuple[float |
     return net_profit / roe, "2025 归母净利润 ÷ 加权净资产收益率推算"
 
 
-def _bank_return_metrics(
-    inputs: dict | None, *, price: float | None, shares: float | None
-) -> tuple[float | None, float | None]:
-    """股息率与最新 ROE：输入不全就留空，不做近似，也不吞掉说不清的错误。"""
-    dividend_yield = None
-    roe = None
+def _dividend_yield(inputs: dict | None, *, price: float | None, shares: float | None) -> float | None:
+    """股息率 ＝ 每股收益 × 近 3 年派息率 ÷ 现价；输入不全就留空，不做近似。"""
     if not inputs:
-        return dividend_yield, roe
+        return None
     net_profit = to_float(inputs.get("base_net_profit"))
     payout = to_float(inputs.get("payout_3y"))
-    if net_profit is None or payout is None:
-        return dividend_yield, roe
-    roe = to_float(inputs.get("roe_latest"))
-    if price and shares:
-        dividend_yield = (net_profit / shares) * payout / price
-    return dividend_yield, roe
+    if net_profit is None or payout is None or not price or not shares:
+        return None
+    return (net_profit / shares) * payout / price
 
 
 def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[str, Any]:
@@ -110,7 +103,7 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         else service.market.batch.shares_for(code)
     )
     equity, equity_basis = _bank_equity_basis(service, code, inputs)
-    dividend_yield, roe = _bank_return_metrics(inputs, price=price, shares=shares)
+    dividend_yield = _dividend_yield(inputs, price=price, shares=shares)
     valuation = bank_valuation_for(
         code, price=price, price_date=price_date, analysis_date=service.analysis_date,
     )
@@ -137,7 +130,6 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
             if price is not None and (valuation or {}).get("bvps") else None
         ),
         "dividend_yield": dividend_yield,
-        "roe": roe,
         "indicator": indicator,
         "npl": indicator.get("npl_ratio") or bank_row.get("npl_ratio"),
         "provision": indicator.get("provision_coverage") or bank_row.get("provision_coverage"),

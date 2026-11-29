@@ -171,7 +171,7 @@ def test_overview_payload_groups_by_type_and_carries_filters(web):
     assert payload["data_date"] and payload["card_markdown"].splitlines()[0].startswith("**结论：")
 
 
-def test_overview_uses_ledger_for_stocks_and_hides_bank_v22_values(web):
+def test_overview_uses_ledger_for_stocks_and_bank_theory_price(web):
     status, payload = get_json(_api(web["url"], "api/overview"))
     assert status == 200
     latest: dict[str, dict] = {}
@@ -179,9 +179,9 @@ def test_overview_uses_ledger_for_stocks_and_hides_bank_v22_values(web):
         latest[str(record.get("code")).zfill(6)] = record
     for row in payload["rows"]:
         if row["type"] == "银行池":
-            # 银行行：合理价（基准）、买点线与距离都来自同一次 v2.2 估值。
+            # 银行行：PB-ROE 理论价与现价/理论价来自同一次 v3.0 估值；没有买点线。
             assert row["fair_value"] is not None, row["code"]
-            assert row["entry"] is not None and row["distance"] is not None
+            assert row["entry"] is None and row["distance"] is not None
             assert row["price_over_fair_value"] is not None
             continue
         record = latest.get(row["code"])

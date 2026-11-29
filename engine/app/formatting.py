@@ -8,7 +8,7 @@ from engine.valuation.batch import period_label
 
 
 # 1.01 修补期间（决策⑧）的临时提示：候选卡片/排行、回避卡片各用一句；
-# 个股 v1.3、银行 v2.3 生效任务撤掉这两句。
+# 个股 v2.0、银行 v3.0 生效任务撤掉这两句。
 CANDIDATE_REVIEW_NOTE = "估值规则修补中，候选只作研究线索，不作买入依据"
 AVOID_NOT_SELL_NOTE = "回避＝现在偏贵、不建议新买，不等于该卖"
 

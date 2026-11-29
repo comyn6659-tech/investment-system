@@ -195,7 +195,7 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
     for line in critical:
         reason = line.split("｜临界：", 1)[1]
         assert "资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason or "距乐观价值" in reason
-    assert "银行部分（银行专用估值）" in text
+    assert "银行部分（PB-ROE 理论价 ＋ 市净率分位）" in text
     assert re.search(
         r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"
         r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", text), "总览底部与个股卡片同一写法"
@@ -205,21 +205,16 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
 
 
 def test_ranking_bank_card_sections_and_note(card):
-    """银行排行：标题家数写实；候选分段与个股同一套规则；临时提示在第一行下面。"""
+    """银行排行：标题家数写实；候选分段（非临界／临界）与现价/理论价口径。"""
     text = card("银行池里谁离买点最近").markdown
     lines = text.splitlines()
     assert lines[1] == CANDIDATE_REVIEW_NOTE
     assert "银行池" in lines[0]
-    non_critical = _section_lines(text, "候选买点（非临界")
-    critical = _section_lines(text, "候选买点（临界")
-    if non_critical or critical:
-        match = re.search(r"共 (\d+) 家，列 (\d+) 家", lines[0])
-        assert match and len(non_critical) + len(critical) == int(match.group(2))
-        for line in non_critical + critical:
-            assert "现价" in line and "买点线" in line and "距买点线" in line
-    else:
-        assert "当前没有候选买点" in lines[0]
-    for word in ("银行估值重做中", "报表事实"):
+    non_critical = _section_lines(text, "候选买点（")
+    assert "候选买点（1 家" in text
+    for line in non_critical:
+        assert "现价" in line and "PB-ROE 理论价" in line and "现价/理论价" in line
+    for word in ("银行估值重做中", "报表事实", "买点线", "三档"):
         assert word not in text, word
 
 
@@ -334,29 +329,27 @@ def test_undetermined_stock_card_explains_why_and_hides_numbers(card):
 def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级",
-                  "三档价值", "买点线", "正常化", "敏感度"):
+                  "PB-ROE 理论价", "现价/理论价", "市净率处于近 10 年"):
         assert label in text, label
-    assert "**结论：" in text and "银行专用估值政策 v2.3" in text
-    assert "市场在赌什么" in text and "只做对照，不参与结论" in text
-    assert "三档价值（包括买点线＝悲观价值）都直接受资金成本 k 影响" in text
+    assert "**结论：" in text and "银行专用估值政策 v3.0" in text
+    assert "市场普遍只给理论价的一半左右" in text and "便宜与否主要看历史分位" in text
     assert "银行估值复核中" not in text
-    # 银行卡片按 T11f 会写「正常化/悲观 ROE」，ROE 这一项对银行行是允许的。
+    for banned in ("买点线", "三档", "悲观", "基准价值", "乐观价值", "资金成本 k"):
+        assert banned not in text, banned
     for term in (set(BANNED_TERMS) | set(INTERNAL_TERMS)) - {"ROE"}:
         assert term not in text, term
 
     for question, ownership in (("平安银行怎么样", "民企"), ("宁波银行怎么样", "地方国企")):
         outside = card(question).markdown
-        assert "未通过入池筛选，数字不构成买点" in outside, question
-        assert "是否在银行池：否" in outside, question
-        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "三档价值", "悲观价值"):
-            assert label in outside, (question, label)
-        # 池外银行只写「悲观价值」，不出现买点线。
-        assert "买点线" not in outside and "距买点线" not in outside, question
-        outside_detail = card(question, detail=True).markdown
-        assert "买点线" not in outside_detail and "距买点线" not in outside_detail, question
-        assert ownership in outside and "池外" in outside, question
-        # 池外不给正式结论，也不写「候选买点」标签。
         assert "**结论：无法判断**" in outside, question
+        assert "池外，不给正式结论" in outside, question
+        assert "是否在银行池：否" in outside, question
+        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "PB-ROE 理论价"):
+            assert label in outside, (question, label)
+        assert "买点线" not in outside and "三档" not in outside, question
+        outside_detail = card(question, detail=True).markdown
+        assert "买点线" not in outside_detail and "三档" not in outside_detail, question
+        assert ownership in outside and "池外" in outside, question
         _assert_outside_bank_no_conclusion(outside, question)
 
 
@@ -486,28 +479,28 @@ def test_conclusion_note_covers_candidate_and_avoid_only():
     assert conclusion_note("wait") is None and conclusion_note("undetermined") is None
 
 
-def test_bank_card_shows_v22_numbers_and_market_bet(card):
-    """v2.2 生效：银行卡片与 --detail 都给三档价值、悲观价值、敏感度与「市场在赌什么」。"""
+def test_bank_card_shows_v30_numbers_and_decision_rule(card):
+    """v3.0：银行卡片与 --detail 都给理论价、合理市净率、分位与板块中位数。"""
     for question in ("招商银行怎么样", "平安银行怎么样"):
         text = card(question).markdown
-        assert "市场在赌什么" in text and "三档价值" in text, question
-        assert "悲观价值" in text and "敏感度（基准价值）" in text, question
-    # 池内写买点线；池外只写悲观价值。
-    assert "买点线" in card("招商银行怎么样").markdown
-    assert "买点线" not in card("平安银行怎么样").markdown
+        assert "PB-ROE 理论价" in text and "合理市净率" in text, question
+        assert "便宜与否主要看历史分位" in text, question
+    assert "市净率处于近 10 年" in card("招商银行怎么样").markdown
     detail = card("招商银行怎么样", detail=True).markdown
-    assert "【详情】" in detail and "总股本" in detail and "归母净资产" in detail
-    assert "普通股每股净资产 B" in detail and "市场隐含资金成本" in detail
-    assert "近 3 年派息率" in detail
+    assert "【详情】" in detail and "股本" in detail and "归母净资产" in detail
+    assert "结论规则：候选 = 现价 < 理论价 且 分位 < 20%" in detail
+    assert "临界项：" in detail
 
 
 def test_bank_ranking_card_ranks_formal_conclusions(card):
-    """银行池排行按现价距买点线排序，只列有正式结论的银行。"""
+    """银行池排行按现价/理论价排序，只列有正式结论的银行。"""
     text = card("银行池里谁离买点最近").markdown
     assert "**结论：银行池" in text
     assert "候选买点" in text or "没有候选买点" in text
-    assert "距买点线" in text
+    assert "现价/理论价" in text and "PB-ROE 理论价" in text
     assert "银行估值重做中" not in text and "报表事实" not in text
+    for banned in ("买点线", "三档", "悲观价值"):
+        assert banned not in text, banned
 
 
 def test_bank_without_valuation_inputs_gets_one_sentence(service):
@@ -546,11 +539,14 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        # v2.3 待审查：池内银行照常算结论（候选买点/等待/回避），附三档价值，卡片标待审查。
+        # v3.0 待审查：池内银行照常算结论（候选买点/等待/回避），附理论价与分位，卡片标待审查。
         assert conclusion in ("candidate_buy_point", "wait", "avoid"), (code, conclusion)
-        assert "**结论：" in text and "三档价值" in text, (code, text[:80])
-        assert "银行专用估值政策 v2.3" in text and "待审查" in text, code
+        assert "**结论：" in text and "PB-ROE 理论价" in text, (code, text[:80])
+        assert "市净率处于近 10 年" in text and "现价/理论价" in text, code
+        assert "银行专用估值政策 v3.0" in text and "待审查" in text, code
         assert "银行估值重做中" not in text, code
+        for banned in ("买点线", "三档", "悲观价值"):
+            assert banned not in text, (code, banned)
 
 
 def test_index_and_etf_questions_get_one_scope_sentence(card):
@@ -712,18 +708,18 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
 
 # --- `./update --check` 的政策文件自检 ---------------------------------------
 def test_update_check_covers_policy_files_and_pending_review():
-    """--check 覆盖当前政策文件：个股 v2.0、银行 v2.3（待审查）、三池与监测政策（已批准）。"""
+    """--check 覆盖当前政策文件：个股 v2.0、银行 v3.0（待审查）、三池与监测政策（已批准）。"""
     from engine.app.update_cli import policy_problems
 
     facts, problems = policy_problems()
     assert problems == []
     assert facts["equity-policy-v2.0.json"]["policy_id"] == "equity-policy-v2.0"
-    assert facts["bank-valuation-v2.3.json"]["policy_id"] == "bank-valuation-v2.3"
+    assert facts["bank-valuation-v3.0.json"]["policy_id"] == "bank-valuation-v3.0"
     assert {item["policy_id"] for item in facts.values()} == {
-        "equity-policy-v2.0", "bank-valuation-v2.3", "quality-pool-v1.2",
+        "equity-policy-v2.0", "bank-valuation-v3.0", "quality-pool-v1.2",
         "income-pool-v1", "bank-pool-v1", "pool-monitoring-v1",
     }
-    pending = ("equity-policy-v2.0", "bank-valuation-v2.3")
+    pending = ("equity-policy-v2.0", "bank-valuation-v3.0")
     for item in facts.values():
         if item["policy_id"] in pending:
             assert item["status"] == "pending_review" and item["approved"] is False

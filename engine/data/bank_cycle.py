@@ -5,8 +5,7 @@
   各家换准则的年份不一样）；另有 `OPERATE_PROFIT`、`INCOME_TAX`、`PARENT_NETPROFIT`；
 - 银行资产负债表 F10 `zcfzbAjaxNew`：`LOAN_ADVANCE`、`PREFERRED_SHARES`、`PERPETUAL_BOND`；
 - 主要指标 `RPT_F10_FINANCE_MAINFINADATA`：`OVERDUE_LOANS`、`NON_PERFORMING_LOAN`、
-  `LOAN_PROVISION_RATIO`、`GROSSLOANS`，以及 v2.2 修订 3 用的 `EPSJB`（基本每股收益）、
-  `ROEJQ`（加权 ROE）。
+  `LOAN_PROVISION_RATIO`、`GROSSLOANS`，以及 `EPSJB`（基本每股收益）、`ROEJQ`（加权 ROE）。
 
 F10 年度报表接口的 `dates` 一次最多返回 5 个日期，所以 11 个年报按每批 ≤5 个分批请求
 再合并（见 `_date_batches`）。
@@ -14,7 +13,7 @@ F10 年度报表接口的 `dates` 一次最多返回 5 个日期，所以 11 个
 表 `data/bank-pool/credit-cycle.csv.gz` 只追加表里还没取到数据的年份、不覆盖已有数据的行；
 上次留下的空年份（例如接口单次只回 5 个日期那次）重跑时会补上。取不到的格子留空，原因写在
 同一行的 `missing` 列，不填补、不猜。银行名单取自同目录 `valuation-inputs.csv.gz`
-（42 家，含池外）。本模块只供银行估值 v2.2 影子使用，不改任何正式结论。
+（42 家，含池外）。本模块只供只读取数使用，不改任何正式结论；v3.0 估值只读 `ROEJQ`。
 """
 
 from __future__ import annotations
@@ -272,7 +271,7 @@ def _years_with_data(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[int]]:
     """已有数据的年份：按代码归集，用来判断哪些年份还需要抓。
 
     只有关键列都取到才算“有数据”；上次留下的空行（例如接口只回 5 个日期那次）
-    不算，下次会重抓并补上。优先股、永续债取不到不算缺（v2.2 不用这两列）；
+    不算，下次会重抓并补上。优先股、永续债取不到不算缺（v3.0 不用这两列）；
     加权 ROE 取不到也不算缺，但基本每股收益取不到必须重抓。
     """
     known: dict[str, set[int]] = {}

@@ -1,6 +1,7 @@
-"""银行历史位置：读银行估值输入里的近 10 年月末市净率与股息率序列，算分位并排一行说明。
+"""银行历史位置：读银行估值输入里的近 10 年月末市净率与股息率序列，算分位。
 
-本模块只读固定表、只做描述性统计，不给买点、不参与结论、不写账本。
+市净率分位参与 v3.0 结论（低于 20% 算低位），股息率分位只展示；序列不足 5 年不给分位。
+本模块只读固定表、只做描述性统计，不写账本。
 """
 
 from __future__ import annotations
@@ -9,8 +10,11 @@ from functools import lru_cache
 from typing import Any
 
 from engine.pools.tables import read_table
-from engine.valuation.bank import current_inputs
+from engine.valuation.bank_table import current_inputs
 from engine.valuation.numbers import to_float
+
+LOW_PERCENTILE = 20.0
+HIGH_PERCENTILE = 80.0
 
 
 @lru_cache(maxsize=1)
@@ -36,19 +40,19 @@ def position(code: str) -> dict[str, Any]:
     }
 
 
-def one_line(code: str) -> str:
-    """卡片上的一行历史位置；序列不足或没有序列时写明原因，不补数。"""
-    item = position(code)
-    if item["status"] == "ok" and item["pb_percentile"] is not None and item["dy_percentile"] is not None:
+def percentile_line(item: dict[str, Any]) -> str:
+    """卡片上的一行分位：市净率分位参与结论、股息率分位只展示；没有序列时写明原因。"""
+    if item["status"] == "ok" and item["pb_percentile"] is not None:
+        dy = item["dy_percentile"]
+        dy_text = f"，股息率 {dy:.1f}% 分位（只展示）" if dy is not None else ""
         return (
-            f"历史位置：市净率处于近 10 年 {item['pb_percentile']:.0f}% 分位，"
-            f"股息率处于 {item['dy_percentile']:.0f}% 分位"
-            f"（历史分位用东方财富市场市净率与分红数据，可用 {item['months']} 个月月末序列；"
-            "市场市净率与卡片普通股口径可能略有差异，未做换算，只作描述，不给买点）。"
+            f"市净率处于近 10 年 {item['pb_percentile']:.1f}% 分位"
+            f"（低于 {LOW_PERCENTILE:.0f}% 为低位、高于 {HIGH_PERCENTILE:.0f}% 为高位）{dy_text}"
+            f"；序列 {item['start'] or '—'}–{item['end'] or '—'}，{item['months']} 个月月末"
         )
     if item["status"] == "insufficient":
-        return f"历史位置：可用月末序列 {item['months']} 个月，不足 5 年，未计算分位。"
-    return "历史位置：暂无可用历史估值序列。"
+        return f"分位：可用月末序列 {item['months']} 个月，不足 5 年，未计算分位（不给结论）"
+    return "分位：暂无可用历史估值序列（不给结论）"
 
 
-__all__ = ["one_line", "position"]
+__all__ = ["LOW_PERCENTILE", "HIGH_PERCENTILE", "percentile_line", "position"]

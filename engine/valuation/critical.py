@@ -1,6 +1,7 @@
-"""临界标注：敏感度使结论变一档，或现价离买点线/乐观价值不到 5% 时标「临界」。
+"""临界标注：敏感度使结论变一档，或现价离分界线不到 5% 时标「临界」。
 
-个股与银行共用同一套判断与文字；临界只标注、不改结论（政策 v1.3 §一.3、v2.3 §4）。
+个股按敏感度重算与买点线/乐观价值距离；银行按分位距 20 / 80 与现价距理论价，复用
+这里的距离写法。临界只标注、不改结论。
 """
 
 from __future__ import annotations
@@ -17,15 +18,14 @@ CONCLUSION_LABELS = {
 SENSITIVITY_LABELS = {
     "discount_rate": "资金成本",
     "competitive_years": "竞争优势期",
-    "bank_discount_rate": "k",
 }
 
 
 def sensitivity_label(variable: str, delta: float) -> str:
-    """敏感度档位的中文读法：资金成本 ±1pp、竞争优势期 ±5 年、k ±1pp。"""
+    """敏感度档位的中文读法：资金成本 ±1pp、竞争优势期 ±5 年。"""
     name = SENSITIVITY_LABELS.get(str(variable), "参数")
     sign = "+" if delta > 0 else "−"
-    if variable in ("discount_rate", "bank_discount_rate"):
+    if variable == "discount_rate":
         return f"{name} {sign}{abs(delta) * 100:.0f}pp"
     return f"{name} {sign}{abs(delta):.0f} 年"
 
