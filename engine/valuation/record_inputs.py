@@ -27,24 +27,22 @@ def usable_number(snapshot: Snapshot | None, fact_id: str) -> float | None:
 def inputs_payload(inputs: CompanyInputs) -> dict[str, Any]:
     """写进记录的输入快照：每个数字都能与年报逐项核对。"""
     return {
-        'revenue': inputs.revenue, 'ebit_margin': inputs.ebit_margin, 'tax_rate': inputs.tax_rate,
-        'payout': inputs.payout, 'payout_years': list(inputs.payout_years),
-        'payout_missing_years': list(inputs.payout_missing_years), 'roe_latest': inputs.roe_latest,
-        'roe_5y': inputs.roe_5y, 'revenue_cagr5': inputs.revenue_cagr5,
-        'year1_growth': inputs.year1_growth, 'year1_basis': inputs.year1_basis,
+        'revenue_fy': inputs.revenue_fy, 'revenue_ttm': inputs.revenue_ttm,
+        'ytd_revenue_yoy': inputs.ytd_revenue_yoy,
+        'ebit_fy': inputs.ebit_fy, 'ebit_ttm': inputs.ebit_ttm,
+        'tax_rate': inputs.tax_rate, 'tax_rate_years': list(inputs.tax_rate_years),
+        'roe_5y': inputs.roe_5y, 'roe_ttm': inputs.roe_ttm,
+        'revenue_cagr5': inputs.revenue_cagr5,
         'debt': inputs.debt, 'debt_components': inputs.debt_components,
         'missing_debt_components': list(inputs.missing_debt_components),
         'average_debt': inputs.average_debt, 'interest_expense': inputs.interest_expense,
         'interest_missing': inputs.interest_missing, 'monetary_funds': inputs.monetary_funds,
-        'cash_equivalents_end': inputs.cash_equivalents_end,
-        'cash_equivalents_component': inputs.cash_equivalents_component,
-        'non_cash_equivalents': inputs.non_cash_equivalents,
-        'operating_cash_need': inputs.operating_cash_need, 'available_cash': inputs.available_cash,
+        'operating_occupation': inputs.operating_occupation,
+        'operating_missing_fields': list(inputs.operating_missing_fields),
+        'available_cash': inputs.available_cash,
         'minority_equity': inputs.minority_equity, 'net_profit': inputs.net_profit,
         'net_profit_parent': inputs.net_profit_parent, 'minority_profit': inputs.minority_profit,
-        'loan_advance': inputs.loan_advance,
-        'accept_deposit_interbank': inputs.accept_deposit_interbank,
-        'total_assets': inputs.total_assets, 'ocf_5y': inputs.ocf_5y, 'profit_5y': inputs.profit_5y,
+        'ocf_5y': inputs.ocf_5y, 'profit_5y': inputs.profit_5y,
         'loss_years': inputs.loss_years, 'loss_years_7': inputs.loss_years_7,
         'loss_missing_10': list(inputs.loss_missing_10),
         'loss_missing_7': list(inputs.loss_missing_7),
@@ -53,36 +51,8 @@ def inputs_payload(inputs: CompanyInputs) -> dict[str, Any]:
         'ocf_capex_3y_total': inputs.ocf_capex_3y_total,
         'dividend_missing_years': list(inputs.dividend_missing_years),
         'available_years': inputs.available_years, 'ebitda': inputs.ebitda,
-        'ebit_margin_ttm': inputs.ebit_margin_ttm,
-        'ytd_revenue_yoy': inputs.ytd_revenue_yoy, 'ytd_profit_yoy': inputs.ytd_profit_yoy,
-        'operating_occupation': inputs.operating_occupation,
-        'operating_fields_missing': inputs.operating_fields_missing,
         'notes': list(inputs.notes),
     }
-
-
-def base_year_change(
-    record: dict[str, Any], inputs: CompanyInputs, history: FinancialHistory, base_year: int,
-) -> tuple[float | None, float | None]:
-    """基期与上一财年的营业收入、归母净利润同比；写入记录的 base_year_change。"""
-    prior_year = history.year(base_year - 1)
-    prior_revenue = prior_year.number('revenue') if prior_year is not None else None
-    prior_profit = prior_year.number('net_profit_parent') if prior_year is not None else None
-    revenue_yoy = (
-        inputs.revenue / prior_revenue - 1.0
-        if prior_revenue not in (None, 0) and prior_revenue > 0 else None
-    )
-    profit_yoy = (
-        inputs.net_profit_parent / prior_profit - 1.0
-        if prior_profit not in (None, 0) and prior_profit > 0
-        and (inputs.net_profit_parent is not None) else None
-    )
-    record['base_year_change'] = {
-        'fiscal_year': base_year, 'revenue': inputs.revenue, 'prior_revenue': prior_revenue,
-        'revenue_yoy': revenue_yoy, 'net_profit_parent': inputs.net_profit_parent,
-        'prior_net_profit_parent': prior_profit, 'profit_yoy': profit_yoy,
-    }
-    return revenue_yoy, profit_yoy
 
 
 def _payout_stats(
@@ -164,7 +134,4 @@ def price_fact(snapshot: Snapshot | None) -> dict[str, Any] | None:
     }
 
 
-__all__ = [
-    "base_year_change", "compute_selection_metrics", "inputs_payload", "price_fact",
-    "usable_number",
-]
+__all__ = ["compute_selection_metrics", "inputs_payload", "price_fact", "usable_number"]

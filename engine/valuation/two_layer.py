@@ -78,7 +78,6 @@ class TwoLayerValues:
     wacc: float
     terminal_growth: float
     competitive_years: int
-    normalized_revenue: float
     normalized_nopat: float
     roic_start: float
     growth_start: float
@@ -96,7 +95,6 @@ class TwoLayerValues:
         return {
             "wacc": self.wacc, "terminal_growth": self.terminal_growth,
             "competitive_years": self.competitive_years,
-            "normalized_revenue": self.normalized_revenue,
             "normalized_nopat": self.normalized_nopat,
             "roic_start": self.roic_start, "growth_start": self.growth_start,
             "bridge": self.parent.to_dict(),
@@ -110,28 +108,25 @@ class TwoLayerValues:
         }
 
 
-def normalized_revenue(inputs: CompanyInputs) -> tuple[float, str]:
-    """正常化营收只往下调：取最近财年营收与「按今年累计营收同比调整后」的较低者。"""
-    latest = float(inputs.revenue)
-    yoy = float(inputs.year1_growth or 0.0)
-    normalized = min(latest, latest * (1.0 + yoy))
-    note = (
-        f"正常化营收 = min(最近财年营收 {latest:,.0f} 元，"
-        f"最近财年营收 ×（1 ＋ 今年累计营收同比 {yoy:.1%}）)"
-    )
-    return normalized, note
-
-
-def normalized_nopat(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, str, str]:
-    """NOPAT₀ ＝ 正常化营收 × 近 3 年平均 EBIT 利润率 ×（1 − 税率）。"""
-    window = int(policy.value("forecast.statement_ratios_window"))
-    revenue, note = normalized_revenue(inputs)
-    nopat = revenue * inputs.ebit_margin * (1.0 - inputs.tax_rate)
+def normalized_nopat(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, str]:
+    """NOPAT₀ ＝ min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 近 3 年平均实际税率）。"""
+    window = int(policy.value("forecast.tax_window"))
+    ebit_fy = float(inputs.ebit_fy)
+    if inputs.ebit_ttm is None:
+        ebit = ebit_fy
+        candidates = f"{inputs.base_year} 年报 EBIT {ebit_fy:,.0f} 元（没有今年三季报）"
+    else:
+        ebit = min(ebit_fy, float(inputs.ebit_ttm))
+        candidates = (
+            f"min（{inputs.base_year} 年报 EBIT {ebit_fy:,.0f} 元，"
+            f"最近 12 个月 EBIT {float(inputs.ebit_ttm):,.0f} 元）＝ {ebit:,.0f} 元"
+        )
+    nopat = ebit * (1.0 - inputs.tax_rate)
     source = (
-        f"{note}；EBIT 利润率 {inputs.ebit_margin:.2%} 取最近 {window} 个财年平均；"
-        f"税率 {inputs.tax_rate:.2%} 取最近 {window} 个财年平均实际税率"
+        f"{candidates} ×（1 − 税率 {inputs.tax_rate:.2%}，最近 {window} 个财年平均实际税率）"
+        f"＝ {nopat:,.0f} 元"
     )
-    return nopat, source, note
+    return nopat, source
 
 
 def competitive_years(policy: EquityPolicy, pools: Iterable[str]) -> tuple[int, str]:
@@ -149,26 +144,27 @@ def competitive_years(policy: EquityPolicy, pools: Iterable[str]) -> tuple[int, 
 
 
 def growth_inputs(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, float, list[str]]:
-    """起始回报 ROIC₀（近 5 年平均 ROE）与起始增速 g₀（5 年营收复合增速，已封顶）。"""
+    """起始回报 ROIC₀（近 5 年平均与最近 12 个月 ROE 取低）与起始增速 g₀（两个候选取低）。"""
     notes: list[str] = []
-    if inputs.roe_5y is None:
+    roe_candidates = [value for value in (inputs.roe_5y, inputs.roe_ttm) if value is not None]
+    if not roe_candidates:
         roic0 = 0.0
         notes.append("缺近 5 年平均 ROE：起始回报按 0，增长不创造价值")
     else:
-        roic0 = float(inputs.roe_5y)
+        roic0 = min(float(value) for value in roe_candidates)
+        if inputs.roe_ttm is None:
+            notes.append("今年还没有定期报告：起始回报只用近 5 年平均 ROE")
     floor = policy.value("competitive_advantage.growth_floor")
     cap = policy.value("forecast.growth_cap")
     if inputs.revenue_cagr5 is None:
         growth0 = 0.0
         notes.append("缺近 5 年营业收入：起始增速按 0")
-        return roic0, growth0, notes
-    growth0 = min(cap, max(floor, float(inputs.revenue_cagr5)))
-    window = int(policy.value("forecast.growth_window"))
-    normalized, _note = normalized_revenue(inputs)
-    old_revenue = inputs.revenue / (1.0 + float(inputs.revenue_cagr5)) ** window
-    if old_revenue > 0 and normalized > 0:
-        normalized_cagr = (normalized / old_revenue) ** (1.0 / window) - 1.0
-        growth0 = min(growth0, max(floor, normalized_cagr))
+    else:
+        growth0 = min(cap, max(floor, float(inputs.revenue_cagr5)))
+        if inputs.ytd_revenue_yoy is None:
+            notes.append("今年还没有累计营业收入：起始增速只用 5 年复合增速")
+        else:
+            growth0 = min(growth0, max(floor, float(inputs.ytd_revenue_yoy)))
     return roic0, growth0, notes
 
 
@@ -318,7 +314,7 @@ def two_layer_values(
 ) -> TwoLayerValues:
     """算三档每股价值、增长价值、买点线与远期占比；拒绝时抛 PolicyModelError。"""
     years, years_note = competitive_years(policy, pools)
-    nopat0, source, revenue_note = normalized_nopat(policy, inputs)
+    nopat0, source = normalized_nopat(policy, inputs)
     if nopat0 <= 0:
         raise PolicyModelError(
             f"正常化经营利润 {nopat0:,.0f} 元 ≤ 0（{source}）：两层价值不成立"
@@ -345,12 +341,12 @@ def two_layer_values(
     )
     return TwoLayerValues(
         wacc=wacc, terminal_growth=terminal_growth, competitive_years=years,
-        normalized_revenue=normalized_revenue(inputs)[0], normalized_nopat=nopat0,
+        normalized_nopat=nopat0,
         roic_start=roic0, growth_start=growth0, parent=parent,
         pessimistic=pessimistic, base=base, optimistic=optimistic,
         values=values, growth_value=growth_value, buy_line=buy_line,
         growth_value_share=growth_share,
-        notes=(years_note, revenue_note, *notes, *outside_note, *allocation_note),
+        notes=(years_note, source, *notes, *outside_note, *allocation_note),
     )
 
 
@@ -374,7 +370,7 @@ def sensitivities(
     policy: EquityPolicy, inputs: CompanyInputs, discount: DiscountBuild,
     pools: Iterable[str],
 ) -> list[dict[str, Any]]:
-    """两组敏感度各重算整套三档与买点线（v1.3），供临界判断；顺序为 +1pp/−1pp/+5 年/−5 年。"""
+    """两组敏感度各重算整套三档与买点线，供临界判断；顺序为 +1pp/−1pp/+5 年/−5 年。"""
     base = two_layer_values(policy, inputs, discount, pools)
     years, _note = competitive_years(policy, pools)
     wacc_delta = policy.value("sensitivity.discount_rate_delta")
@@ -412,5 +408,5 @@ def sensitivities(
 __all__ = [
     "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TwoLayerValues",
     "ValueChain", "buy_line_value", "competitive_years", "growth_inputs", "normalized_nopat",
-    "normalized_revenue", "parent_allocation", "sensitivities", "two_layer_values", "value_chain",
+    "parent_allocation", "sensitivities", "two_layer_values", "value_chain",
 ]

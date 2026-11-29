@@ -7,8 +7,9 @@ from typing import Any, Sequence
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
 from engine.app.formatting import (
-    POOL_LABELS, conclusion_label, financial_period_text, money, pct, pct_number,
+    POOL_LABELS, conclusion_label, financial_period_text, money, pct, pct_number, scale,
 )
+from engine.app.input_lines import input_lines
 from engine.app.formatting import conclusion_note
 from engine.app.intent import Intent
 from engine.app.plain import (
@@ -25,8 +26,8 @@ from engine.valuation.equity import evaluate_equity
 from engine.valuation.reverse import MAX_YEARS, ImpliedCap, equity_reverse
 
 MARKET_BET_PREFIX = "市场在赌什么："
-# 池内才显示的连续达标年数口径：好公司池与稳定收息池成员都按池子已有的 ROE 年数数。
-POOLS_WITH_ROE_YEARS = ("好公司池", "稳定收息池")
+# 连续达标年数只属于好公司池：收息池不写「已连续 N 年 ROE ≥ 15%」。
+POOL_WITH_ROE_YEARS = "好公司池"
 
 
 def evaluate_stock(service, code: str) -> dict[str, Any]:
@@ -131,11 +132,9 @@ def limitation(service, result: dict[str, Any]) -> str:
             f"买点线里来自增长的部分 {growth_share:.1%}"
             "（增长受增速上限、竞争优势期与回报回落三道封顶）"
         )
-    approximations = record.get("approximations") or {}
-    deduction = approximations.get("counted_total_per_share")
-    conclusion = (result.get("block") or {}).get("conclusion")
-    if deduction and conclusion in ("candidate_buy_point", "wait", "avoid"):
-        parts.append(f"价值已扣减已量化的近似项（合计 {deduction:.2f} 元/股）")
+    missing = (record.get("inputs") or {}).get("operating_missing_fields") or []
+    if missing:
+        parts.append("经营性占用缺科目（" + "、".join(missing) + "），按 0 处理")
     if not parts:
         parts.append("更多原始数字与条件见 --detail")
     return "；".join(parts) + "。"
@@ -209,21 +208,12 @@ def stock_detail(
         lines.append("- 敏感性（合理价）：")
         for item in sensitivity:
             lines.append(f"  - {_sensitivity_item_text(item)}")
-    approximations = record.get("approximations") or {}
-    items = approximations.get("items") or []
-    if items:
-        lines.append("- 近似项：")
-        for item in items:
-            lines.append(
-                f"  - {item.get('name') or item.get('label')}：{money(item.get('impact_per_share'))} 元/股"
-                f"（{item.get('direction')}）"
-            )
     warning = record.get("dividend_warning") or {}
     if warning:
         lines.append(
             f"- 分红与现金流（近 {warning.get('window_years')} 年）：分红合计 "
-            f"{_scale(warning.get('dividends'))}，经营现金流减资本开支合计 "
-            f"{_scale(warning.get('ocf_minus_capex'))}，超出 "
+            f"{scale(warning.get('dividends'))}，经营现金流减资本开支合计 "
+            f"{scale(warning.get('ocf_minus_capex'))}，超出 "
             f"{float(warning.get('excess') or 0.0) / 1e8:,.2f} 亿元"
         )
     lines += _reverse_detail_lines(reverse)
@@ -257,7 +247,7 @@ def _sensitivity_item_text(item: dict[str, Any]) -> str:
     value = item.get("value_per_share")
     if value is None:
         return f"{_delta_text(item)} → {item.get('note') or '不适用'}"
-    return f"{_delta_text(item)} → 合理价 {money(value)} 元"
+    return f"{_delta_text(item)} → 合理价 {money(value)} 元{item.get('note') or ''}"
 
 
 def _sensitivity_line(record: dict[str, Any], variable: str) -> str:
@@ -267,7 +257,7 @@ def _sensitivity_line(record: dict[str, Any], variable: str) -> str:
     for item in rows:
         value = item.get("value_per_share")
         parts.append(
-            f"{_delta_text(item)} → {money(value)} 元" if value is not None
+            f"{_delta_text(item)} → {money(value)} 元{item.get('note') or ''}" if value is not None
             else f"{_delta_text(item)} → {item.get('note') or '不适用'}"
         )
     return f"{label} " + "；".join(parts)
@@ -286,38 +276,36 @@ def _bridge_lines(two: dict[str, Any], occupation: float | None) -> list[str]:
     book = float(bridge.get("minority_equity") or 0.0)
     if share is None:
         parent = None if consolidated is None else consolidated - max(0.0, book) / shares
-        note = f"缺净利润或净利润 ≤ 0，按账面扣少数股东权益 {_scale(book)}（负值按 0）"
+        note = f"缺净利润或净利润 ≤ 0，按账面扣少数股东权益 {scale(book)}（负值按 0）"
         value = f"母公司价值 {money(parent)} 元/股"
     else:
         parent = None if consolidated is None else consolidated * float(share)
         note = f"归母净利润 ÷ 净利润 ＝ {pct(share)}"
         value = (f"母公司价值 ＝ 合并股权价值 × 占比 ＝ {money(parent)} 元/股；"
-                 f"账面少数股东权益 {_scale(book)} 只作参考")
+                 f"账面少数股东权益 {scale(book)} 只作参考")
     occupancy = (
-        f"（已扣经营性占用 {_scale(occupation)}）" if occupation else ""
+        f"（已扣经营性占用 {scale(occupation)}）" if occupation else ""
     )
     return [
-        f"  - 桥接：可抵扣现金 {_scale(bridge.get('available_cash'))}{occupancy}"
-        f" − 有息负债 {_scale(bridge.get('debt'))}"
-        f" ＝ 合并股权价值（基准档，扣近似项前）{money(consolidated)} 元/股；"
+        f"  - 桥接：可抵扣现金 {scale(bridge.get('available_cash'))}{occupancy}"
+        f" − 有息负债 {scale(bridge.get('debt'))}"
+        f" ＝ 合并股权价值（基准档）{money(consolidated)} 元/股；"
         f"股本 {shares / 1e8:,.2f} 亿股",
         f"  - 少数股东：{note}；{value}",
     ]
 
 
 def _two_layer_detail_lines(record: dict[str, Any]) -> list[str]:
-    """--detail：两层价值用到的每个数与出处。"""
+    """--detail：两层价值用到的每个数与出处（四个输入已在卡片正文各占一行）。"""
     two = record.get("two_layer") or {}
     if not two:
         return []
     lines = [
         "- 两层价值用到的数：",
-        f"  - 正常化营收 {_scale(two.get('normalized_revenue'))}"
-        "（最近财年营收按今年累计营收同比只往下调）",
-        f"  - 正常化经营利润 {_scale(two.get('normalized_nopat'))}"
-        "（近 3 年平均与最近 12 个月实际取低 ×（1 − 实际税率））",
-        f"  - 起始回报 {pct(two.get('roic_start'), 2)}（近 5 年平均 ROE，平均归母净资产口径）"
-        f"；起始增速 {pct(two.get('growth_start'))}（5 年营收复合与正常化营收复合取低，已封顶）",
+        f"  - 正常经营利润 {scale(two.get('normalized_nopat'))}"
+        "（最近财年与最近 12 个月 EBIT 取低 ×（1 − 近 3 年平均实际税率））",
+        f"  - 起始回报 {pct(two.get('roic_start'), 2)}（近 5 年平均与最近 12 个月 ROE 取低）"
+        f"；起始增速 {pct(two.get('growth_start'))}（5 年复合与今年累计营收同比取低，已封顶）",
         f"  - 竞争优势期 {two.get('competitive_years')} 年；资金成本 {pct(two.get('wacc'), 2)}"
         f"；终值增长 {pct(two.get('terminal_growth'))}",
         *_bridge_lines(two, record.get("inputs", {}).get("operating_occupation")),
@@ -373,14 +361,17 @@ def _why_text(service, result: dict[str, Any], *, formal: bool) -> str:
 
 def market_bet(service, result: dict[str, Any]) -> ImpliedCap:
     """把记录与快照交给反向估值：按现价反推隐含竞争优势期要用的数。"""
-    in_pool = bool(set(result["pools"]) & set(POOLS_WITH_ROE_YEARS))
+    in_pool = POOL_WITH_ROE_YEARS in result["pools"]
     threshold = service._pool_policy("quality").value("roe_average_min") if in_pool else None
     return equity_reverse(
         result["record"], result.get("snapshot"), in_pool=in_pool, roe_threshold=threshold
     )
 
 
-def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = False) -> str:
+def _market_bet_line(
+    reverse: ImpliedCap | None, *, bank_without_inputs: bool = False,
+    income_pool: bool = False,
+) -> str:
     """「市场在赌什么」一行：按正式模型反解竞争优势期，只排算好的数。"""
     if bank_without_inputs:
         return f"{MARKET_BET_PREFIX}暂无银行估值输入，不给价值数字。"
@@ -395,8 +386,9 @@ def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = 
         )
     if reverse.status == "over_model":
         return (
-            f"{MARKET_BET_PREFIX}按正式模型，竞争优势期 {MAX_YEARS} 年也只值 "
-            f"{money(reverse.value_at_max)} 元：现价高于模型能解释的范围。"
+            f"{MARKET_BET_PREFIX}即使竞争优势期拉到 {MAX_YEARS} 年也到不了现价"
+            f"（{money(reverse.value_at_max)} 元）：模型假设利润停在现在的水平，"
+            "现价在赌利润恢复或长期高增长。"
         )
     if reverse.status != "computed" or reverse.years is None:
         return f"{MARKET_BET_PREFIX}{'；'.join(reverse.missing) or '数据不足'}，不计算。"
@@ -405,25 +397,16 @@ def _market_bet_line(reverse: ImpliedCap | None, *, bank_without_inputs: bool = 
         if reverse.average_roe is not None
         else f"股权成本 {pct(reverse.wacc)}"
     )
-    streak = (
-        f"；它已连续 {reverse.qualified_years} 年 ROE ≥ 15%。"
-        if reverse.qualified_years is not None
-        else "（池外公司，没有连续达标记录）。"
-    )
+    if reverse.qualified_years is not None:
+        streak = f"；它已连续 {reverse.qualified_years} 年 ROE ≥ 15%。"
+    elif income_pool:
+        streak = "。"
+    else:
+        streak = "（池外公司，没有连续达标记录）。"
     return (
         f"{MARKET_BET_PREFIX}按现价，相当于假设公司还能保持约 {reverse.years} 年高回报"
         f"（当前按 {reverse.current_years} 年算；{roe_text}）{streak}"
     )
-
-
-def _scale(value: float | None) -> str:
-    """把元金额换成带万亿/亿/万的读法；缺失写「—」。"""
-    if value is None:
-        return "—"
-    for unit, size in (("万亿元", 1e12), ("亿元", 1e8), ("万元", 1e4)):
-        if abs(value) >= size:
-            return f"{value / size:,.2f} {unit}"
-    return f"{value:,.0f} 元"
 
 
 def _year_span(rows: Sequence[tuple[int, float]]) -> str:
@@ -442,7 +425,8 @@ def _reverse_detail_lines(reverse: ImpliedCap | None) -> list[str]:
         lines.append(f"  - 未计算原因：{'；'.join(reverse.missing)}")
     if reverse.nopat0 is not None:
         lines.append(
-            f"  - NOPAT₀ {_scale(reverse.nopat0)}＝正常化营收 × 正常化 EBIT 利润率 ×（1 − 税率）"
+            f"  - 正常经营利润 {scale(reverse.nopat0)}"
+            "＝min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 税率）"
         )
     if reverse.wacc is not None:
         lines.append(
@@ -451,8 +435,6 @@ def _reverse_detail_lines(reverse: ImpliedCap | None) -> list[str]:
         )
     if reverse.current_years is not None:
         lines.append(f"  - 当前模型的竞争优势期 {reverse.current_years} 年")
-    if reverse.deduction:
-        lines.append(f"  - 已扣近近似项 {money(reverse.deduction)} 元/股")
     if reverse.value_zero is not None:
         lines.append(f"  - 现价 {money(reverse.price)} 元；不含增长的盈利能力价值 {money(reverse.value_zero)} 元")
     if reverse.status == "computed" and reverse.years is not None:
@@ -490,6 +472,7 @@ def _stock_card_lines(
     formal = conclusion in ("candidate_buy_point", "wait", "avoid")
     pool_text = "、".join(result["pools"]) if result["pools"] else "不在任何池中"
     values = block.get("values") or {}
+    income_pool = POOL_WITH_ROE_YEARS not in result["pools"] and "稳定收息池" in result["pools"]
     price = block.get("price") or {}
     entry = block.get("candidate_entry_price") or {}
     grade = block.get("grade") or {}
@@ -514,7 +497,9 @@ def _stock_card_lines(
         *([note] if note else []),
         *([f"临界：{'；'.join(critical_items)}"] if critical_items else []),
         *([warning] if warning else []),
-        _market_bet_line(reverse, bank_without_inputs=bank_without_inputs),
+        _market_bet_line(
+            reverse, bank_without_inputs=bank_without_inputs, income_pool=income_pool,
+        ),
         f"{label}",
         "",
         f"现价 {money(price.get('value'))} 元（{block.get('price_date') or '日期未知'}）"
@@ -536,6 +521,7 @@ def _stock_card_lines(
         lines.append(
             f"买点线 {money(entry.get('value'))} 元/股（＝盈利能力价值 ＋ 一半增长价值）"
         )
+        lines += input_lines(record)
         if record.get("sensitivity"):
             lines.append(f"敏感度（合理价）：{_sensitivity_line(record, 'discount_rate')}")
             lines.append(f"敏感度（合理价）：{_sensitivity_line(record, 'competitive_years')}")

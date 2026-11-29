@@ -1,6 +1,6 @@
 """反向估值「市场在赌什么」：用正式两层模型反解竞争优势期（非银行）。
 
-v1.3（审查 2-2）：不再用 Mauboussin & Rappaport 的 CAP 老公式，而是把正式模型的
+不再用 Mauboussin & Rappaport 的 CAP 老公式，而是把正式模型的
 同一个 NOPAT₀、WACC、ROIC₀、g₀ 与回落方式原样搬过来，只把竞争优势期 N 当未知数，
 反解「现价相当于高回报还能维持几年」（0–60 年，按整年）。
 
@@ -52,7 +52,6 @@ class ImpliedCap:
     growth_start: float | None = None
     terminal_growth: float | None = None
     nopat0: float | None = None
-    deduction: float | None = None
     missing: tuple[str, ...] = ()
     qualified_years: int | None = None
     roe_threshold: float | None = None
@@ -80,13 +79,13 @@ def _history_roe_rows(snapshot: Any, base_year: int | None) -> tuple[tuple[int, 
 
 def _per_share(
     nopat0: float, *, wacc: float, roic0: float, growth0: float, years: int,
-    terminal_growth: float, parent: ParentAllocation, deduction: float,
+    terminal_growth: float, parent: ParentAllocation,
 ) -> float:
     chain = value_chain(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
         terminal_growth=terminal_growth,
     )
-    return parent.per_share(chain.enterprise_value) - deduction
+    return parent.per_share(chain.enterprise_value)
 
 
 def _parent_from_record(record: Mapping[str, Any]) -> ParentAllocation | None:
@@ -142,7 +141,6 @@ def equity_reverse(
     growth0 = float(two["growth_start"])
     terminal_growth = float(two["terminal_growth"])
     current_years = int(two["competitive_years"])
-    deduction = float((record.get("approximations") or {}).get("counted_total_per_share") or 0.0)
     base_year = record.get("base_year")
     roe_rows = _history_roe_rows(snapshot, int(base_year) if base_year is not None else None)
     average_roe = fmean(value for _year, value in roe_rows) if len(roe_rows) >= ROE_MIN_YEARS else None
@@ -154,13 +152,13 @@ def equity_reverse(
     common = dict(
         price=price, wacc=wacc, roic_start=roic0, growth_start=growth0,
         terminal_growth=terminal_growth, nopat0=nopat0,
-        deduction=deduction, current_years=current_years, qualified_years=streak,
+        current_years=current_years, qualified_years=streak,
         roe_threshold=float(roe_threshold) if in_pool and roe_threshold is not None else None,
         average_roe=average_roe, roe_rows=roe_rows,
     )
     value_zero = _per_share(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=0,
-        terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+        terminal_growth=terminal_growth, parent=parent,
     )
     if roic0 <= wacc:
         return ImpliedCap(status="roe_not_above_cost", value_zero=value_zero, **common)
@@ -168,7 +166,7 @@ def equity_reverse(
         return ImpliedCap(status="below_zero_growth", value_zero=value_zero, **common)
     value_max = _per_share(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=MAX_YEARS,
-        terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+        terminal_growth=terminal_growth, parent=parent,
     )
     if value_max < price:
         return ImpliedCap(
@@ -179,7 +177,7 @@ def equity_reverse(
         middle = (low + high) // 2
         value = _per_share(
             nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=middle,
-            terminal_growth=terminal_growth, parent=parent, deduction=deduction,
+            terminal_growth=terminal_growth, parent=parent,
         )
         if value < price:
             low = middle

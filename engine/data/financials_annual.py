@@ -49,7 +49,7 @@ _ANNUAL_FIELDS = (
     "receivables_notes",
     "payables",
     "payables_notes",
-    # v1.3 经营性占用：合同负债、预收款项、预付款项、合同资产、应收款项融资，
+    # 经营性占用用：合同负债、预收款项、预付款项、合同资产、应收款项融资，
     # 以及应付票据及应付账款/应付账款。旧快照没有这些列时就是缺失，不猜。
     "contract_liability",
     "advance_receipts",

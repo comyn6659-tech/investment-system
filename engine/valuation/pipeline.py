@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any, Iterable
 
 from engine.data.financials_annual import FinancialHistory, load_annual_history, load_dividend_records
@@ -11,7 +10,6 @@ from engine.data.financials_dividends import build_dividend_book
 from engine.data.snapshot import Snapshot
 from engine.valuation import critical, grading, guardrails
 from engine.valuation import reason_codes as rc
-from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.company import CompanyInputs
 from engine.valuation.discount import build_discount, leverage_guardrail, leverage_ratio
 from engine.valuation.errors import PolicyModelError
@@ -20,7 +18,7 @@ from engine.valuation.inputs import extract_inputs
 from engine.valuation.macro import normalized_risk_free
 from engine.valuation.policy import EquityPolicy
 from engine.valuation.record_inputs import (
-    base_year_change, compute_selection_metrics, inputs_payload, price_fact, usable_number,
+    compute_selection_metrics, inputs_payload, price_fact, usable_number,
 )
 from engine.valuation.two_layer import (
     buy_line_value, normalized_nopat, sensitivities, two_layer_values,
@@ -111,20 +109,18 @@ def _dividend_warning(policy: EquityPolicy, inputs: CompanyInputs) -> dict[str, 
 
 def _sensitivity_rows(
     policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
-    *, status: str, grade: str, price: float | None, deduction: float,
+    *, status: str, grade: str, price: float | None,
 ) -> list[dict[str, Any]]:
-    """重算整套三档与买点线，扣同一近似项，并按敏感度档位重判结论（临界用）。"""
+    """重算整套三档与买点线，并按敏感度档位重判结论（临界用）。"""
     rows = sensitivities(policy, inputs, discount, pools)
     for row in rows:
         tier_values = row.get('values')
         if not tier_values:
             continue
-        adjusted = {key: float(value) - deduction for key, value in tier_values.items()}
-        row['values'] = adjusted
-        row['buy_line'] = buy_line_value(policy, adjusted)
-        row['value_per_share'] = adjusted['base']
+        row['buy_line'] = buy_line_value(policy, tier_values)
+        row['value_per_share'] = tier_values['base']
         row['conclusion'] = grading.conclude(
-            policy, grade=grade, status=status, price=price, values=adjusted,
+            policy, grade=grade, status=status, price=price, values=tier_values,
         )['conclusion']
     return rows
 
@@ -133,7 +129,7 @@ def _model_values(
     policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
 ) -> Any:
     """两层价值；正常化经营利润不为正时按政策不给三档价值。"""
-    nopat0, source, _revenue_note = normalized_nopat(policy, inputs)
+    nopat0, source = normalized_nopat(policy, inputs)
     if nopat0 <= 0:
         raise _Refusal(
             reason=f'正常化经营利润 ≤ 0：{source}，两层价值不成立',
@@ -181,7 +177,6 @@ def _run_policy_model(
 ) -> dict[str, Any]:
     """折现、两层价值、勾稽、等级与结论；每一步都写回同一个 record。"""
     record['base_year'] = base_year
-    revenue_yoy, profit_yoy = base_year_change(record, inputs, history, base_year)
     record['inputs'] = inputs_payload(inputs)
     record['discount'] = discount.to_dict()
     leverage = _leverage_record(policy, inputs, discount)
@@ -193,27 +188,16 @@ def _run_policy_model(
             record, snapshot, name=name, industry=industry, reason=refusal.reason,
             status=refusal.status, reason_codes=refusal.reason_codes,
         )
-    bridge = _record_bridge(policy, record, history, base_year)
-    # 审查 3-7：金融子公司近似项的扣减额按盈利能力价值算，不随增长假设变。
-    approx = approximations(
-        policy, inputs=inputs, base_value=two_layer.values['pessimistic'], bridge=bridge,
-    )
-    record['approximations'] = approx
-    values = deduct_from_values(two_layer.values, approx)
-    if values != two_layer.values:
-        two_layer = replace(two_layer, values=values, buy_line=buy_line_value(policy, values))
+    _record_bridge(policy, record, history, base_year)
+    values = dict(two_layer.values)
     record['two_layer'] = two_layer.to_dict()
     record['values'] = values
     record['dividend_warning'] = _dividend_warning(policy, inputs)
-    grade = grading.evaluate_grade(
-        policy, inputs=inputs, approximation_unquantified=tuple(approx['unquantified']),
-    )
+    grade = grading.evaluate_grade(policy, inputs=inputs)
     reason_codes: list[str] = []
     grade, status, status_reason = guardrails.apply_guardrails(
-        policy, grade=grade, status='complete', status_reason='政策模型完整执行',
+        grade=grade, status='complete', status_reason='政策模型完整执行',
         reason_codes=reason_codes, leverage=leverage, values=values,
-        revenue_yoy=revenue_yoy, profit_yoy=profit_yoy,
-        ytd_revenue_yoy=inputs.ytd_revenue_yoy, ytd_profit_yoy=inputs.ytd_profit_yoy,
     )
     record['reason_codes'] = reason_codes
     record['grade'] = grade.to_dict()
@@ -223,7 +207,6 @@ def _run_policy_model(
     record['sensitivity'] = _sensitivity_rows(
         policy, inputs, discount, pools,
         status=status, grade=grade.grade, price=price['value'],
-        deduction=float(approx['counted_total_per_share'] or 0.0),
     )
     base_conclusion = str((record.get('trial_conclusion') or {}).get('conclusion') or 'undetermined')
     record['critical'] = critical.evaluate(
@@ -252,7 +235,7 @@ def _route_check(
         )
     if applicability.family == 'bank':
         return None, (
-            'unsupported', '银行走银行专用估值（v2.2），个股两层价值不适用于银行', '银行专用估值',
+            'unsupported', '银行走银行专用估值（v3.0），个股两层价值不适用于银行', '银行专用估值',
         )
     if price is None or price['value'] <= 0:
         return None, ('insufficient_data', '缺少已收盘价格，无法做现价比较', None)

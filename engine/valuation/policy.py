@@ -1,4 +1,4 @@
-"""个股政策（v1.3）的加载、校验与参数访问。"""
+"""个股政策（v2.0）的加载、校验与参数访问。"""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from typing import Any, Iterator, Mapping
 
 from engine.data.snapshot import stable_digest
 
-POLICY_SCHEMA_VERSION = "equity-policy/1.3"
-SUPPORTED_SCHEMA_VERSIONS = ("equity-policy/1.3",)
-POLICY_ID = "equity-policy-v1.3"
+POLICY_SCHEMA_VERSION = "equity-policy/2.0"
+SUPPORTED_SCHEMA_VERSIONS = ("equity-policy/2.0",)
+POLICY_ID = "equity-policy-v2.0"
 SUPPORTED_POLICY_IDS = (POLICY_ID,)
 POLICY_STATUS_APPROVED = "approved"
 POLICY_STATUS_PENDING_REVIEW = "pending_review"
@@ -28,22 +28,20 @@ _META_KEYS = frozenset({"basis", "source", "note", "notes", "kind", "implementat
 _REQUIRED_PARAMETERS = (
     "discount_rate.risk_free", "discount_rate.equity_risk_premium",
     "discount_rate.company_specific_premium", "discount_rate.cost_of_equity",
-    "discount_rate.cost_of_debt", "forecast.growth_cap", "forecast.payout_path",
-    "forecast.statement_ratios_window", "normalized.revenue", "normalized.nopat",
+    "discount_rate.cost_of_debt", "forecast.growth_cap", "forecast.growth_window",
+    "forecast.tax_window", "forecast.tax_rate", "forecast.rolling_12_months",
+    "forecast.growth_start", "normalized.nopat",
     "competitive_advantage.years_by_pool", "competitive_advantage.roic_start_window",
     "competitive_advantage.growth_floor", "competitive_advantage.terminal_growth",
     "two_layer.profitability_value", "two_layer.growth_value",
     "two_layer.buy_line_growth_weight", "two_layer.growth_value_share",
-    "two_layer.outside_optimistic",
-    "forecast.ebit_margin", "forecast.rolling_12_months", "forecast.growth_start",
-    "normalized.margin", "critical",
+    "two_layer.outside_optimistic", "critical",
     "competitive_advantage.roic_start",
-    "quality.cash", "quality.financial_subsidiary", "quality.leverage_guardrail",
-    "grade.A", "grade.B", "grade.C", "grade.approximation_impact", "grade.threshold_distance",
+    "quality.cash", "quality.leverage_guardrail",
+    "grade.A", "grade.B", "grade.C", "grade.threshold_distance",
     "conclusion.candidate_buy_point", "conclusion.avoid", "conclusion.wait",
     "conclusion.undetermined", "sensitivity.discount_rate_delta",
-    "sensitivity.competitive_years_delta", "reporting.base_year_anomaly",
-    "reporting.dividend_warning",
+    "sensitivity.competitive_years_delta", "reporting.dividend_warning",
 )
 
 
@@ -78,7 +76,7 @@ class EquityPolicy:
 
     @property
     def approval_label(self) -> str:
-        """卡片/报告上的批准状态：已批准或待独立审查（v1.3 修补期间）。"""
+        """卡片/报告上的批准状态：已批准或待独立审查（v2.0 待审查期间）。"""
         return "已批准" if self.status == POLICY_STATUS_APPROVED and self.approved else "待独立审查"
 
     def node(self, dotted: str) -> dict[str, Any]:

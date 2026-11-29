@@ -128,7 +128,7 @@ class AskService:
         self.allow_update = allow_update
         self.clock = clock_now(default=now)
         self.analysis_date = analysis_date or self.clock.date()
-        # 账本只读：正式结论只由每日更新写入（v1.3 §5），./ask 与页面都不写。
+        # 账本只读：正式结论只由每日更新写入，./ask 与页面都不写。
         self.ledger_path = ledger_paths.read_path("equity-conclusions.jsonl", explicit=ledger_path)
         self.market = MarketContext(use_live_quotes=use_live_quotes, batch=batch)
         self.update_timeout = float(update_timeout)

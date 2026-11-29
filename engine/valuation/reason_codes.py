@@ -56,9 +56,6 @@ LEVERAGE_GUARDRAIL_EXCEEDED = _register(
 PESSIMISTIC_VALUE_NONPOSITIVE = _register(
     "PESSIMISTIC_VALUE_NONPOSITIVE", "model",
     "盈利能力价值（悲观档）非正，负价值不可解释：状态 partial、无法判断")
-BASE_YEAR_ANOMALY = _register(
-    "BASE_YEAR_ANOMALY", "data",
-    "基期营业收入或归母净利润同比超过政策阈值，口径可能断裂：状态 partial、无法判断")
 POLICY_GRADE_C = _register(
     "POLICY_GRADE_C", "model",
     "确定性等级 C：不满足正式结论条件，只展示研究价值")
@@ -80,7 +77,7 @@ def describe(code: str) -> str:
 
 
 __all__ = [
-    "BASE_YEAR_ANOMALY", "CYCLICAL_INDUSTRY_LIST_MATCH",
+    "CYCLICAL_INDUSTRY_LIST_MATCH",
     "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE", "MISSING_POLICY_FIELD",
     "MODEL_CROSS_CHECK_ONLY", "MODEL_FAMILY_NOT_IMPLEMENTED", "MODEL_NOT_APPLICABLE_TO_BANK",
     "NORMALIZED_PROFIT_NONPOSITIVE", "PESSIMISTIC_VALUE_NONPOSITIVE", "POLICY_GRADE_C",

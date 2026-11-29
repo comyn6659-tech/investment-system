@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-# 默认卡片禁止出现的内部术语（W4 扫描）
+# 默认卡片禁止出现的内部术语（W4 扫描）。v2.0 起卡片四个输入行直接写「EBIT」，
+# 所以 EBIT 从本清单移出；NOPAT、ROIC、WACC 等仍不许出现在卡片上。
 BANNED_TERMS = (
     "FCFF",
     "DCF",
     "WACC",
-    "EBIT",
     "EBITDA",
     "NOPAT",
     "ROIC",
@@ -17,7 +17,6 @@ BANNED_TERMS = (
     "主模型",
     "机制默认",
     "by_default",
-    "approximation_impact",
     "cross_check_divergence",
     "route_not_evaluable",
 )
@@ -39,9 +38,6 @@ REASON_PLAIN = {
     "PESSIMISTIC_VALUE_NONPOSITIVE": (
         "按盈利能力算出的每股价值不为正，负价值无法解释，系统不给结论。"
     ),
-    "BASE_YEAR_ANOMALY": (
-        "最近一年的营业收入或利润同比变化过大，口径可能断裂，系统不给结论。"
-    ),
     "LEVERAGE_GUARDRAIL_EXCEEDED": "有息负债占比较高，超过政策护栏，系统不给结论。",
     "POLICY_GRADE_C": "数据完整度或模型稳定性只到 C 级，系统只展示研究数字，不给正式结论。",
     "POLICY_STATUS_PARTIAL": "部分数据没有对上（例如护栏或数据缺口），本次只算部分完成。",
@@ -57,14 +53,12 @@ REASON_PLAIN = {
 UNMET_PLAIN = {
     "pessimistic_value_nonpositive": "按盈利能力算出的价值不为正",
     "normalized_profit_nonpositive": "正常化经营利润不为正",
-    "approximation_impact": "存在无法量化的近似项",
     "ocf_to_profit": "经营现金流与利润的匹配程度",
     "net_debt_to_ebitda": "有息负债相对经营利润偏高",
     "loss_years": "有亏损年份",
     "available_fiscal_years": "可用年报年份",
     "route_not_evaluable": "缺少判断所需的业务资料",
     "leverage_guardrail": "有息负债超过护栏",
-    "base_year_anomaly": "最近一年同比变化过大",
     "data_freshness": "数据太旧",
     "price_missing": "缺现价",
     "shares_missing": "缺总股本",
@@ -72,9 +66,7 @@ UNMET_PLAIN = {
 
 _PRIORITY = (
     "NORMALIZED_PROFIT_NONPOSITIVE",
-    "FAR_VALUE_SHARE_GUARDRAIL",
     "PESSIMISTIC_VALUE_NONPOSITIVE",
-    "BASE_YEAR_ANOMALY",
     "LEVERAGE_GUARDRAIL_EXCEEDED",
     "STALE_PRICE",
     "STALE_FINANCIALS",
@@ -99,13 +91,10 @@ def unmet_plain(name: str) -> str:
 _CATEGORY = {
     "NORMALIZED_PROFIT_NONPOSITIVE": "pessimistic",
     "PESSIMISTIC_VALUE_NONPOSITIVE": "pessimistic",
-    "BASE_YEAR_ANOMALY": "base",
     "LEVERAGE_GUARDRAIL_EXCEEDED": "leverage",
     "normalized_profit_nonpositive": "pessimistic",
     "pessimistic_value_nonpositive": "pessimistic",
-    "approximation_impact": "approx",
     "ocf_to_profit": "bridge",
-    "base_year_anomaly": "base",
     "leverage_guardrail": "leverage",
 }
 
@@ -182,7 +171,6 @@ CONDITION_LABELS = {
     "loss_years": "亏损年数",
     "ocf_to_profit": "经营现金流/净利润",
     "net_debt_to_ebitda": "净有息负债/EBITDA",
-    "approximation_impact": "近似项影响",
     "bank_risk_evidence": "银行资本与资产质量证据",
     "leverage_guardrail": "杠杆护栏",
     "data_freshness": "数据新鲜度",

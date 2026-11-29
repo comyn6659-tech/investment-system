@@ -32,9 +32,9 @@ from engine.valuation.freshness import check_freshness
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.3.json"
+APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
 BATCH = BatchStore()
-POLICY = SimpleNamespace(policy_id="equity-policy-v1.3", policy_digest="pol-test")
+POLICY = SimpleNamespace(policy_id="equity-policy-v2.0", policy_digest="pol-test")
 FORMAL = ("candidate_buy_point", "wait", "avoid")
 
 
@@ -47,7 +47,7 @@ def _formal(
         instrument_id=f"EQUITY:{code}.SH",
         code=code,
         analysis_date="2026-11-12",
-        policy_version="equity-policy-v1.3",
+        policy_version="equity-policy-v2.0",
         policy_digest="pol-test",
         snapshot_id=snapshot,
         price=price,
@@ -66,7 +66,7 @@ def _reversal(reversal_of: str, **overrides) -> ConclusionRecord:
         instrument_id="EQUITY:601216.SH",
         code="601216",
         analysis_date="2026-11-13",
-        policy_version="equity-policy-v1.3",
+        policy_version="equity-policy-v2.0",
         policy_digest="pol-test",
         snapshot_id="snap-b",
         price=None,
@@ -300,7 +300,7 @@ def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
     assert reversal["reversal_of"] == latest.record_id
     assert reversal["analysis_date"] == "2026-11-13"
     assert reversal["snapshot_id"] == "snap-b"
-    assert reversal["policy_version"] == "equity-policy-v1.3"
+    assert reversal["policy_version"] == "equity-policy-v2.0"
     assert reversal["reason_codes"] == [
         "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
     ]

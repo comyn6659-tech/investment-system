@@ -51,6 +51,16 @@ def pct_number(value: Any, digits: int = 1) -> str:
         return str(value)
 
 
+def scale(value: float | None) -> str:
+    """把元金额换成带万亿/亿/万的读法；缺失写「—」。"""
+    if value is None:
+        return "—"
+    for unit, size in (("万亿元", 1e12), ("亿元", 1e8), ("万元", 1e4)):
+        if abs(value) >= size:
+            return f"{value / size:,.2f} {unit}"
+    return f"{value:,.0f} 元"
+
+
 def conclusion_label(conclusion: str | None) -> str:
     """结论代码转成卡片里的四种中文结论。"""
     return CONCLUSION_LABELS.get(str(conclusion), "无法判断")
@@ -89,4 +99,5 @@ __all__ = [
     "pct",
     "pct_number",
     "plain_condition_label",
+    "scale",
 ]

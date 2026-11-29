@@ -73,27 +73,12 @@ def _missing_note(missing: tuple[int, ...]) -> str:
     return "窗口内缺少年份：" + "、".join(str(y) for y in missing)
 
 
-def _approx_condition(unquantified: tuple[str, ...]) -> Condition:
-    """近似项条件只统计无法量化的项目：可量化的已直接从三档价值扣减（条目五）。"""
-    required = "没有无法量化的近似项"
-    if unquantified:
-        return Condition(
-            "approximation_impact", required, None, False,
-            "存在无法量化的计入项：" + "、".join(unquantified),
-        )
-    return Condition(
-        "approximation_impact", required, None, True,
-        "可量化的近似项已从三档价值扣减；没有无法量化的项目",
-    )
-
-
 def _common_conditions(
     node: dict[str, Any], inputs: CompanyInputs, *,
     loss_years: int, missing: tuple[int, ...], label: str,
     ocf_ratio: float | None, leverage: float | None,
-    approximation_unquantified: tuple[str, ...],
 ) -> tuple[Condition, ...]:
-    """A/B 两级共用的条件清单：可得财年、亏损、现金转化、杠杆与无法量化的近似项。"""
+    """A/B 两级共用的条件清单：可得财年、亏损、现金转化与杠杆。"""
     minimum_years = node.get("min_available_fiscal_years", node["lookback_fiscal_years"])
     return (
         Condition(
@@ -125,7 +110,6 @@ def _common_conditions(
             "（有息负债 − 可抵扣现金）/ EBITDA，净口径",
             distance=_relative_distance(leverage, float(node["net_debt_to_ebitda_max"]), upper=True),
         ),
-        _approx_condition(approximation_unquantified),
     )
 
 
@@ -147,18 +131,12 @@ def _nearest(
     }
 
 
-def evaluate_grade(
-    policy: EquityPolicy, *, inputs: CompanyInputs,
-    approximation_unquantified: tuple[str, ...] = (),
-) -> GradeResult:
-    """A/B/C 等级：近似项只统计无法量化的项目，可量化的已从三档价值扣减。"""
+def evaluate_grade(policy: EquityPolicy, *, inputs: CompanyInputs) -> GradeResult:
+    """A/B/C 等级：可得财年、亏损年数、现金转化与净负债/EBITDA 四条。"""
     a = policy.node("grade.A")
     b = policy.node("grade.B")
     notes: list[str] = []
-    shared = dict(
-        ocf_ratio=_ocf_ratio(inputs), leverage=_net_debt_ebitda(inputs),
-        approximation_unquantified=approximation_unquantified,
-    )
+    shared = dict(ocf_ratio=_ocf_ratio(inputs), leverage=_net_debt_ebitda(inputs))
     conditions_a = _common_conditions(
         a, inputs, loss_years=inputs.loss_years, missing=inputs.loss_missing_10, label="A", **shared,
     )

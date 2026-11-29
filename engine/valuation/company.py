@@ -7,30 +7,23 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class CompanyInputs:
-    instrument_id: str; base_year: int; shares: float; price: float; revenue: float
-    ebit_margin: float; ebit_margin_years: tuple[str, ...]; tax_rate: float; tax_rate_years: tuple[str, ...]
-    payout: float; payout_years: tuple[int, ...]
-    roe_latest: float | None; roe_5y: float | None; revenue_cagr5: float | None
-    year1_growth: float; year1_basis: str
+    instrument_id: str; base_year: int; shares: float; price: float
+    revenue_fy: float; revenue_ttm: float | None; ytd_revenue_yoy: float | None
+    ebit_fy: float; ebit_ttm: float | None
+    tax_rate: float; tax_rate_years: tuple[str, ...]
+    roe_5y: float | None; roe_ttm: float | None; revenue_cagr5: float | None
     debt: float; debt_components: dict[str, float]; missing_debt_components: tuple[str, ...]; average_debt: float
-    interest_expense: float | None; monetary_funds: float | None; cash_equivalents_end: float | None
-    cash_equivalents_basis: str | None; non_cash_equivalents: float | None
-    operating_cash_need: float; available_cash: float; minority_equity: float
+    interest_expense: float | None; monetary_funds: float | None
+    operating_occupation: float; operating_missing_fields: tuple[str, ...]
+    available_cash: float; minority_equity: float
     net_profit: float | None; net_profit_parent: float | None; minority_profit: float | None
-    loan_advance: float | None; accept_deposit_interbank: float | None; total_assets: float | None
     ocf_5y: float; profit_5y: float; loss_years: int; available_years: int; ebitda: float | None
     notes: tuple[str, ...] = field(default_factory=tuple)
     loss_years_7: int = 0
-    cash_equivalents_component: float | None = None
     loss_missing_10: tuple[int, ...] = (); loss_missing_7: tuple[int, ...] = (); ocf_missing_years: tuple[int, ...] = ()
     dividend_3y_total: float | None = None; ocf_capex_3y_total: float | None = None
-    dividend_missing_years: tuple[int, ...] = (); payout_missing_years: tuple[int, ...] = ()
+    dividend_missing_years: tuple[int, ...] = ()
     interest_missing: bool = False
-    ebit_margin_ttm: float | None = None
-    ytd_revenue_yoy: float | None = None
-    ytd_profit_yoy: float | None = None
-    operating_occupation: float | None = None
-    operating_fields_missing: bool = False
 
 
 __all__ = ["CompanyInputs"]

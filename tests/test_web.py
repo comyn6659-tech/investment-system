@@ -269,7 +269,7 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     assert status == 200
     data = payload["status"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
-    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.3"
+    assert data["equity_policy"]["policy_id"] == "equity-policy-v2.0"
     assert data["equity_policy"]["status"] == "pending_review"
     assert data["equity_policy"]["approved_at"] is None
     assert data["equity_policy"]["review_date"] == "待审查通过后确定"

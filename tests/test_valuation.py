@@ -13,7 +13,6 @@ from engine.app.service import AskService
 from engine.data.financials_dividends import DividendRecord, build_dividend_book
 from engine.data.financials_periods import parse_period
 from engine.valuation import grading, guardrails, reason_codes as rc
-from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 from engine.valuation.company import CompanyInputs
 from engine.valuation.discount import build_discount
@@ -26,8 +25,8 @@ from engine.valuation.model import EquityBridge, present_value
 from engine.valuation.pipeline import evaluate_company
 from engine.valuation.policy import EquityPolicy, PolicyError, load_policy
 from engine.valuation.two_layer import (
-    buy_line_value, competitive_years, normalized_nopat, sensitivities, two_layer_values,
-    value_chain)
+    buy_line_value, competitive_years, growth_inputs, normalized_nopat, sensitivities,
+    two_layer_values, value_chain)
 
 VALUES = {"pessimistic": 100.0, "base": 120.0, "optimistic": 150.0}
 BUY_LINE = 110.0  # 盈利能力价值 ＋ 50% × 增长价值
@@ -36,18 +35,19 @@ RISK_FREE = 0.0276
 
 def _inputs(**overrides) -> CompanyInputs:
     base = dict(
-        instrument_id="EQUITY:TEST.SH", base_year=2025, shares=100.0, price=10.0, revenue=1000.0,
-        ebit_margin=0.2, ebit_margin_years=("2025", "2024", "2023"), tax_rate=0.25,
-        tax_rate_years=("2025", "2024", "2023"), payout=0.5, payout_years=(2025, 2024, 2023),
-        roe_latest=0.15, roe_5y=0.18, revenue_cagr5=0.05,
-        year1_growth=0.05, year1_basis="test", debt=100.0, average_debt=150.0, interest_expense=5.0,
-        debt_components={"short_loan": 100.0}, missing_debt_components=(), monetary_funds=100.0,
-        cash_equivalents_end=40.0, cash_equivalents_basis="END_CCE", non_cash_equivalents=60.0,
-        operating_cash_need=20.0, available_cash=20.0, minority_equity=0.0, net_profit=100.0,
-        net_profit_parent=100.0, minority_profit=0.0, loan_advance=None, accept_deposit_interbank=None,
-        total_assets=2000.0, ocf_5y=600.0, profit_5y=500.0, loss_years=0, available_years=11,
+        instrument_id="EQUITY:TEST.SH", base_year=2025, shares=100.0, price=10.0,
+        revenue_fy=1000.0, revenue_ttm=1000.0, ytd_revenue_yoy=0.05,
+        ebit_fy=200.0, ebit_ttm=200.0, tax_rate=0.25,
+        tax_rate_years=("2025", "2024", "2023"),
+        roe_5y=0.18, roe_ttm=None, revenue_cagr5=0.05,
+        debt=100.0, average_debt=150.0, interest_expense=5.0,
+        debt_components={"short_loan": 100.0}, missing_debt_components=(),
+        monetary_funds=120.0, operating_occupation=100.0, operating_missing_fields=(),
+        available_cash=20.0, minority_equity=0.0, net_profit=100.0,
+        net_profit_parent=100.0, minority_profit=0.0,
+        ocf_5y=600.0, profit_5y=500.0, loss_years=0, available_years=11,
         ebitda=300.0, notes=(), loss_missing_10=(), loss_missing_7=(), ocf_missing_years=(),
-        dividend_missing_years=(), payout_missing_years=(),
+        dividend_missing_years=(),
     )
     return CompanyInputs(**{**base, **overrides})
 
@@ -58,9 +58,8 @@ def _record(kind, per_10, fiscal_label, ex_date, status="实施") -> DividendRec
                           announce_date="2025-01-01", status=status)
 
 
-def _grade(policy, *, unquantified=(), **overrides):
-    return grading.evaluate_grade(
-        policy, inputs=_inputs(**overrides), approximation_unquantified=unquantified)
+def _grade(policy, **overrides):
+    return grading.evaluate_grade(policy, inputs=_inputs(**overrides))
 
 
 def _conclude(policy, price, *, grade="A", status="complete", values=VALUES):
@@ -127,8 +126,7 @@ def _discount(policy, inputs):
 def test_profitability_value_is_nopat_over_wacc_plus_bridge(policy):
     inputs = _inputs()
     discount = _discount(policy, inputs)
-    normalized = min(inputs.revenue, inputs.revenue * (1 + inputs.year1_growth))
-    nopat0 = normalized * inputs.ebit_margin * (1 - inputs.tax_rate)
+    nopat0 = min(inputs.ebit_fy, inputs.ebit_ttm) * (1 - inputs.tax_rate)
     expected = (nopat0 / discount.wacc + inputs.available_cash - inputs.debt
                 - max(0.0, inputs.minority_equity)) / inputs.shares
     result = two_layer_values(policy, inputs, discount, ("quality",))
@@ -137,20 +135,39 @@ def test_profitability_value_is_nopat_over_wacc_plus_bridge(policy):
     assert result.buy_line == pytest.approx(buy_line_value(policy, result.values))
 
 
-def test_normalized_revenue_only_revises_down_not_up():
-    """一年下滑不再外推：只把当年下滑算进基期，不假设反弹、也不外推成 5 年。"""
-    down = _inputs(year1_growth=-0.37, revenue=1000.0)
-    nopat, source, note = normalized_nopat(_policy(), down)
-    assert "min(" in source and note.startswith("正常化营收 = min")
-    assert nopat == pytest.approx(1000.0 * 0.63 * 0.2 * 0.75)
-    up = _inputs(year1_growth=0.30, revenue=1000.0)
-    assert normalized_nopat(_policy(), up)[0] == pytest.approx(1000.0 * 0.2 * 0.75)
+def test_nopat_takes_lower_of_fiscal_year_and_rolling_12m(policy):
+    """NOPAT₀＝min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 近 3 年平均税率）。"""
+    fy_only = _inputs(ebit_ttm=None)
+    nopat, source = normalized_nopat(policy, fy_only)
+    assert nopat == pytest.approx(200.0 * 0.75)
+    assert "没有今年三季报" in source
+    lower_ttm = _inputs(ebit_fy=200.0, ebit_ttm=120.0)      # 朗迪集团类：12 个月更高时用财年
+    assert normalized_nopat(policy, lower_ttm)[0] == pytest.approx(120.0 * 0.75)
+    lower_fy = _inputs(ebit_fy=100.0, ebit_ttm=150.0)
+    assert normalized_nopat(policy, lower_fy)[0] == pytest.approx(100.0 * 0.75)
+
+
+def test_growth_start_takes_lower_candidate_and_floors_at_zero(policy):
+    """g₀＝min（5 年复合，今年累计营收同比），限在 0–10%；ROIC₀ 取两个 ROE 中较低者。"""
+    both = _inputs(roe_5y=0.18, roe_ttm=0.12, revenue_cagr5=0.06, ytd_revenue_yoy=-0.08)
+    roic0, g0, _notes = growth_inputs(policy, both)
+    assert roic0 == pytest.approx(0.12)
+    assert g0 == pytest.approx(0.0)  # 今年下滑就是 0
+    rising = _inputs(roe_5y=0.18, roe_ttm=None, revenue_cagr5=0.06, ytd_revenue_yoy=0.04)
+    roic0, g0, notes = growth_inputs(policy, rising)
+    assert (roic0, g0) == pytest.approx((0.18, 0.04))
+    assert any("今年还没有定期报告" in note for note in notes)
+    capped = _inputs(revenue_cagr5=0.20, ytd_revenue_yoy=0.15)
+    assert growth_inputs(policy, capped)[1] == pytest.approx(0.10)
+    missing = _inputs(roe_5y=None, roe_ttm=None, revenue_cagr5=None, ytd_revenue_yoy=None)
+    roic0, g0, notes = growth_inputs(policy, missing)
+    assert (roic0, g0) == pytest.approx((0.0, 0.0)) and len(notes) == 2
 
 
 def _policy():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    return load_policy(root / "data/policies/equity-policy-v1.3.json")
+    return load_policy(root / "data/policies/equity-policy-v2.0.json")
 
 
 def test_growth_chain_falls_back_and_terminal_growth_matches_hand_calculation():
@@ -175,7 +192,7 @@ def test_growth_chain_falls_back_and_terminal_growth_matches_hand_calculation():
 
 
 def test_roic_not_above_wacc_makes_growth_value_zero(policy):
-    inputs = _inputs(roe_5y=0.05)
+    inputs = _inputs(roe_5y=0.05, roe_ttm=None)
     discount = _discount(policy, inputs)
     result = two_layer_values(policy, inputs, discount, ("quality",))
     assert discount.wacc > inputs.roe_5y
@@ -233,31 +250,38 @@ def test_wacc_and_competitive_year_sensitivities(policy):
 
 
 def test_two_layer_rejects_non_positive_normalized_profit(policy):
-    inputs = _inputs(ebit_margin=-0.1)
+    inputs = _inputs(ebit_fy=-100.0, ebit_ttm=-100.0)
     assert normalized_nopat(policy, inputs)[0] < 0
     with pytest.raises(PolicyModelError):
         two_layer_values(policy, inputs, _discount(policy, inputs), ("quality",))
 
 
-def test_guardrails_hit_on_non_positive_value_and_ytd_drop(policy):
-    """v1.3：删远期占比护栏；基期异常新增「今年大幅下滑」一项（只看下滑）。"""
+def test_guardrails_hit_on_non_positive_value_and_leverage():
+    """v2.0 只剩两道护栏：盈利能力价值非正、杠杆超限；基期异常已删。"""
     assert guardrails.profitability_guardrail(0.0)[0]["code"] == rc.PESSIMISTIC_VALUE_NONPOSITIVE
     assert guardrails.profitability_guardrail(1.0) == []
-    hit = guardrails.base_year_anomaly(
-        policy, revenue_yoy=None, profit_yoy=None,
-        ytd_revenue_yoy=-0.45, ytd_profit_yoy=None,
+    assert not hasattr(guardrails, "base_year_anomaly")
+    base_grade = grading.GradeResult(grade="A", conditions_a=(), conditions_b=(), unmet=())
+    codes: list[str] = []
+    grade, status, reason = guardrails.apply_guardrails(
+        grade=base_grade, status="complete", status_reason="", reason_codes=codes,
+        leverage={"ratio": 0.6, "limit": 0.5, "exceeded": True},
+        values={"pessimistic": 10.0},
     )
-    assert any("今年累计营业收入" in item for item in hit)
-    assert guardrails.base_year_anomaly(
-        policy, revenue_yoy=0.50, profit_yoy=0.0,
-        ytd_revenue_yoy=-0.39, ytd_profit_yoy=0.70,
-    ) == ["营业收入同比 50.0%"]
+    assert (grade.grade, status) == ("C", "partial")
+    assert codes == [rc.LEVERAGE_GUARDRAIL_EXCEEDED] and "杠杆护栏" in reason
+    still = guardrails.apply_guardrails(
+        grade=base_grade, status="complete", status_reason="ok", reason_codes=[],
+        leverage={"ratio": 0.1, "limit": 0.5, "exceeded": False},
+        values={"pessimistic": 10.0},
+    )
+    assert still == (base_grade, "complete", "ok")
 
 
 # --- 个股政策 ---------------------------------------------------------------
 def test_policy_is_pending_review_and_single_source_of_truth(policy, project_root):
     assert policy.status == "pending_review" and policy.approved is False
-    assert policy.policy_id == "equity-policy-v1.3"
+    assert policy.policy_id == "equity-policy-v2.0"
     tampered = copy.deepcopy(policy.data)
     tampered.update(approved=True)
     assert any("approved" in problem
@@ -278,9 +302,10 @@ def test_policy_is_pending_review_and_single_source_of_truth(policy, project_roo
         for literal in ("0.0514", "0.40", "0.25", "0.015", "0.025", "0.8", "0.6"):
             assert literal not in source, f"{name} 出现政策数字 {literal}"
     decisions = policy.data.get("designer_decisions_2026_11_27") or []
-    assert len(decisions) == 4 and any("两层价值" in item["item"] for item in decisions)
-    assert (policy.value("quality.leverage_guardrail"), policy.value("reporting.base_year_anomaly.revenue_yoy_abs"),
-            policy.value("reporting.base_year_anomaly.profit_yoy_abs")) == pytest.approx((0.50, 0.40, 0.60))
+    assert len(decisions) == 3 and any("两层价值" in item["item"] for item in decisions)
+    assert policy.value("quality.leverage_guardrail") == pytest.approx(0.50)
+    assert (policy.value("forecast.tax_window"), policy.value("forecast.growth_window")) == (3.0, 5.0)
+    assert "reporting.base_year_anomaly" not in policy.data["parameters"]
     assert policy.node("quality.leverage_guardrail")["basis"]
     years = policy.node("competitive_advantage.years_by_pool")
     assert (years["quality"], years["income"], years["outside"]) == (10, 5, 0)
@@ -340,16 +365,6 @@ def test_grade_boundaries_follow_policy_thresholds(policy, overrides, expected_g
     assert "margin_of_safety" not in result.to_dict()
 
 
-def test_grade_approx_condition_only_counts_unquantified_items(policy):
-    """条目五第 2 条：可量化的近似项直接扣价值，只有无法量化的项目才判不通过。"""
-    passed = _grade(policy)
-    assert passed.grade == "A"
-    assert "approximation_impact" not in passed.unmet
-    failed = _grade(policy, unquantified=("restricted_cash",))
-    assert failed.grade == "C" and "approximation_impact" in failed.unmet
-    assert "分红" not in "".join(failed.unmet)
-
-
 def test_grade_nearest_threshold_alert(policy):
     at_ten = _grade(policy, ocf_5y=330.0)
     assert at_ten.grade == "B" and at_ten.nearest["condition"] == "ocf_to_profit"
@@ -379,51 +394,6 @@ def test_conclusion_thresholds_expose_buy_line(policy):
     assert "盈利能力价值" in thresholds["binding_condition_text"]
     assert (thresholds["profitability_value"], thresholds["base_value"],
             thresholds["optimistic_value"]) == pytest.approx((100.0, 120.0, 150.0))
-
-
-def test_approximations_follow_disclosure_and_direction(policy):
-    """少数股东不在这里：只披露非现金货币资金等口径差异，少数股东价值按利润占比分。"""
-    result = approximations(policy, inputs=_inputs(), base_value=10.0, bridge=None)
-    non_cash = next(item for item in result["items"] if item["name"] == "non_cash_equivalents")
-    assert non_cash["direction"] == "disclose_only"
-    assert (result["counted_total_per_share"], result["disclosed_total_per_share"]) == pytest.approx((0.0, 0.6))
-    minority = _inputs(minority_equity=10.0, minority_profit=10.0,
-                       net_profit=110.0, net_profit_parent=100.0)
-    with_minority = approximations(policy, inputs=minority, base_value=10.0, bridge=None)
-    assert not [item for item in with_minority["items"] if "minority" in item["name"]]
-    assert with_minority["counted_total_per_share"] == pytest.approx(0.0)
-
-
-def test_missing_operating_fields_count_in_grade_not_just_disclosed(policy):
-    """缺经营性科目：现金未扣经营性占用，列为「计入等级、无法量化」的近似项。
-
-    v1.3 条目五：只有无法量化的**计入项**才判不通过；把它写成只披露项会让缺数据的公司
-    照样拿 A/B，和草案「按条目五降级」不符。这里锁 direction / quantified 与归属。
-    """
-    result = approximations(
-        policy, inputs=_inputs(operating_fields_missing=True), base_value=10.0, bridge=None)
-    item = next(item for item in result["items"] if item["name"] == "operating_liabilities")
-    assert (item["direction"], item["quantified"]) == ("counted", False)
-    assert "operating_liabilities" in result["unquantified"]
-    assert "operating_liabilities" not in result["unquantified_disclosed"]
-    assert result["counted_total_per_share"] == pytest.approx(0.0)
-
-
-def test_quantified_approximations_are_deducted_from_all_three_tiers(policy):
-    """条目五第 2 条：已量化、使价值变低的近似项直接从三档价值扣减（手算核对）。"""
-    inputs = _inputs(non_cash_equivalents=0.0, loan_advance=1200.0,
-                     accept_deposit_interbank=800.0, total_assets=2000.0)
-    bridge = SimpleNamespace(reconciliation_gap=50.0, fcff=200.0)
-    result = approximations(policy, inputs=inputs, base_value=10.0, bridge=bridge)
-    # 金融子公司影响 = |勾稽差额 50| ÷ |FCFF 200| × 基准价值 10 = 2.5 元/股
-    assert result["counted_total_per_share"] == pytest.approx(2.5)
-    values = {"pessimistic": 8.0, "base": 10.0, "optimistic": 12.0}
-    assert deduct_from_values(values, result) == pytest.approx(
-        {"pessimistic": 5.5, "base": 7.5, "optimistic": 9.5})
-    assert deduct_from_values(values, {"counted_total_per_share": 0.0}) == values
-    # 无法量化的项目没有金额，不扣价值
-    unquantified = {"counted_total_per_share": 0.0, "unquantified": ["financial_subsidiary"]}
-    assert deduct_from_values(values, unquantified) == values
 
 
 def test_minority_profit_share_keeps_all_three_tiers_positive(policy):
@@ -621,8 +591,10 @@ def test_cyclical_rerun_records_changes_without_ledger_writes(project_root):
 
 def test_ask_card_uses_chinese_condition_names():
     service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
-    text = service.ask("五粮液怎么样").markdown
-    assert "最近一年的营业收入或利润同比变化过大" in text and "BASE_YEAR_ANOMALY" not in text
+    text = service.ask("长江电力怎么样").markdown
+    assert "有息负债相对经营利润偏高" in text
+    for internal in ("net_debt_to_ebitda", "LEVERAGE_GUARDRAIL_EXCEEDED", "approximation_impact"):
+        assert internal not in text
 
 
 # --- 固定池估值与账本 -------------------------------------------------------
@@ -648,10 +620,11 @@ def test_pool_snapshot_and_live_600519_evaluation(policy, project_root):
     assert record["status"] in ("complete", "partial", "insufficient_data", "unsupported")
     if record["status"] in ("complete", "partial"):
         assert record["values"]["base"] > 0
-        assert record["inputs"]["cash_equivalents_end"] is not None
+        assert record["inputs"]["available_cash"] >= 0
+        assert record["inputs"]["ebit_fy"] > 0
         assert record["two_layer"]["normalized_nopat"] > 0
     assert record["trial_conclusion"]["is_trial_only"] is True
-    assert record["trial_conclusion"]["label"] == "待审查结论（政策 equity-policy-v1.3，待独立审查）"
+    assert record["trial_conclusion"]["label"] == "待审查结论（政策 equity-policy-v2.0，待独立审查）"
 
 
 def test_committed_reports_and_ledger_are_unchanged(project_root):
@@ -684,7 +657,7 @@ def test_committed_reports_and_ledger_are_unchanged(project_root):
     assert len(rows) >= 7
 
 
-# --- v1.3 §1 手算夹具：滚动 12 个月利润率与经营性占用 -------------------------
+# --- v2.0 §1 手算夹具：最近 12 个月口径、经营性占用与可用现金 -----------------
 def _fake_fact(value):
     from types import SimpleNamespace
 
@@ -703,11 +676,12 @@ def _fake_history(values):
     return SimpleNamespace(year=year)
 
 
-def test_rolling_12m_margin_takes_lower_of_3y_average_and_actual():
-    """最近 12 个月 ＝ 最近年报 ＋ 今年前三季度 − 去年前三季度；取较低者。"""
-    from engine.valuation.inputs import _rolling_12m_margin
+def test_rolling_12m_ebit_rolls_fiscal_year_plus_current_minus_prior():
+    """最近 12 个月 ＝ 最近年报 ＋ 今年三季报 − 去年三季报（营收、EBIT、归母净利润同样滚动）。"""
+    from engine.valuation.inputs import _rolling_12m
 
-    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0, "finance_expense": 0.0}})
+    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0,
+                                    "finance_expense": 0.0, "net_profit_parent": 60.0}})
     facts = {
         "fin.2026-09-30.revenue": 300.0, "fin.2025-09-30.revenue": 400.0,
         "fin.2026-09-30.pretax_profit": 50.0, "fin.2026-09-30.finance_expense": 0.0,
@@ -720,28 +694,28 @@ def test_rolling_12m_margin_takes_lower_of_3y_average_and_actual():
             value = facts.get(fact_id)
             return None if value is None else _fake_fact(value)
 
-    margin, ttm, rev_yoy, profit_yoy, note = _rolling_12m_margin(
-        history, FakeSnapshot(), 2025, 0.20,
-    )
-    assert ttm == pytest.approx((120.0 + 50.0 - 90.0) / (1000.0 + 300.0 - 400.0))
-    assert margin == pytest.approx(ttm)  # 比 3 年平均 20% 低 → 取 12 个月
-    assert rev_yoy == pytest.approx(300.0 / 400.0 - 1.0)
-    assert profit_yoy == pytest.approx(40.0 / 80.0 - 1.0)
-    assert note == ""
-    # 缺今年三季报：只用 3 年平均并注明。
+    rolling = _rolling_12m(history, FakeSnapshot(), 2025)
+    assert (rolling.ebit_fy, rolling.revenue_fy) == pytest.approx((120.0, 1000.0))
+    assert rolling.ebit_ttm == pytest.approx(120.0 + 50.0 - 90.0)
+    assert rolling.revenue_ttm == pytest.approx(1000.0 + 300.0 - 400.0)
+    assert rolling.net_profit_ttm == pytest.approx(60.0 + 40.0 - 80.0)
+    assert rolling.ytd_revenue_yoy == pytest.approx(300.0 / 400.0 - 1.0)
+    assert rolling.has_interim is True
+
     class EmptySnapshot:
         def fact(self, fact_id):
             return None
 
-    margin2, ttm2, _r, _p, note2 = _rolling_12m_margin(history, EmptySnapshot(), 2025, 0.20)
-    assert ttm2 is None and margin2 == pytest.approx(0.20) and "只用近 3 年平均" in note2
+    missing = _rolling_12m(history, EmptySnapshot(), 2025)
+    assert (missing.ebit_ttm, missing.revenue_ttm, missing.ytd_revenue_yoy) == (None, None, None)
+    assert missing.has_interim is False
 
 
 def test_operating_occupation_deducts_only_unused_liabilities():
-    """中钢国际类：经营性负债减经营性资产，抵不掉的才占现金。"""
+    """中钢国际类：经营性负债减经营性资产，抵不掉的才占现金；单个科目缺按 0 并报出名字。"""
     from types import SimpleNamespace
 
-    from engine.valuation.inputs import _operating_occupation
+    from engine.valuation.inputs import _available_cash, _operating_occupation
 
     def annual(**overrides):
         values = {
@@ -755,12 +729,28 @@ def test_operating_occupation_deducts_only_unused_liabilities():
 
     occupation, missing = _operating_occupation(annual())
     # 负债 40 + 50 + 10 = 100；经营性资产 20 + 2 + 5 + 3 + 15 = 45 → 占用 55。
-    assert (occupation, missing) == (pytest.approx(55.0), False)
+    assert (occupation, missing) == (pytest.approx(55.0), ())
     # 只有应收大于应付时占用为 0（国药股份类）。
     cash_rich = annual(notes_payable=0.0, accounts_payable=0.0,
                        contract_liability=0.0, advance_receipts=0.0)
-    assert _operating_occupation(cash_rich) == (0.0, False)
-    # 5 个经营性科目整列为空（旧快照）→ 无法量化、不扣。
+    assert _operating_occupation(cash_rich) == (0.0, ())
+    # 合并科目缺失时退回单项：应收票据及应收账款 → 应收账款，应付票据及应付账款 → 应付账款。
+    single = annual(receivables_notes=None, notes_payable=None)
+    # 资产 10 + 2 + 5 + 3 + 15 = 35；负债 30 + 50 + 10 = 90 → 占用 55。
+    assert _operating_occupation(single) == (pytest.approx(55.0), ())
+    # 单个科目缺按 0，并把缺的科目名字带出来（写到卡片「局限」）。
     old = annual(contract_liability=None, advance_receipts=None, prepayment=None,
                  contract_asset=None, finance_receivables=None)
-    assert _operating_occupation(old) == (None, True)
+    occupied, absent = _operating_occupation(old)
+    # 资产 20 + 15 = 35；负债 40 → 占用 5。
+    assert occupied == pytest.approx(5.0)
+    assert absent == ("应收款项融资", "预付款项", "合同资产", "合同负债", "预收款项")
+
+
+def test_available_cash_subtracts_occupation_and_floors_at_zero():
+    from engine.valuation.inputs import _available_cash
+
+    # 货币资金 120 − 经营性占用 100 ＝ 20；扣到 0 以下按 0；缺货币资金按 0。
+    assert _available_cash(120.0, 100.0) == pytest.approx(20.0)
+    assert _available_cash(80.0, 100.0) == pytest.approx(0.0)
+    assert _available_cash(None, 100.0) == pytest.approx(0.0)

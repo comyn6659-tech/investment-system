@@ -47,7 +47,7 @@ REPORTS = {
 }
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 TZ = ZoneInfo("Asia/Singapore")
-FORMAL_LABEL = "待审查结论（政策 equity-policy-v1.3，待独立审查）"
+FORMAL_LABEL = "待审查结论（政策 equity-policy-v2.0，待独立审查）"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 GROUP_RE = re.compile(r"^【(?P<type>.+?)】（(?P<count>\d+) 家）$")
@@ -314,10 +314,10 @@ def test_stock_card_structure_and_detail(card):
     assert lines[-1] == "不构成投资建议。"
     detail = card("杰克科技怎么样", detail=True).markdown
     assert len(detail.splitlines()) > len(lines) and "【详情】" in detail
-    assert "两层价值用到的数" in detail and "正常化营收" in detail
+    assert "两层价值用到的数" in detail and "正常经营利润" in detail
     assert detail.rstrip().endswith("不构成投资建议。")
     minority_detail = card("华特达因怎么样", detail=True).markdown
-    assert "合并股权价值（基准档，扣近似项前）" in minority_detail
+    assert "合并股权价值（基准档）" in minority_detail
     assert "归母净利润 ÷ 净利润 ＝ 52.0%" in minority_detail
     assert "账面少数股东权益 14.90 亿元 只作参考" in minority_detail
 
@@ -379,7 +379,6 @@ def _reverse_record(**overrides) -> dict:
                 "parent_profit_share": 1.0, "minority_equity": 0.0,
             },
         },
-        "approximations": {"counted_total_per_share": 0.0},
     }
     record.update(overrides)
     return record
@@ -428,24 +427,40 @@ def test_reverse_uses_formal_model_and_hand_checked_boundaries():
 
 
 def test_stock_card_market_bet_line_and_pool_streak(card):
-    inside = card("茅台怎么样").markdown
+    inside = card("美亚光电怎么样").markdown
     assert "市场在赌什么：按现价，相当于假设公司还能保持约 " in inside
     assert "（当前按 10 年算；近 10 年平均 ROE " in inside and "，股权成本 " in inside
     assert "它已连续 10 年 ROE ≥ 15%" in inside  # 好公司池：池子已有的连续达标年数
-    outside = card("比亚迪怎么样").markdown
-    assert "（池外公司，没有连续达标记录）" in outside  # 池外不写「— 年」
-    assert "它已连续" not in outside
-    boundary = card("京东方A怎么样").markdown
-    assert "市场在赌什么：" in boundary
-    assert "现价高于模型能解释的范围" in boundary or "市场没有为增长付钱" in boundary
-    detail = card("茅台怎么样", detail=True).markdown
+    detail = card("美亚光电怎么样", detail=True).markdown
     for label in ("反解竞争优势期", "不含增长的盈利能力价值", "连续 ROE ≥ 15% 的年数：10 年"):
         assert label in detail, label
 
 
+def test_market_bet_line_variants_use_plain_wording():
+    """① 到不了现价换新话术；③ 收息池不写「已连续 N 年 ROE ≥ 15%」。"""
+    from engine.app.stock_cards import _market_bet_line
+    from engine.valuation.reverse import ImpliedCap
+
+    computed = ImpliedCap(status="computed", years=8, current_years=10, average_roe=0.18,
+                          wacc=0.079, qualified_years=10)
+    assert "它已连续 10 年 ROE ≥ 15%" in _market_bet_line(computed)
+    income = ImpliedCap(status="computed", years=8, current_years=5, average_roe=0.10,
+                        wacc=0.079, qualified_years=None)
+    income_line = _market_bet_line(income, income_pool=True)
+    assert "已连续" not in income_line and "池外" not in income_line
+    outside = ImpliedCap(status="computed", years=8, current_years=0, average_roe=None,
+                         wacc=0.079, qualified_years=None)
+    assert "（池外公司，没有连续达标记录）" in _market_bet_line(outside)
+    over = ImpliedCap(status="over_model", value_at_max=50.0)
+    over_line = _market_bet_line(over)
+    assert "即使竞争优势期拉到 60 年也到不了现价" in over_line
+    assert "现价高于模型能解释的范围" not in over_line
+    assert "模型假设利润停在现在的水平" in over_line
+
+
 def test_market_bet_line_sits_right_below_conclusion_note(card):
     """结论行下面是临时提示（回避/候选），再下面是「市场在赌什么」。"""
-    lines = card("贵州茅台怎么样").markdown.splitlines()
+    lines = card("华特达因怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
     assert lines[index + 1] == AVOID_NOT_SELL_NOTE
     assert lines[index + 2].startswith("临界：")
@@ -557,10 +572,10 @@ def test_index_and_etf_questions_get_one_scope_sentence(card):
 
 
 def test_undetermined_reason_text_is_explained_once(service, card):
-    text = card("五粮液怎么样").markdown
+    text = card("长江电力怎么样").markdown
     assert text.count("**结论：无法判断**") == 1
     assert text.count("两层价值：无") == 1
-    assert "最近一年的营业收入或利润同比变化过大" in text
+    assert "有息负债相对经营利润偏高" in text
     assert "这家公司不是按通用方法选中的" not in text
     for term in ("FCFF", "主模型", "机制默认", "终值连续性护栏", "NOPAT", "ROIC", "EPV"):
         assert term not in text
@@ -688,27 +703,27 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
     for token in ("603337", "：现价 ", "｜评级 ", "｜状态 ", "｜盈利能力价值 ", "｜买点线 ",
                   "｜合理价 ", "｜乐观 ", "｜增长占买点线 ", "｜结论 回避"):
         assert token in line, (token, line)
-    undetermined = stock_cards.evaluate_stock(service, "000858")
-    tail = equity_report_line({"code": "000858", "name": undetermined["name"],
+    undetermined = stock_cards.evaluate_stock(service, "600900")
+    tail = equity_report_line({"code": "600900", "name": undetermined["name"],
                                "pools": undetermined["pools"], "record": undetermined["record"]})
     assert "｜结论 无法判断（" in tail and "）" in tail
-    assert "最近一年的营业收入或利润同比变化过大" in tail
+    assert "有息负债相对经营利润偏高" in tail
 
 
 # --- `./update --check` 的政策文件自检 ---------------------------------------
 def test_update_check_covers_policy_files_and_pending_review():
-    """--check 覆盖当前政策文件：个股 v1.3、银行 v2.3（待审查）、三池与监测政策（已批准）。"""
+    """--check 覆盖当前政策文件：个股 v2.0、银行 v2.3（待审查）、三池与监测政策（已批准）。"""
     from engine.app.update_cli import policy_problems
 
     facts, problems = policy_problems()
     assert problems == []
-    assert facts["equity-policy-v1.3.json"]["policy_id"] == "equity-policy-v1.3"
+    assert facts["equity-policy-v2.0.json"]["policy_id"] == "equity-policy-v2.0"
     assert facts["bank-valuation-v2.3.json"]["policy_id"] == "bank-valuation-v2.3"
     assert {item["policy_id"] for item in facts.values()} == {
-        "equity-policy-v1.3", "bank-valuation-v2.3", "quality-pool-v1.2",
+        "equity-policy-v2.0", "bank-valuation-v2.3", "quality-pool-v1.2",
         "income-pool-v1", "bank-pool-v1", "pool-monitoring-v1",
     }
-    pending = ("equity-policy-v1.3", "bank-valuation-v2.3")
+    pending = ("equity-policy-v2.0", "bank-valuation-v2.3")
     for item in facts.values():
         if item["policy_id"] in pending:
             assert item["status"] == "pending_review" and item["approved"] is False

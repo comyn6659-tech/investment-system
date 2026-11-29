@@ -11,7 +11,7 @@
     ./update --refresh-balance YYYY-12-31  # 只重抓该年报资产负债表，生成新快照并切换指针
     ./update --bank-k-anchor [--dry-run] # 联网：按基准 ROE 口径重算银行 k 锚定并写 k-anchor.json
     ./update --bank-report               # 只读：银行 v2.3 逐家结果（平安单列最上面）
-    ./update --equity-report             # 只读：个股 v1.3 逐家结果（221 家一行）
+    ./update --equity-report             # 只读：个股 v2.0 逐家结果（221 家一行）
     ./update --review [--dry-run]        # A4 复盘：账本事件 + 三池对照组，写 data/reviews/
     ./update --check                     # 账本、行情、定时任务与监测记录自检
 """
@@ -114,7 +114,7 @@ def _policy_facts(policy_id, status, approved) -> dict:
 
 
 def policy_problems() -> tuple[dict[str, dict], list[str]]:
-    """自检政策文件：能加载、状态合法（v1.3 / v2.3 待独立审查；三池规则须已批准）。"""
+    """自检政策文件：能加载、状态合法（v2.0 / v2.3 待独立审查；三池规则须已批准）。"""
     from engine.valuation.bank import load_policy as load_bank_policy
     from engine.valuation.policy import load_policy as load_equity_policy
 
@@ -122,7 +122,7 @@ def policy_problems() -> tuple[dict[str, dict], list[str]]:
     problems: list[str] = []
     paths = ROOT / "data" / "policies"
     for kind, filename, loader in (
-        ("个股", "equity-policy-v1.3.json", load_equity_policy),
+        ("个股", "equity-policy-v2.0.json", load_equity_policy),
         ("银行", "bank-valuation-v2.3.json", load_bank_policy),
     ):
         try:
@@ -424,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="只重抓该年报期资产负债表并生成新快照")
     parser.add_argument("--bank-k-anchor", action="store_true", help="联网：重算银行 k 锚定并写 k-anchor.json")
     parser.add_argument("--bank-report", action="store_true", help="只读：银行 v2.3 逐家结果")
-    parser.add_argument("--equity-report", action="store_true", help="只读：个股 v1.3 逐家结果（221 家）")
+    parser.add_argument("--equity-report", action="store_true", help="只读：个股 v2.0 逐家结果（221 家）")
     parser.add_argument("--review", action="store_true", help="A4 复盘：账本事件 + 三池对照，写 data/reviews/")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = parser.parse_args(argv)

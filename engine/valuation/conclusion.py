@@ -130,7 +130,6 @@ _CONDITION_PLAIN = {
     "loss_years": "亏损年数",
     "ocf_to_profit": "经营现金流与利润的匹配",
     "net_debt_to_ebitda": "有息负债水平",
-    "approximation_impact": "近似项影响",
     "route_not_evaluable": "缺少判断所需的业务资料",
 }
 
