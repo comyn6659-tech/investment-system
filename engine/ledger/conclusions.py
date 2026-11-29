@@ -31,6 +31,11 @@ _REQUIRED_COMMON = (
 _FORMAL_FIELDS = (
     "price", "price_date", "values", "grade", "margin_of_safety", "binding_condition",
 )
+# 银行 v3.0 正式记录在 `bank` 字段里存 v3.0 的输入与结果；个股记录没有这个字段。
+_BANK_FIELDS = (
+    "bvps", "report_date", "reported_roe", "roe_year", "cost_of_equity", "growth",
+    "fair_pb", "theory_price", "pb", "pb_percentile", "history_end", "critical",
+)
 
 
 def line_hash(line: str) -> str:
@@ -51,6 +56,25 @@ class ConclusionLedgerError(RuntimeError):
 
 class ConclusionConflict(ConclusionLedgerError):
     pass
+
+
+def _common_fields(data: dict[str, Any], record_type: str) -> dict[str, Any]:
+    """记录共有的字段：个股与银行记录都从这里取，避免两份构造代码。"""
+    return {
+        "instrument_id": str(data["instrument_id"]),
+        "code": str(data["code"]),
+        "analysis_date": str(data["analysis_date"]),
+        "policy_version": str(data["policy_version"]),
+        "policy_digest": str(data["policy_digest"]),
+        "snapshot_id": str(data["snapshot_id"]),
+        "conclusion": str(data["conclusion"]),
+        "recorded_at": str(data.get("recorded_at", "")),
+        "record_type": record_type,
+        "reason_codes": tuple(str(item) for item in (data.get("reason_codes") or ())),
+        "reason": str(data.get("reason") or ""),
+        "reversal_of": str(data.get("reversal_of") or ""),
+        "trace": data.get("trace") if isinstance(data.get("trace"), dict) else None,
+    }
 
 
 @dataclass(frozen=True)
@@ -74,6 +98,7 @@ class ConclusionRecord:
     reason: str = ""
     reversal_of: str = ""
     trace: dict[str, Any] | None = None
+    bank: dict[str, Any] | None = None
 
     def core(self) -> dict[str, Any]:
         payload = {
@@ -103,6 +128,8 @@ class ConclusionRecord:
             )
         if self.trace:
             payload["trace"] = dict(self.trace)
+        if self.bank:
+            payload["bank"] = dict(self.bank)
         return payload
 
     @property
@@ -138,12 +165,7 @@ class ConclusionRecord:
             if not isinstance(values, dict):
                 raise ConclusionLedgerError("改判记录 values 必须是对象")
             return cls(
-                instrument_id=str(data["instrument_id"]),
-                code=str(data["code"]),
-                analysis_date=str(data["analysis_date"]),
-                policy_version=str(data["policy_version"]),
-                policy_digest=str(data["policy_digest"]),
-                snapshot_id=str(data["snapshot_id"]),
+                **_common_fields(data, record_type),
                 price=None if data.get("price") is None else float(data["price"]),
                 price_date=str(data.get("price_date") or ""),
                 values={key: float(value) for key, value in values.items()},
@@ -151,14 +173,29 @@ class ConclusionRecord:
                 margin_of_safety=(
                     None if data.get("margin_of_safety") is None else float(data["margin_of_safety"])
                 ),
-                conclusion=conclusion,
                 binding_condition=str(data.get("binding_condition") or ""),
-                recorded_at=str(data.get("recorded_at", "")),
-                record_type=record_type,
-                reason_codes=tuple(str(item) for item in (data.get("reason_codes") or ())),
-                reason=str(data.get("reason") or ""),
-                reversal_of=str(data.get("reversal_of") or ""),
-                trace=data.get("trace") if isinstance(data.get("trace"), dict) else None,
+            )
+
+        bank = data.get("bank")
+        if bank is not None:
+            if record_type != FORMAL_TYPE:
+                raise ConclusionLedgerError("银行记录只能是正式结论记录")
+            if not isinstance(bank, dict):
+                raise ConclusionLedgerError("账本 bank 字段必须是对象")
+            missing_bank = [key for key in _BANK_FIELDS if key not in bank]
+            if missing_bank:
+                raise ConclusionLedgerError(f"银行账本记录缺少字段 {missing_bank}")
+            if data.get("price") is None:
+                raise ConclusionLedgerError("银行正式结论记录 price 不能为空")
+            return cls(
+                **_common_fields(data, record_type),
+                price=float(data["price"]),
+                price_date=str(data.get("price_date") or ""),
+                values={},
+                grade="",
+                margin_of_safety=None,
+                binding_condition=str(data.get("binding_condition") or ""),
+                bank=dict(bank),
             )
 
         missing_formal = [key for key in _FORMAL_FIELDS if key not in data]
@@ -169,12 +206,7 @@ class ConclusionRecord:
         if data.get("price") is None:
             raise ConclusionLedgerError("正式结论记录 price 不能为空")
         return cls(
-            instrument_id=str(data["instrument_id"]),
-            code=str(data["code"]),
-            analysis_date=str(data["analysis_date"]),
-            policy_version=str(data["policy_version"]),
-            policy_digest=str(data["policy_digest"]),
-            snapshot_id=str(data["snapshot_id"]),
+            **_common_fields(data, record_type),
             price=float(data["price"]),
             price_date=str(data["price_date"]),
             values={key: float(value) for key, value in values.items()},
@@ -182,14 +214,7 @@ class ConclusionRecord:
             margin_of_safety=(
                 None if data.get("margin_of_safety") is None else float(data["margin_of_safety"])
             ),
-            conclusion=conclusion,
             binding_condition=str(data["binding_condition"]),
-            recorded_at=str(data.get("recorded_at", "")),
-            record_type=record_type,
-            reason_codes=tuple(str(item) for item in (data.get("reason_codes") or ())),
-            reason=str(data.get("reason") or ""),
-            reversal_of=str(data.get("reversal_of") or ""),
-            trace=data.get("trace") if isinstance(data.get("trace"), dict) else None,
         )
 
 

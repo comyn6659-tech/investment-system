@@ -1,4 +1,4 @@
-"""银行专用估值 v3.0（待审查）测试：PB-ROE 理论价、10 年分位、两个条件的结论与卡片口径。
+"""银行专用估值 v3.0（待审查）测试：PB-ROE 理论价、可得月末分位、两个条件的结论与卡片口径。
 
 主体用手算夹具核对公式与判定；另有一组用仓库真实输入与已提交行情（2026-11-27）核对
 原型数字（验收工具/银行v3-原型结果.json）。全部离线。
@@ -207,6 +207,7 @@ def test_bank_policy_v30_is_pending_review():
     assert "待独立审查" in payload["approval"]["status"]
     node = payload["parameters"]["percentile"]
     assert (node["low"], node["high"], node["min_months"], node["window_months"]) == (20.0, 80.0, 60, 120)
+    assert node["window_rule"] == "取可得月末序列，至少 60 个月，最长 120 个月"
     assert payload["parameters"]["critical"]["percentile_points"] == 5.0
     assert payload["parameters"]["critical"]["distance_threshold"] == 0.05
     assert not (ROOT / "data/policies/bank-valuation-v2.3.json").exists()
@@ -247,7 +248,7 @@ def test_all_in_scope_banks_have_indicator_and_ownership(service):
 
 def test_bank_card_uses_v30_wording_and_no_old_tier_words(card):
     text = card("招商银行怎么样").markdown
-    for label in ("PB-ROE 理论价", "现价/理论价", "市净率处于近 10 年", "市场普遍只给理论价的一半左右",
+    for label in ("PB-ROE 理论价", "现价/理论价", "市净率处于 2018 年以来（106 个月）", "市场普遍只给理论价的一半左右",
                   "净资产收益率", "不良率", "拨备覆盖率", "核心一级"):
         assert label in text, label
     for banned in ("买点线", "三档", "悲观", "基准价值", "乐观价值", "资金成本 k", "v2.3", "k 锚定"):
@@ -258,6 +259,57 @@ def test_bank_card_uses_v30_wording_and_no_old_tier_words(card):
 def test_outside_pool_bank_card_lists_numbers_without_conclusion(card):
     text = card("平安银行怎么样").markdown
     assert "**结论：无法判断**" in text and "池外，不给正式结论" in text
-    assert "PB-ROE 理论价" in text and "市净率处于近 10 年 18.9% 分位" in text
+    assert "PB-ROE 理论价" in text and "市净率处于 2018 年以来（106 个月）18.9% 分位" in text
     for banned in ("买点线", "三档", "候选买点", "等待", "回避"):
         assert banned not in text, banned
+
+
+def test_bank_card_dates_are_separate_and_only_one_nav_number(card):
+    """底部日期各写各的；「局限」不再出现另一套每股净资产口径。"""
+    text = card("招商银行怎么样").markdown
+    assert "来源与日期：每股净资产 2026-09-30｜ROE 2025 年报｜行情 腾讯财经 2026-11-12｜" in text
+    assert "分位序列截至 2026-10；银行专用估值政策 v3.0（待审查）。" in text
+    assert "财务截至" not in text
+    assert "普通股每股净资产口径" not in text
+    assert "归母净利润 ÷ 加权净资产收益率推算" not in text
+    detail = card("招商银行怎么样", detail=True).markdown
+    assert "- 归母净资产：" not in detail and "2025 年报归母净资产" not in detail
+    assert "- 股本：" in detail
+
+
+def test_bank_history_window_uses_actual_start_and_months():
+    """分位窗口写实际起始年与月数：苏州银行 2019-08 起 87 个月，不能写「近 10 年」。"""
+    from engine.valuation import bank_history
+
+    item = bank_history.position("002966")
+    assert (item["start"], item["months"]) == ("2019-08", 87)
+    line = bank_history.percentile_line(item)
+    assert "2019 年以来（87 个月）" in line and "近 10 年" not in line
+
+
+def test_bank_report_and_ranking_write_percentile_window(capsys, card):
+    """--bank-report 与银行池排行也写实际分位窗口。"""
+    from engine.app.update_cli import bank_report_command
+
+    assert bank_report_command(as_json=False) == 0
+    text = capsys.readouterr().out
+    assert "2018 年以来（106 个月）18.9% 分位" in text
+    ranking = card("银行池里谁离买点最近").markdown
+    assert "市净率 2018 年以来（106 个月）5.7% 分位" in ranking
+    assert "来源与日期：每股净资产 2026-09-30｜ROE 2025 年报｜行情 腾讯财经 2026-11-13｜" in ranking
+
+
+def test_bank_card_label_follows_policy_status(monkeypatch):
+    """批准后只改政策 status：卡片的结论标签与底部状态自动变「已批准」，不用改代码。"""
+    from engine.app.service import AskService
+
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    monkeypatch.setattr(bank_module, "load_policy", lambda path=None: payload)
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
+    text = service.ask("招商银行怎么样").markdown
+    assert "正式结论（银行专用估值政策 v3.0，已批准）" in text
+    assert "银行专用估值政策 v3.0（已批准）。" in text
+    assert "待审查" not in text

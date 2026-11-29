@@ -81,17 +81,16 @@ def snapshot_file_for(snapshot_id: str) -> Path | None:
 
 
 def bank_financial_reference() -> dict[str, Any]:
-    from engine.valuation.bank import current_history, current_inputs
+    """银行估值输入（当前输入表与配套月末序列），两处哈希都要能复算。"""
+    from engine.valuation.bank_table import current_history, current_inputs
 
-    inputs = current_inputs()
-    history = current_history()
-    ref = _file_ref(inputs)
+    ref = _file_ref(current_inputs())
     return {
         "kind": "bank_valuation_inputs",
-        "snapshot_id": "bank-valuation-v2-inputs:" + ref["sha256"][:16],
+        "snapshot_id": "bank-valuation-inputs:" + ref["sha256"][:16],
         "path": ref["path"],
         "sha256": ref["sha256"],
-        "files": [_file_ref(history)],
+        "files": [_file_ref(current_history())],
     }
 
 
@@ -105,9 +104,12 @@ def stock_trace(*, policy_path: Path, financial: dict[str, Any], quote: dict[str
             "financial": financial, "quote": quote}
 
 
-def bank_trace(*, policy_path: Path, price_date: str, quote: dict[str, Any] | None = None) -> dict[str, Any]:
-    """组装银行的追溯块；缺行情引用时用银行输入表价格。"""
-    quote_ref = quote or live_quote_reference(price_date)
+def bank_trace(
+    *, policy_path: Path, price_date: str, quote: dict[str, Any] | None = None,
+    use_live_quotes: bool = True,
+) -> dict[str, Any]:
+    """组装银行的追溯块；只有用实时行情且找得到快照时才引用行情快照，否则用输入表价格。"""
+    quote_ref = quote or (live_quote_reference(price_date) if use_live_quotes else None)
     financial = bank_financial_reference()
     if quote_ref is None:
         quote_ref = {"kind": "bank_inputs_price", "snapshot_id": financial["snapshot_id"],

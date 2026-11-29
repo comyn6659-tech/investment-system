@@ -458,7 +458,7 @@ def test_bank_valuation_v30_pending_review_still_shows_numbers(project_root):
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
     assert "ledger" not in payload["data"]
     assert "银行专用估值政策 v3.0" in payload["markdown"] and "待审查" in payload["markdown"]
-    for term in ("PB-ROE 理论价", "现价/理论价", "市净率处于近 10 年", "市场普遍只给理论价的一半左右"):
+    for term in ("PB-ROE 理论价", "现价/理论价", "市净率处于 2018 年以来（106 个月）", "市场普遍只给理论价的一半左右"):
         assert term in payload["markdown"], term
     for term in ("三档价值", "买点线", "悲观价值", "资金成本 k"):
         assert term not in payload["markdown"], term

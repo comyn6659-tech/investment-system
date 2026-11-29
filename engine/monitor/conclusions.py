@@ -14,11 +14,17 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Mapping
 
 from engine.clock import now as clock_now
+from engine.ledger import trace as policy_trace
 from engine.ledger.conclusions import ConclusionLedger
-from engine.ledger.records import BANK_FORMAL_PAUSED_REASON, record_equity
+from engine.ledger.records import (
+    BANK_FORMAL_PAUSED_REASON, bank_formal_enabled, record_bank, record_equity,
+)
 from engine.monitor.ledger import MonitoringStore
 from engine.monitor.notify import NotifyResult, notify
 from engine.monitor.pools import effective_sets
+from engine.valuation.bank import POLICY as BANK_VALUATION_POLICY
+from engine.valuation.bank import load_policy as load_bank_policy
+from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.valuation.equity import evaluate_equity
 from engine.valuation.macro import load_macro_series
 from engine.valuation.market import MACRO_PATH, POLICY_PATH, MarketContext
@@ -89,6 +95,43 @@ def _stock_change(
     return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
 
 
+def _bank_change(
+    code: str,
+    old: str,
+    *,
+    market: MarketContext,
+    analysis_date: date,
+    ledger_path: Path,
+    policy: dict[str, Any],
+    policy_digest: str,
+) -> dict[str, Any]:
+    """重跑一家银行的 v3.0 结论；只有结论改变才追加一条正式记录。"""
+    quote = market.quote_for(code)
+    valuation = bank_valuation_for(
+        code, price=quote.get("price"), price_date=quote.get("price_date"),
+        analysis_date=analysis_date,
+    )
+    if valuation is None:
+        return {"code": code, "changed": False, "old": old, "new": old, "error": "没有银行估值输入"}
+    new = str(valuation.get("conclusion") or "undetermined")
+    if new == old:
+        return {"code": code, "changed": False, "old": old, "new": new}
+    trace = policy_trace.bank_trace(
+        policy_path=BANK_VALUATION_POLICY,
+        price_date=str(valuation.get("price_date") or ""),
+        use_live_quotes=market.use_live_quotes,
+    )
+    outcome = record_bank(
+        valuation,
+        ledger_path=ledger_path,
+        analysis_date=analysis_date.isoformat(),
+        policy=policy,
+        policy_digest=policy_digest,
+        trace=trace,
+    )
+    return {"code": code, "changed": True, "old": old, "new": new, "outcome": outcome}
+
+
 def _change_entry(item: dict[str, Any], *, today: str) -> dict[str, Any]:
     detail = f"{_label(item['old'])} → {_label(item['new'])}"
     outcome = item.get("outcome") or {}
@@ -118,6 +161,8 @@ def _recheck_latest(
     analysis_date: date,
     ledger_path: Path,
     bank_codes: Collection[str],
+    bank_policy: dict[str, Any],
+    bank_policy_digest: str,
     equity_formal: bool,
     pool_sets: Mapping[str, set[str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str]]:
@@ -126,6 +171,7 @@ def _recheck_latest(
     规则文件未批准时，对应正式结论不重跑、不写账本，只在结果里记原因。
     """
     banks = set(bank_codes)
+    bank_formal = bank_formal_enabled(bank_policy)
     changes: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     skipped_banks: list[str] = []
@@ -134,22 +180,30 @@ def _recheck_latest(
         code = str(record.get("code") or "").zfill(6)
         old = str(record.get("conclusion") or "")
         if code in banks:
-            skipped_banks.append(code)
-            continue
-        if not equity_formal:
+            if not bank_formal:
+                skipped_banks.append(code)
+                continue
+        elif not equity_formal:
             skipped_equity.append(code)
             continue
         try:
-            item = _stock_change(
-                code,
-                old,
-                market=market,
-                policy=policy,
-                macro=macro,
-                analysis_date=analysis_date,
-                ledger_path=ledger_path,
-                pool_sets=pool_sets,
-            )
+            if code in banks:
+                item = _bank_change(
+                    code, old, market=market, analysis_date=analysis_date,
+                    ledger_path=ledger_path, policy=bank_policy,
+                    policy_digest=bank_policy_digest,
+                )
+            else:
+                item = _stock_change(
+                    code,
+                    old,
+                    market=market,
+                    policy=policy,
+                    macro=macro,
+                    analysis_date=analysis_date,
+                    ledger_path=ledger_path,
+                    pool_sets=pool_sets,
+                )
         except Exception as exc:  # noqa: BLE001 - 单家失败不阻断
             errors.append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
             continue
@@ -209,6 +263,9 @@ def refresh_conclusions(
         return {"status": "skipped", "reason": "没有正式结论", "changed": 0}
     equity_policy = load_equity_policy(POLICY_PATH)
     equity_formal = equity_policy.status == "approved" and equity_policy.approved
+    bank_policy = load_bank_policy(BANK_VALUATION_POLICY)
+    bank_policy_digest = policy_trace.file_sha256(BANK_VALUATION_POLICY)
+    bank_formal = bank_formal_enabled(bank_policy)
     pool_sets = effective_sets(store=store)
     changes, errors, skipped_banks, skipped_equity = _recheck_latest(
         latest,
@@ -218,6 +275,8 @@ def refresh_conclusions(
         analysis_date=analysis_date,
         ledger_path=ledger_path,
         bank_codes=bank_codes,
+        bank_policy=bank_policy,
+        bank_policy_digest=bank_policy_digest,
         equity_formal=equity_formal,
         pool_sets=pool_sets,
     )
@@ -240,7 +299,7 @@ def refresh_conclusions(
         "bank_skipped": {
             "count": len(skipped_banks),
             "codes": skipped_banks,
-            "reason": BANK_FORMAL_PAUSED_REASON,
+            "reason": "" if bank_formal else BANK_FORMAL_PAUSED_REASON,
         },
         "equity_skipped": {
             "count": len(skipped_equity),

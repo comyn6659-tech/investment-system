@@ -16,6 +16,7 @@ import pytest
 from engine import clock
 from engine.app.service import AskService
 from engine.ledger import paths as ledger_paths
+from engine.ledger import trace as policy_trace
 from engine.ledger.conclusions import (
     ConclusionConflict,
     ConclusionLedger,
@@ -23,8 +24,9 @@ from engine.ledger.conclusions import (
     ConclusionRecord,
 )
 from engine.ledger.recompute import recompute
-from engine.ledger.records import record_equity
+from engine.ledger.records import record_bank, record_equity
 from engine.app import stock_cards
+from engine.valuation import bank as bank_module
 from engine.valuation import reason_codes as rc
 from engine.valuation.batch import BatchStore, build_snapshot
 from engine.valuation.conclusion import append_evaluation
@@ -169,6 +171,90 @@ def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
             assert item["ok"]
             if item["relative_difference"] is not None:
                 assert item["relative_difference"] <= 1e-9
+
+
+def _approved_bank_policy(tmp_path: Path):
+    """把仓库里的待审查银行政策复制成临时 approved 文件（只改状态，数字不动）。"""
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    path = tmp_path / "bank-valuation-v3.0-approved.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return path, bank_module.load_policy(path)
+
+
+def _bank_valuation(day: date = date(2026, 11, 16)) -> dict:
+    valuation = bank_module.valuation_for("600036", analysis_date=day)
+    assert valuation is not None
+    return valuation
+
+
+def test_bank_v30_formal_record_fields_chain_and_recompute(tmp_path):
+    """批准后一条银行记录：v3.0 字段齐全、上同一链、`--recompute` 逐项一致。"""
+    path, approved = _approved_bank_policy(tmp_path)
+    digest = ledger_paths.file_sha256(path)
+    valuation = _bank_valuation()
+    trace = policy_trace.bank_trace(
+        policy_path=bank_module.POLICY, price_date=valuation["price_date"],
+        use_live_quotes=False,
+    )
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    outcome = record_bank(
+        valuation, ledger_path=ledger_path, analysis_date="2026-11-16",
+        policy=approved, policy_digest=digest, trace=trace,
+    )
+    assert outcome["status"] == "added"
+    ledger = ConclusionLedger(ledger_path)
+    rows = ledger.load()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["instrument_id"] == "EQUITY:600036.SH"
+    assert row["policy_version"] == "bank-valuation-v3.0" and row["policy_digest"] == digest
+    assert row["price"] == valuation["price"] and row["price_date"] == valuation["price_date"]
+    assert row["conclusion"] == valuation["conclusion"] == "wait"
+    assert row["binding_condition"] == "PB-ROE 理论价" and row["values"] == {}
+    bank_fields = row["bank"]
+    for key in ("bvps", "report_date", "reported_roe", "roe_year", "cost_of_equity", "growth",
+                "fair_pb", "theory_price", "pb", "pb_percentile", "history_end", "critical"):
+        assert key in bank_fields, key
+    assert bank_fields["theory_price"] == valuation["theory_price"]
+    assert bank_fields["pb_percentile"] == valuation["pb_percentile"]
+    assert bank_fields["report_date"] == "2026-09-30" and bank_fields["roe_year"] == 2025
+    assert bank_fields["history_end"] == "2026-10"
+    assert bank_fields["critical"] == valuation["critical"]["items"]
+    assert row["prev_hash"] == "0" * 64
+    assert ledger.chain_report()["problems"] == []
+    assert ledger.read_anchor()["lines"] == 1
+
+    result = recompute(row)
+    assert result["status"] == "consistent" and result["mismatched_fields"] == []
+
+    tampered = json.loads(json.dumps(row))
+    tampered["bank"]["theory_price"] = float(tampered["bank"]["theory_price"]) * 1.01
+    tampered["record_id"] = ConclusionRecord.from_dict(tampered).record_id
+    bad = recompute(tampered)
+    assert bad["status"] == "inconsistent"
+    assert "bank.theory_price" in bad["mismatched_fields"]
+
+    run = subprocess.run(
+        [sys.executable, "-m", "engine.app", "--recompute", row["record_id"],
+         "--ledger", str(ledger_path)],
+        cwd=ROOT, capture_output=True, text=True, timeout=180,
+    )
+    assert run.returncode == 0, run.stderr[-500:]
+    assert json.loads(run.stdout)["status"] == "consistent"
+
+
+def test_bank_v30_pending_policy_does_not_write(tmp_path):
+    """待审查（现状）：record_bank 不写银行正式账本，只返回原因。"""
+    outcome = record_bank(
+        _bank_valuation(), ledger_path=tmp_path / "equity-conclusions.jsonl",
+        analysis_date="2026-11-16", policy=bank_module.load_policy(),
+        policy_digest="pending-digest",
+    )
+    assert outcome["status"] == "skipped" and "待独立审查" in outcome["reason"]
+    assert not (tmp_path / "equity-conclusions.jsonl").exists()
 
 
 def test_bank_v21_records_are_read_only(project_root):
@@ -484,3 +570,36 @@ def test_committed_ledger_anchor_matches(tmp_path):
     anchor = ledger.read_anchor()
     assert anchor is not None and anchor["lines"] == report["total"]
     assert anchor["legacy_lines"] == report["total"] - report["chained"]
+
+
+def test_bank_v30_undetermined_after_formal_appends_reversal(tmp_path):
+    """银行正式结论变无法判断：按个股同一规则追加改判记录（旧记录不改）。"""
+    path, approved = _approved_bank_policy(tmp_path)
+    digest = ledger_paths.file_sha256(path)
+    valuation = _bank_valuation()
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    record_bank(
+        valuation, ledger_path=ledger_path, analysis_date="2026-11-16",
+        policy=approved, policy_digest=digest,
+    )
+    first = ConclusionLedger(ledger_path).load()[0]
+    stale = dict(valuation)
+    stale.update({
+        "conclusion": "undetermined",
+        "reasons": ["行情过期（2026-11-13）"],
+        "price_freshness": {"status": "stale"},
+    })
+    outcome = record_bank(
+        stale, ledger_path=ledger_path, analysis_date="2026-11-20",
+        policy=approved, policy_digest=digest,
+    )
+    assert outcome["status"] == "reversal"
+    ledger = ConclusionLedger(ledger_path)
+    rows = ledger.load()
+    assert len(rows) == 2
+    assert rows[-1]["record_type"] == "reversal"
+    assert rows[-1]["conclusion"] == "undetermined"
+    assert rows[-1]["reversal_of"] == first["record_id"]
+    assert rows[-1]["reason_codes"] == ["STALE_PRICE"]
+    assert "行情过期" in rows[-1]["reason"]
+    assert ledger.chain_report()["problems"] == []

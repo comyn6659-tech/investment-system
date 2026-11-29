@@ -8,14 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.app.bank_cards import market_note
+from engine.app.bank_cards import market_note, policy_texts
 from engine.app.bank_data import bank_ownership
 from engine.app.company_type import TYPE_BANK
 from engine.app.formatting import CANDIDATE_REVIEW_NOTE, money, pct_number
 from engine.app.plain import cycle_text
+from engine.valuation import bank_history
 from engine.valuation.bank import FORMAL_CONCLUSIONS, valuation_for as bank_valuation_for
-
-POLICY_STATUS_TEXT = "待独立审查"
 
 
 def _formal_row(service, code: str) -> dict[str, Any] | None:
@@ -37,6 +36,10 @@ def _formal_row(service, code: str) -> dict[str, Any] | None:
         "name": valuation["name"],
         "price": price,
         "price_date": valuation.get("price_date"),
+        "report_date": valuation.get("report_date"),
+        "roe_year": valuation.get("roe_year"),
+        "history_end": (valuation.get("history") or {}).get("end"),
+        "percentile_window": bank_history.window_text(valuation.get("history") or {}),
         "theory": theory,
         "distance": distance,
         "pb_percentile": valuation.get("pb_percentile"),
@@ -60,7 +63,8 @@ def _bank_line(row: dict[str, Any]) -> str:
     ratio = row["price"] / row["theory"] if row["theory"] else None
     distance = f"｜现价/理论价 {ratio:.2f}（{pct_number(row['distance'])}）" if ratio else ""
     percentile = (
-        f"｜市净率分位 {row['pb_percentile']:.1f}%" if row["pb_percentile"] is not None else ""
+        f"｜市净率 {row['percentile_window']}{row['pb_percentile']:.1f}% 分位"
+        if row["pb_percentile"] is not None else ""
     )
     critical = (row.get("critical") or {}).get("items") or []
     return (
@@ -91,6 +95,23 @@ def _candidate_lines(rows: list[dict[str, Any]], *, detail: bool) -> tuple[list[
     return lines, shown
 
 
+def _joined(values: set[str], suffix: str = "") -> str:
+    """把各行日期去重后排成一行；没有就写「—」。"""
+    return "、".join(f"{value}{suffix}" for value in sorted(values)) if values else "—"
+
+
+def _source_line(rows: list[dict[str, Any]], data_date: str) -> str:
+    """排行底部与银行卡片同一写法：净资产报告期、ROE 年报年份、行情日、分位截止月各写各的。"""
+    report_dates = {str(row["report_date"]) for row in rows if row.get("report_date")}
+    roe_years = {str(row["roe_year"]) for row in rows if row.get("roe_year")}
+    history_ends = {str(row["history_end"]) for row in rows if row.get("history_end")}
+    return (
+        f"来源与日期：每股净资产 {_joined(report_dates)}｜ROE {_joined(roe_years, ' 年报')}｜"
+        f"行情 腾讯财经 {data_date}｜分位序列截至 {_joined(history_ends)}；"
+        f"银行专用估值政策 v3.0（{policy_texts()[0]}）。"
+    )
+
+
 def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
     rows = bank_ranking_rows(service)
     candidates = [row for row in rows if row["conclusion"] == "candidate_buy_point"]
@@ -117,7 +138,7 @@ def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
         "入池不等于买入：银行池只说明通过质量筛选，不代表现在便宜。",
         "说明：排序只按现价/理论价，不代表公司质量或收益预期；无法判断的标的不参与排行。",
         market_note(service),
-        f"来源与日期：价格 腾讯财经（{data_date}）；银行专用估值政策 v3.0（{POLICY_STATUS_TEXT}）。",
+        _source_line(rows, data_date),
         "不构成投资建议。",
     ]
     return {

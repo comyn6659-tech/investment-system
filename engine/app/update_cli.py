@@ -279,7 +279,7 @@ def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if result["failures"] else 0
 
 
-BANK_REPORT_TITLE = "银行估值 v3.0 逐家结果（待独立审查）：只读，不写账本"
+BANK_REPORT_TITLE = "银行估值 v3.0 逐家结果"
 BANK_REPORT_COLUMNS = (
     "代码 名称（池内外）：现价（行情日）｜普通股每股净资产（报告期）｜ROE（年报年份）｜"
     "合理市净率｜PB-ROE 理论价｜现价/理论价｜市净率（分位）｜股息率分位｜临界｜结论"
@@ -303,6 +303,17 @@ def _point_text(value: Any) -> str:
     return "—" if value is None else f"{float(value):.1f}%"
 
 
+def _percentile_text(valuation: dict) -> str:
+    """分位写法与卡片同一口径：写实际窗口（如「2018 年以来（106 个月）」）。"""
+    from engine.valuation import bank_history
+
+    percentile = valuation.get("pb_percentile")
+    if percentile is None:
+        return "分位 —"
+    window = bank_history.window_text(valuation.get("history") or {})
+    return f"{window}{float(percentile):.1f}% 分位"
+
+
 def _bank_report_line(valuation: dict) -> str:
     """一家银行一行：理论价、合理市净率、分位、临界与结论。"""
     from engine.app.formatting import money, pct
@@ -310,23 +321,24 @@ def _bank_report_line(valuation: dict) -> str:
     pool = "池内" if valuation.get("in_bank_pool") else "池外"
     critical = "；".join((valuation.get("critical") or {}).get("items") or []) or "—"
     ratio = valuation.get("price_to_theory")
-    percentile = valuation.get("pb_percentile")
+    report_date = f"（{valuation.get('report_date')}）" if valuation.get("report_date") else ""
+    percentile = _percentile_text(valuation)
     return (
         f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
         f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '—'}）｜"
-        f"每股净资产 {money(valuation.get('bvps'))} 元"
-        f"{f'（{valuation.get('report_date')}）' if valuation.get('report_date') else ''}｜"
+        f"每股净资产 {money(valuation.get('bvps'))} 元{report_date}｜"
         f"ROE {pct(valuation.get('reported_roe'))}（{valuation.get('roe_year') or '—'} 年报）｜"
         f"合理市净率 {valuation['fair_pb']:.3f} 倍｜理论价 {money(valuation.get('theory_price'))} 元｜"
-        f"现价/理论价 {ratio:.2f}｜市净率 {money(valuation.get('pb'))} 倍"
-        f"（分位 {_point_text(percentile)}）｜股息率分位 {_point_text(valuation.get('dy_percentile'))}｜"
+        f"现价/理论价 {ratio:.2f}｜市净率 {money(valuation.get('pb'))} 倍；"
+        f"{percentile}｜股息率分位 {_point_text(valuation.get('dy_percentile'))}｜"
         f"临界 {critical}｜结论 {_bank_report_conclusion(valuation)}"
         if valuation.get("fair_pb") is not None and ratio is not None else
         f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
         f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '—'}）｜"
-        f"每股净资产 {money(valuation.get('bvps'))} 元｜ROE {pct(valuation.get('reported_roe'))}｜"
+        f"每股净资产 {money(valuation.get('bvps'))} 元{report_date}｜"
+        f"ROE {pct(valuation.get('reported_roe'))}｜"
         f"合理市净率 —（PB-ROE 不适用或缺数）｜理论价 —｜现价/理论价 —｜"
-        f"市净率 {money(valuation.get('pb'))} 倍（分位 {_point_text(percentile)}）｜"
+        f"市净率 {money(valuation.get('pb'))} 倍；{percentile}｜"
         f"股息率分位 {_point_text(valuation.get('dy_percentile'))}｜临界 {critical}｜"
         f"结论 {_bank_report_conclusion(valuation)}"
     )
@@ -347,8 +359,9 @@ def bank_report_command(as_json: bool) -> int:
     candidates = [item for item in rows if item.get("in_bank_pool")
                   and item.get("conclusion") == "candidate_buy_point"]
     sample = rows[0] if rows else {}
+    status_text = "已批准" if _bank_policy_approved() else "待独立审查"
     lines = [
-        BANK_REPORT_TITLE,
+        f"{BANK_REPORT_TITLE}（{status_text}）：只读，不写账本",
         f"- 行情：腾讯财经（{price_date}，与 ./ask 同一行情来源）",
         f"- 政策：{_bank_report_policy_text(sample)}",
         f"- 银行池候选买点：{len(candidates)} 家"
@@ -361,6 +374,15 @@ def bank_report_command(as_json: bool) -> int:
     return 0
 
 
+def _bank_policy_approved() -> bool:
+    """银行政策文件是否已批准（报告标题与口径行共用，只改 status 即生效）。"""
+    from engine.valuation.bank import POLICY as BANK_POLICY
+    from engine.valuation.bank import load_policy as load_bank_policy
+
+    policy = load_bank_policy(BANK_POLICY)
+    return policy.get("status") == "approved" and policy.get("approved") is True
+
+
 def _bank_report_policy_text(sample: dict) -> str:
     """报告顶部的一行口径：状态、r、g、行情日与板块中位数。"""
     from engine.app.formatting import pct
@@ -368,7 +390,7 @@ def _bank_report_policy_text(sample: dict) -> str:
     from engine.valuation.bank import load_policy as load_bank_policy
 
     policy = load_bank_policy(BANK_POLICY)
-    status = "待独立审查" if policy.get("status") == "pending_review" else policy.get("status")
+    status = "已批准" if _bank_policy_approved() else "待独立审查"
     median = sample.get("sector_median")
     median_text = (
         f"现价/理论价 中位数 {median:.2f}（{sample.get('sector_count')} 家能算出理论价）"

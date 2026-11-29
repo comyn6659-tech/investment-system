@@ -26,7 +26,7 @@ INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "�
 def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级",
-                  "PB-ROE 理论价", "现价/理论价", "市净率处于近 10 年"):
+                  "PB-ROE 理论价", "现价/理论价", "市净率处于 2018 年以来（106 个月）"):
         assert label in text, label
     assert "**结论：" in text and "银行专用估值政策 v3.0" in text
     assert "市场普遍只给理论价的一半左右" in text and "便宜与否主要看历史分位" in text
@@ -182,7 +182,7 @@ def test_bank_card_shows_v30_numbers_and_decision_rule(card):
         text = card(question).markdown
         assert "PB-ROE 理论价" in text and "合理市净率" in text, question
         assert "便宜与否主要看历史分位" in text, question
-    assert "市净率处于近 10 年" in card("招商银行怎么样").markdown
+    assert "市净率处于 2018 年以来（106 个月）" in card("招商银行怎么样").markdown
     detail = card("招商银行怎么样", detail=True).markdown
     assert "【详情】" in detail and "股本" in detail and "归母净资产" in detail
     assert "结论规则：候选 = 现价 < 理论价 且 分位 < 20%" in detail
@@ -239,7 +239,7 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
         # v3.0 待审查：池内银行照常算结论（候选买点/等待/回避），附理论价与分位，卡片标待审查。
         assert conclusion in ("candidate_buy_point", "wait", "avoid"), (code, conclusion)
         assert "**结论：" in text and "PB-ROE 理论价" in text, (code, text[:80])
-        assert "市净率处于近 10 年" in text and "现价/理论价" in text, code
+        assert re.search(r"市净率处于 \d{4} 年以来（\d+ 个月）", text) and "现价/理论价" in text, code
         assert "银行专用估值政策 v3.0" in text and "待审查" in text, code
         assert "银行估值重做中" not in text, code
         for banned in ("买点线", "三档", "悲观价值"):

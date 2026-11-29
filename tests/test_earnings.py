@@ -280,7 +280,9 @@ def test_applied_seasons_reads_current_snapshot_manifest(tmp_path):
     assert seasons == sorted(seasons, key=lambda value: (value[:4], {"interim": 0, "q3": 1}[value[5:]]))
     assert all(item["snapshot_id"] == "(dry-run)" for item in result["snapshots"])
 # --- 结论变化：银行估值草案期间不写正式账本 --------------------------------
-def _old_formal(code: str, *, instrument: str, policy_version: str) -> dict:
+def _old_formal(
+    code: str, *, instrument: str, policy_version: str, conclusion: str = "wait",
+) -> dict:
     from engine.ledger.conclusions import ConclusionRecord
 
     return ConclusionRecord(
@@ -295,10 +297,49 @@ def _old_formal(code: str, *, instrument: str, policy_version: str) -> dict:
         values={"pessimistic": 80.0, "base": 100.0, "optimistic": 120.0},
         grade="A",
         margin_of_safety=0.2,
-        conclusion="wait",
+        conclusion=conclusion,
         binding_condition="安全边际",
         recorded_at="2026-11-14T12:00:00+08:00",
     )
+
+
+def test_conclusion_step_writes_bank_record_when_policy_approved(tmp_path, monkeypatch):
+    """批准后：每日更新的银行分支重跑 v3.0 结论，结论变化时写正式记录（字段齐全、可复算）。"""
+    from engine.ledger.recompute import recompute
+    from engine.monitor import conclusions as conclusions_module
+    from engine.valuation import bank as bank_module
+
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    approved_path = tmp_path / "bank-valuation-v3.0-approved.json"
+    approved_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    approved = bank_module.load_policy(approved_path)
+
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    ledger = ConclusionLedger(ledger_path)
+    ledger.append([_old_formal(
+        "600036", instrument="EQUITY:600036.SH", policy_version="bank-valuation-v2.1",
+        conclusion="candidate_buy_point",
+    )])
+    monkeypatch.setattr(conclusions_module, "load_bank_policy", lambda path: approved)
+    monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
+    result = conclusions_module.refresh_conclusions(
+        market=MarketContext(use_live_quotes=False),
+        analysis_date=date(2026, 11, 16),
+        ledger_path=ledger_path,
+        bank_codes={"600036"},
+        store=MonitoringStore(tmp_path),
+        now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ),
+    )
+    rows = ledger.load()
+    assert len(rows) == 2
+    row = rows[-1]
+    assert row["policy_version"] == "bank-valuation-v3.0"
+    assert row["conclusion"] == "wait" and row["bank"]["theory_price"] is not None
+    assert result["changed"] == 1 and result["bank_skipped"]["count"] == 0
+    assert recompute(row)["status"] == "consistent"
 
 
 def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monkeypatch):

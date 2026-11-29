@@ -1,4 +1,4 @@
-"""银行数据读取：输入表、归母净资产、关键指标、所有制与卡片要用的全部银行数字。
+"""银行数据读取：输入表、关键指标、所有制与卡片要用的全部银行数字。
 
 估值由 engine/valuation/bank.py 算，本模块只把固定表读出来，不排卡片文字、不写账本。
 """
@@ -9,24 +9,10 @@ import csv
 import gzip
 from typing import Any
 
-from engine.app.paths import BANK_INDICATORS, BANK_INPUTS, BANK_OWNERSHIP, BANK_SNAPSHOT
+from engine.app.paths import BANK_INDICATORS, BANK_INPUTS, BANK_OWNERSHIP
 from engine.pools import read_table
 from engine.valuation.bank import valuation_for as bank_valuation_for
 from engine.valuation.numbers import to_float
-
-
-def bank_equity(service, code: str) -> float | None:
-    if not hasattr(service, "_bank_balance"):
-        service._bank_balance = {
-            str(row["SECURITY_CODE"]).zfill(6): row
-            for row in read_table(BANK_SNAPSHOT / "balance-2025.csv.gz")
-        }
-    row = service._bank_balance.get(code) or {}
-    value = row.get("TOTAL_PARENT_EQUITY")
-    try:
-        return float(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
 
 
 def bank_indicator(service, code: str) -> dict[str, Any]:
@@ -69,18 +55,6 @@ def bank_inputs(service) -> dict[str, dict]:
     return service._bank_rows
 
 
-def _bank_equity_basis(service, code: str, inputs: dict | None) -> tuple[float | None, str]:
-    """归属母公司净资产；缺年报数时按「净利润 ÷ 加权 ROE」推算并注明口径。"""
-    equity = bank_equity(service, code)
-    if equity is not None or not inputs:
-        return equity, "2025 年报归母净资产"
-    net_profit = to_float(inputs.get("base_net_profit"))
-    roe = to_float(inputs.get("roe_latest"))
-    if net_profit is None or roe is None or roe <= 0:
-        return None, "2025 年报归母净资产"
-    return net_profit / roe, "2025 归母净利润 ÷ 加权净资产收益率推算"
-
-
 def _dividend_yield(inputs: dict | None, *, price: float | None, shares: float | None) -> float | None:
     """股息率 ＝ 每股收益 × 近 3 年派息率 ÷ 现价；输入不全就留空，不做近似。"""
     if not inputs:
@@ -93,7 +67,7 @@ def _dividend_yield(inputs: dict | None, *, price: float | None, shares: float |
 
 
 def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[str, Any]:
-    """一张卡片要用的全部银行数字：价格、股本、净资产、估值、市净率、股息率与关键指标。"""
+    """一张卡片要用的全部银行数字：价格、股本、估值、市净率、股息率与关键指标。"""
     quote = service.market.quote_for(code)
     price = quote.get("price") or (float(inputs["price"]) if inputs and inputs.get("price") else None)
     price_date = quote.get("price_date") or (inputs.get("price_date") if inputs else None)
@@ -102,7 +76,6 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         if inputs and inputs.get("shares")
         else service.market.batch.shares_for(code)
     )
-    equity, equity_basis = _bank_equity_basis(service, code, inputs)
     dividend_yield = _dividend_yield(inputs, price=price, shares=shares)
     valuation = bank_valuation_for(
         code, price=price, price_date=price_date, analysis_date=service.analysis_date,
@@ -121,8 +94,6 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         "price": price,
         "price_date": price_date,
         "shares": shares,
-        "equity": equity,
-        "equity_basis": equity_basis,
         "valuation": valuation,
         "bvps": (valuation or {}).get("bvps") or to_float((inputs or {}).get("bvps")),
         "pb": (
@@ -140,7 +111,6 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
 
 __all__ = [
     "bank_basics",
-    "bank_equity",
     "bank_indicator",
     "bank_inputs",
     "bank_ownership",

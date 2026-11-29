@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 BANK_VALUATION_DIR = ROOT / "data" / "bank-pool" / "valuation-v2"
 BANK_REPORT = ROOT / "data" / "bank-pool" / "report.json"
 DEFAULT_INPUTS_FILE = "inputs.csv.gz"
+DEFAULT_HISTORY_FILE = "history.csv.gz"
 
 
 def directory(path: Path | None = None) -> Path:
@@ -31,6 +32,12 @@ def current_inputs(base: Path | None = None) -> Path:
     return base / str(_manifest(base).get("current_inputs") or DEFAULT_INPUTS_FILE)
 
 
+def current_history(base: Path | None = None) -> Path:
+    """与当前输入表配套的月末市净率、股息率序列（同一份 manifest 指针）。"""
+    base = directory(base)
+    return base / str(_manifest(base).get("current_history") or DEFAULT_HISTORY_FILE)
+
+
 @lru_cache(maxsize=1)
 def input_rows() -> dict[str, dict[str, Any]]:
     """全部银行输入行（42 家，含池外）；键是 6 位代码。"""
@@ -45,6 +52,6 @@ def bank_pool_codes() -> set[str]:
 
 
 __all__ = [
-    "BANK_REPORT", "BANK_VALUATION_DIR", "DEFAULT_INPUTS_FILE", "bank_pool_codes",
-    "current_inputs", "directory", "input_rows",
+    "BANK_REPORT", "BANK_VALUATION_DIR", "DEFAULT_HISTORY_FILE", "DEFAULT_INPUTS_FILE",
+    "bank_pool_codes", "current_history", "current_inputs", "directory", "input_rows",
 ]

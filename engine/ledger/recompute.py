@@ -10,6 +10,7 @@ from typing import Any
 
 from engine.data.snapshot import Snapshot
 from engine.ledger import trace as policy_trace
+from engine.valuation import bank_ledger
 from engine.valuation.bank import BINDING_TEXT, valuation_for as bank_valuation_for
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 from engine.valuation.freshness import check_freshness
@@ -45,7 +46,54 @@ def _same_number(recorded: Any, recomputed: Any) -> bool:
         return recorded == recomputed
 
 
+_BANK_NUMERIC_FIELDS = (
+    "bvps", "reported_roe", "cost_of_equity", "growth", "fair_pb", "theory_price",
+    "pb", "pb_percentile",
+)
+_BANK_TEXT_FIELDS = ("report_date", "roe_year", "history_end")
+
+
+def _compare_bank(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[str, Any]]:
+    """银行 v3.0 记录逐项对比：v3.0 输入/结果、临界项与结论，不用个股三档。"""
+    recorded = record.get("bank") or {}
+    fresh = recomputed.get("bank") or {}
+    fields: list[dict[str, Any]] = []
+    for name in _BANK_NUMERIC_FIELDS:
+        fields.append({
+            "name": f"bank.{name}",
+            "recorded": recorded.get(name),
+            "recomputed": fresh.get(name),
+            "relative_difference": _rel_diff(recorded.get(name), fresh.get(name)),
+            "ok": _same_number(recorded.get(name), fresh.get(name)),
+        })
+    for name in _BANK_TEXT_FIELDS:
+        fields.append({
+            "name": f"bank.{name}", "recorded": recorded.get(name),
+            "recomputed": fresh.get(name), "relative_difference": None,
+            "ok": recorded.get(name) == fresh.get(name),
+        })
+    fields.append({
+        "name": "bank.critical",
+        "recorded": list(recorded.get("critical") or []),
+        "recomputed": list(fresh.get("critical") or []),
+        "relative_difference": None,
+        "ok": list(recorded.get("critical") or []) == list(fresh.get("critical") or []),
+    })
+    for name in ("price", "price_date", "conclusion", "binding_condition"):
+        recorded_value = record.get(name)
+        fresh_value = recomputed.get(name)
+        numeric = name == "price"
+        fields.append({
+            "name": name, "recorded": recorded_value, "recomputed": fresh_value,
+            "relative_difference": _rel_diff(recorded_value, fresh_value) if numeric else None,
+            "ok": _same_number(recorded_value, fresh_value) if numeric else recorded_value == fresh_value,
+        })
+    return fields
+
+
 def _compare(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[str, Any]]:
+    if record.get("bank") is not None:
+        return _compare_bank(record, recomputed)
     fields: list[dict[str, Any]] = []
     recorded_values = record.get("values") or {}
     recomputed_values = recomputed.get("values") or {}
@@ -250,14 +298,24 @@ def _stock_summary(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _bank_summary(record: dict[str, Any]) -> dict[str, Any]:
-    valuation = bank_valuation_for(str(record["code"]), price=record.get("price"), price_date=record.get("price_date"))
+    """按记录里的价格重算一家银行，返回与 v3.0 记录同结构的字段。"""
+    try:
+        analysis_date = date.fromisoformat(str(record.get("analysis_date")))
+    except ValueError:
+        analysis_date = None
+    valuation = bank_valuation_for(
+        str(record["code"]), price=record.get("price"),
+        price_date=record.get("price_date"), analysis_date=analysis_date,
+    )
     if valuation is None:
         raise ValueError(f"银行估值输入中没有 {record['code']}")
-    return {"price": valuation.get("price"), "price_date": str(valuation.get("price_date") or ""),
-            "values": {"theory_price": valuation.get("theory_price")},
-            "grade": "B", "margin_of_safety": None,
-            "conclusion": valuation.get("conclusion"),
-            "binding_condition": BINDING_TEXT["theory_price"]}
+    return {
+        "price": valuation.get("price"),
+        "price_date": str(valuation.get("price_date") or ""),
+        "bank": bank_ledger.ledger_fields(valuation),
+        "conclusion": valuation.get("conclusion"),
+        "binding_condition": BINDING_TEXT["theory_price"],
+    }
 
 
 def _checked_price(
@@ -300,7 +358,8 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
             fresh = _bank_summary(record)
         except Exception as exc:
             return _not_recomputable(record, f"银行估重复算失败：{type(exc).__name__}: {exc}")
-        return _result(record, fresh, trace_present=bool(trace), note=None)
+        note = None if trace else "旧记录无追溯字段；按当前银行估值输入尽力复算"
+        return _result(record, fresh, trace_present=bool(trace), note=note)
 
     if trace:
         directory, error = _verify_trace(record, trace)
