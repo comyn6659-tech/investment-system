@@ -56,6 +56,7 @@ class ImpliedCap:
     qualified_years: int | None = None
     roe_threshold: float | None = None
     average_roe: float | None = None
+    roe_ttm: float | None = None
     roe_rows: tuple[tuple[int, float], ...] = ()
 
 
@@ -136,6 +137,7 @@ def equity_reverse(
     parent = _parent_from_record(record)
     if parent is None:
         return ImpliedCap(status="not_computed", price=price, missing=("两层价值的桥接数据",))
+    roe_ttm = to_float((record.get("inputs") or {}).get("roe_ttm"))
     nopat0 = float(two["normalized_nopat"])
     wacc = float(two["wacc"])
     roic0 = float(two["roic_start"])
@@ -155,7 +157,7 @@ def equity_reverse(
         terminal_growth=terminal_growth, nopat0=nopat0,
         current_years=current_years, qualified_years=streak,
         roe_threshold=float(roe_threshold) if in_pool and roe_threshold is not None else None,
-        average_roe=average_roe, roe_rows=roe_rows,
+        average_roe=average_roe, roe_ttm=roe_ttm, roe_rows=roe_rows,
     )
     value_zero = _per_share(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=0,

@@ -112,18 +112,15 @@ def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]
     if not bank_candidates:
         lines.append("银行池当前没有候选买点。")
         return lines
-    blocks, shown = candidate_section(
-        bank_candidates, detail=True, render=_bank_render,
-        noncritical_limit=len(bank_candidates), critical_limit=len(bank_candidates),
-    )
-    lines[0] += f"：银行候选买点共 {len(bank_candidates)} 家，列 {shown} 家"
+    blocks = candidate_section(bank_candidates, render=_bank_render)
+    lines[0] += f"：银行候选买点共 {len(bank_candidates)} 家"
     return lines + blocks
 
 
-def _candidate_title(count: int, shown: int) -> str:
+def _candidate_title(count: int) -> str:
     if not count:
         return "**结论：当前没有候选买点**"
-    return f"**结论：有 {count} 个候选买点（共 {count} 家，列 {shown} 家）**"
+    return f"**结论：有 {count} 个候选买点（共 {count} 家，全部列出）**"
 
 
 def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
@@ -135,9 +132,9 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     candidates = [row for row in rows if row["conclusion"] == "candidate_buy_point"]
     price_dates = sorted({row["price_date"] for row in rows if row["price_date"]})
     data_date = price_dates[-1] if price_dates else service.analysis_date.isoformat()
-    blocks, shown = candidate_section(candidates, detail=detail, render=_candidate_render)
+    blocks = candidate_section(candidates, render=_candidate_render)
     lines = [
-        _candidate_title(len(candidates), shown)
+        _candidate_title(len(candidates))
         + f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
         "只列状态完整、等级 A/B 的正式结论。",
         CANDIDATE_REVIEW_NOTE,

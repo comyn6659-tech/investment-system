@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any
 
 from engine.app.cards import help_card
 from engine.app.company_type import classify as classify_company_type, hint_line, type_line
 from engine.app.formatting import (
     POOL_LABELS, conclusion_label, financial_period_text, money, pct, pct_number, scale,
 )
+from engine.app.card_notes import profit_drop_line, ytd_line
 from engine.app.input_lines import input_lines
 from engine.app.formatting import conclusion_note
+from engine.app.market_bet import market_bet_line, reverse_detail_lines
 from engine.app.intent import Intent
 from engine.app.plain import (
     condition_labels,
@@ -20,13 +22,13 @@ from engine.app.plain import (
     route_reason,
     unmet_plain,
 )
+from engine.app.ranking_lines import DEEP_DISCOUNT_MARK, DEEP_DISCOUNT_PCT
 from engine.app.resolve import Target
 from engine.pools import evaluate_company as evaluate_pool_company
 from engine.valuation.equity import evaluate_equity
-from engine.valuation.reverse import MAX_YEARS, ImpliedCap, equity_reverse
+from engine.valuation.reverse import ImpliedCap, equity_reverse
 from engine.valuation.two_layer import tax_schedule
 
-MARKET_BET_PREFIX = "市场在赌什么："
 # 连续达标年数只属于好公司池：收息池不写「已连续 N 年 ROE ≥ 15%」。
 POOL_WITH_ROE_YEARS = "好公司池"
 
@@ -133,8 +135,10 @@ def limitation(service, result: dict[str, Any]) -> str:
             f"买点线里来自增长的部分 {growth_share:.1%}"
             "（增长受增速上限、竞争优势期与回报回落三道封顶）"
         )
-    if not parts:
-        parts.append("更多原始数字与条件见 --detail")
+    parts.append(
+        "年报和最近 12 个月都包含去年第四季度，一次性收益两边都挡不住；"
+        "最近 12 个月 ROE 用年末净资产，偏保守"
+    )
     return "；".join(parts) + "。"
 
 
@@ -166,6 +170,8 @@ def sources_line(service, result: dict[str, Any]) -> str:
         )
     )
     finance_text = financial_period_text(years, latest_interim if has_interim else None)
+    base_year = record.get("base_year")
+    cash_date = f"{int(base_year)}-12-31" if base_year else "—"
     price_date = block.get("price_date") or record.get("price_as_of") or "日期未知"
     approval = service.policy.data.get("approval") or {}
     approval_text = service.policy.approval_label
@@ -174,7 +180,7 @@ def sources_line(service, result: dict[str, Any]) -> str:
     review = approval.get("review_date")
     review_text = f"，复核 {review}" if review else ""
     return (
-        f"来源与日期：财务：{finance_text}（东方财富）"
+        f"来源与日期：利润 {finance_text}（东方财富）｜现金与负债 {cash_date}"
         f"｜行情 腾讯财经 {price_date}；政策 {policy.get('policy_id')}"
         f"（{approval_text}{review_text}）；批量快照 {record.get('snapshot_id')}。"
     )
@@ -214,7 +220,7 @@ def stock_detail(
             f"{scale(warning.get('ocf_minus_capex'))}，超出 "
             f"{float(warning.get('excess') or 0.0) / 1e8:,.2f} 亿元"
         )
-    lines += _reverse_detail_lines(reverse)
+    lines += reverse_detail_lines(reverse)
     return lines
 
 
@@ -366,96 +372,15 @@ def market_bet(service, result: dict[str, Any]) -> ImpliedCap:
     )
 
 
-def _market_bet_line(
-    reverse: ImpliedCap | None, *, bank_without_inputs: bool = False,
-    income_pool: bool = False,
-) -> str:
-    """「市场在赌什么」一行：按正式模型反解竞争优势期，只排算好的数。"""
-    if bank_without_inputs:
-        return f"{MARKET_BET_PREFIX}暂无银行估值输入，不给价值数字。"
-    if reverse is None:
-        return f"{MARKET_BET_PREFIX}数据不足，不计算。"
-    if reverse.status == "roe_not_above_cost":
-        return f"{MARKET_BET_PREFIX}近 10 年回报不高于股权成本，增长不创造价值，不计算。"
-    if reverse.status == "below_zero_growth":
-        return (
-            f"{MARKET_BET_PREFIX}现价不高于零增长的盈利能力价值 "
-            f"{money(reverse.value_zero)} 元：市场没有为增长付钱。"
-        )
-    if reverse.status == "over_model":
-        return (
-            f"{MARKET_BET_PREFIX}即使竞争优势期拉到 {MAX_YEARS} 年也到不了现价"
-            f"（{money(reverse.value_at_max)} 元）：模型假设利润停在现在的水平，"
-            "现价在赌利润恢复或长期高增长。"
-        )
-    if reverse.status != "computed" or reverse.years is None:
-        return f"{MARKET_BET_PREFIX}{'；'.join(reverse.missing) or '数据不足'}，不计算。"
-    roe_text = (
-        f"近 10 年平均 ROE {pct(reverse.average_roe)}，股权成本 {pct(reverse.wacc)}"
-        if reverse.average_roe is not None
-        else f"股权成本 {pct(reverse.wacc)}"
-    )
-    if reverse.qualified_years is not None:
-        streak = f"；它已连续 {reverse.qualified_years} 年 ROE ≥ 15%。"
-    elif income_pool:
-        streak = "。"
-    else:
-        streak = "（池外公司，没有连续达标记录）。"
-    return (
-        f"{MARKET_BET_PREFIX}按现价，相当于假设公司还能保持约 {reverse.years} 年高回报"
-        f"（当前按 {reverse.current_years} 年算；{roe_text}）{streak}"
-    )
-
-
-def _year_span(rows: Sequence[tuple[int, float]]) -> str:
-    years = [year for year, _value in rows]
-    if not years:
-        return "—"
-    return str(min(years)) if min(years) == max(years) else f"{min(years)}–{max(years)}"
-
-
-def _reverse_detail_lines(reverse: ImpliedCap | None) -> list[str]:
-    """--detail：列出反推用到的每个数和出处。"""
-    if reverse is None:
-        return []
-    lines = [f"- {MARKET_BET_PREFIX}（按正式两层模型反解竞争优势期）"]
-    if reverse.missing:
-        lines.append(f"  - 未计算原因：{'；'.join(reverse.missing)}")
-    if reverse.nopat0 is not None:
-        lines.append(
-            f"  - 正常经营利润 {scale(reverse.nopat0)}"
-            "＝min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 税率）"
-        )
-    if reverse.wacc is not None:
-        lines.append(
-            f"  - WACC {pct(reverse.wacc, 2)}；ROIC₀ {pct(reverse.roic_start, 2)}"
-            f"；g₀ {pct(reverse.growth_start)}；终值增长 {pct(reverse.terminal_growth)}"
-        )
-    if reverse.current_years is not None:
-        lines.append(f"  - 当前模型的竞争优势期 {reverse.current_years} 年")
-    if reverse.value_zero is not None:
-        lines.append(f"  - 现价 {money(reverse.price)} 元；不含增长的盈利能力价值 {money(reverse.value_zero)} 元")
-    if reverse.status == "computed" and reverse.years is not None:
-        lines.append(
-            f"  - 反解结果：竞争优势期约 {reverse.years} 年时，正式模型每股价值≈现价"
-            f"（在 0–{MAX_YEARS} 年之间按整年二分搜索）"
-        )
-    elif reverse.status == "over_model":
-        lines.append(
-            f"  - 反解结果：{MAX_YEARS} 年时模型每股价值 {money(reverse.value_at_max)} 元仍低于现价"
-        )
-    if reverse.roe_rows:
-        parts = "、".join(
-            f"{year} 年 {pct(value)}" for year, value in reversed(reverse.roe_rows)
-        )
-        lines.append(f"  - 逐年 ROE（归母净利润 ÷ 归母净资产）：{parts}")
-    if reverse.qualified_years is None:
-        lines.append("  - 连续 ROE ≥ 15% 的年数：—（不在好公司池或稳定收息池，池子不记这一项）")
-    else:
-        lines.append(
-            f"  - 连续 ROE ≥ 15% 的年数：{reverse.qualified_years} 年"
-            f"（单年门槛 {pct(reverse.roe_threshold, 0)}，来自好公司池规则）"
-        )
+def _extra_price_lines(service, target: Target, block: dict[str, Any]) -> list[str]:
+    """现价行下面的补充：深折扣标注与「财报未更新」说明。"""
+    lines: list[str] = []
+    distance = block.get("distance_to_candidate_pct")
+    if distance is not None and float(distance) <= DEEP_DISCOUNT_PCT:
+        lines.append(f"{DEEP_DISCOUNT_MARK}（低于买点线 30% 以上）")
+    report_note = service.market.batch.report_note(target.code)
+    if report_note:
+        lines.append(report_note)
     return lines
 
 
@@ -484,18 +409,21 @@ def _stock_card_lines(
     else:
         label = f"政策结果（政策 {policy_id}，{approval_label}）：无法判断"
     warning = dividend_warning_line(record)
-    # 1.01 修补期间的临时提示：候选与回避各有固定一句，位置在结论行下面。
-    note = conclusion_note(conclusion)
+    # 临时提示读规则状态：已批准时不出现。
+    note = conclusion_note(conclusion, approved=approved)
     critical_items = (record.get("critical") or {}).get("items") or []
+    drop_line = profit_drop_line(record, conclusion)
     lines = [
         type_line(company_type),
         hint_line(),
         "",
         f"**结论：{conclusion_label(conclusion)}** — {stock_reason(service, result)}",
+        ytd_line(record, result.get("snapshot")),
+        *([drop_line] if drop_line else []),
         *([note] if note else []),
         *([f"临界：{'；'.join(critical_items)}"] if critical_items else []),
         *([warning] if warning else []),
-        _market_bet_line(
+        market_bet_line(
             reverse, bank_without_inputs=bank_without_inputs, income_pool=income_pool,
         ),
         f"{label}",
@@ -504,9 +432,7 @@ def _stock_card_lines(
         f"｜买点线 {money(entry.get('value'))} 元"
         f"｜距买点线 {pct_number(block.get('distance_to_candidate_pct'))}",
     ]
-    report_note = service.market.batch.report_note(target.code)
-    if report_note:
-        lines.append(report_note)
+    lines += _extra_price_lines(service, target, block)
     if formal and values:
         growth_value = (record.get("two_layer") or {}).get("growth_value")
         lines.append(

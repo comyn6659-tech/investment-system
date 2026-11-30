@@ -190,7 +190,7 @@ def bank_formal_card(
     status_text, policy_label = policy_texts()
     headline, fallback = HEADLINES[conclusion]
     reason = valuation.get("reason") or fallback
-    note = conclusion_note(conclusion)
+    note = conclusion_note(conclusion, approved=status_text == "已批准")
     lines = [
         type_line(classify_company_type(code, service.pool_sets)),
         hint_line(),
@@ -230,7 +230,7 @@ def _undetermined_card(service, code: str, basics: dict[str, Any], *, detail: bo
     in_pool = basics["in_pool"]
     status_text, policy_label = policy_texts()
     reasons = "；".join(valuation.get("reasons") or ["数据不足"])
-    note = conclusion_note("undetermined")
+    note = conclusion_note("undetermined", approved=status_text == "已批准")
     lines = [
         type_line(classify_company_type(code, service.pool_sets)),
         hint_line(),

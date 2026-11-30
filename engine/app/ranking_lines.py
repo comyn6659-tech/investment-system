@@ -30,8 +30,6 @@ def distance_line(row: dict[str, Any]) -> str:
 
 DEEP_DISCOUNT_PCT = -30.0
 DEEP_DISCOUNT_MARK = "折扣异常深，先查数据口径"
-DEFAULT_NONCRITICAL_LIMIT = 10
-DEFAULT_CRITICAL_LIMIT = 5
 
 
 def _is_critical(row: dict[str, Any]) -> bool:
@@ -39,13 +37,11 @@ def _is_critical(row: dict[str, Any]) -> bool:
 
 
 def candidate_section(
-    rows: list[dict[str, Any]], *, detail: bool, render: Callable[[dict], str],
-    noncritical_limit: int = DEFAULT_NONCRITICAL_LIMIT,
-    critical_limit: int = DEFAULT_CRITICAL_LIMIT,
-) -> tuple[list[str], int]:
+    rows: list[dict[str, Any]], *, render: Callable[[dict], str],
+) -> list[str]:
     """候选买点分两段：非临界在前（深折扣排在非临界之后并标口径），临界另列在最后。
 
-    返回（行列表, 实际列出家数）；detail 时列出全部。
+    候选全部列出、不截断（审查 2-5）；返回行列表。
     """
     normal: list[dict[str, Any]] = []
     deep: list[dict[str, Any]] = []
@@ -58,27 +54,20 @@ def candidate_section(
         else:
             normal.append(row)
     lines: list[str] = []
-    shown = 0
     ordered = normal + deep
     if ordered:
-        picked = ordered if detail else ordered[:noncritical_limit]
-        more = "" if len(picked) == len(ordered) else f"，列前 {len(picked)} 家"
-        lines.append(f"候选买点（非临界 {len(ordered)} 家{more}）：")
-        for row in picked:
+        lines.append(f"候选买点（非临界 {len(ordered)} 家）：")
+        for row in ordered:
             line = render(row)
             if any(row is item for item in deep):
                 line += f"｜{DEEP_DISCOUNT_MARK}"
             lines.append(line)
-            shown += 1
     if critical:
-        picked = critical if detail else critical[:critical_limit]
-        more = "" if len(picked) == len(critical) else f"，列前 {len(picked)} 家"
-        lines.append(f"候选买点（临界 {len(critical)} 家{more}）——结论会随敏感度变化：")
-        for row in picked:
+        lines.append(f"候选买点（临界 {len(critical)} 家）——结论会随敏感度变化：")
+        for row in critical:
             items = "；".join((row.get("critical") or {}).get("items") or [])
             lines.append(render(row) + f"｜临界：{items}")
-            shown += 1
-    return lines, shown
+    return lines
 
 
 def closest_block(rows: list[dict[str, Any]], *, detail: bool) -> list[str]:

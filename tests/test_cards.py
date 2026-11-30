@@ -130,41 +130,44 @@ def test_stock_card_market_bet_line_and_pool_streak(card):
 
 def test_market_bet_line_variants_use_plain_wording():
     """① 到不了现价换新话术；③ 收息池不写「已连续 N 年 ROE ≥ 15%」。"""
-    from engine.app.stock_cards import _market_bet_line
+    from engine.app.market_bet import market_bet_line
     from engine.valuation.reverse import ImpliedCap
 
     computed = ImpliedCap(status="computed", years=8, current_years=10, average_roe=0.18,
                           wacc=0.079, qualified_years=10)
-    assert "它已连续 10 年 ROE ≥ 15%" in _market_bet_line(computed)
+    assert "它已连续 10 年 ROE ≥ 15%" in market_bet_line(computed)
     income = ImpliedCap(status="computed", years=8, current_years=5, average_roe=0.10,
                         wacc=0.079, qualified_years=None)
-    income_line = _market_bet_line(income, income_pool=True)
+    income_line = market_bet_line(income, income_pool=True)
     assert "已连续" not in income_line and "池外" not in income_line
     outside = ImpliedCap(status="computed", years=8, current_years=0, average_roe=None,
                          wacc=0.079, qualified_years=None)
-    assert "（池外公司，没有连续达标记录）" in _market_bet_line(outside)
+    assert "（池外公司，没有连续达标记录）" in market_bet_line(outside)
     over = ImpliedCap(status="over_model", value_at_max=50.0)
-    over_line = _market_bet_line(over)
+    over_line = market_bet_line(over)
     assert "即使竞争优势期拉到 60 年也到不了现价" in over_line
     assert "现价高于模型能解释的范围" not in over_line
     assert "模型假设利润停在现在的水平" in over_line
 
 
 def test_market_bet_line_sits_right_below_conclusion_note(card):
-    """结论行下面是临时提示（回避/候选），再下面是「市场在赌什么」。"""
+    """结论行下面是今年累计（所有公司）与临时提示，再下面是「市场在赌什么」。"""
     lines = card("华特达因怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
-    assert lines[index + 1] == AVOID_NOT_SELL_NOTE
-    assert lines[index + 2].startswith("临界：")
-    assert lines[index + 3].startswith("市场在赌什么：")
-    assert "结论" not in lines[index + 3].replace("市场在赌什么", "")
+    assert lines[index + 1].startswith("今年累计（截至 ")
+    assert lines[index + 2] == AVOID_NOT_SELL_NOTE
+    assert lines[index + 3].startswith("临界：")
+    assert lines[index + 4].startswith("市场在赌什么：")
+    assert "结论" not in lines[index + 4].replace("市场在赌什么", "")
 
 
 def test_candidate_cards_carry_review_note(card):
-    """1.01 修补期间：候选卡片的结论行下面一行是临时提示。"""
+    """待审查期间：候选卡片的临时提示在结论与今年累计／利润降幅之后。"""
     lines = card("国药股份怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
-    assert lines[index + 1] == CANDIDATE_REVIEW_NOTE
+    assert lines[index + 1].startswith("今年累计（截至 ")
+    assert lines[index + 2] == "经营利润再降 40% 就不再是候选"
+    assert lines[index + 3] == CANDIDATE_REVIEW_NOTE
     for question in ("招商银行怎么样", "贵州茅台怎么样"):
         assert CANDIDATE_REVIEW_NOTE not in card(question).markdown, question
 
@@ -307,3 +310,58 @@ def test_reason_codes_all_have_plain_explanations(card):
         assert reason_plain(code) not in (None, "", code)
 
 
+
+
+def test_market_bet_reports_rolling_12m_return_when_below_cost():
+    """审查 2-2：起始回报不高于资金成本时，如实写最近 12 个月回报，不写「近 10 年」。"""
+    from engine.app.market_bet import market_bet_line
+    from engine.valuation.reverse import ImpliedCap
+
+    weak = ImpliedCap(status="roe_not_above_cost", roic_start=0.06, roe_ttm=0.0689, wacc=0.079)
+    line = market_bet_line(weak)
+    assert "最近 12 个月回报 6.9% 低于资金成本 7.9%" in line
+    assert "近 10 年回报不高于股权成本" not in line
+
+
+def test_candidate_card_profit_drop_and_deep_discount_mark(card):
+    """§4.2/§4.4：候选写利润再降多少不再是候选；深折扣在卡片与 --detail 都标。"""
+    text = card("国药股份怎么样").markdown
+    assert "经营利润再降 40% 就不再是候选" in text
+    assert "折扣异常深，先查数据口径" in text
+    assert "折扣异常深，先查数据口径" in card("国药股份怎么样", detail=True).markdown
+    assert "利润降到 0 也仍低于买点线" in card("中钢国际怎么样").markdown
+    avoid = card("贵州茅台怎么样").markdown
+    assert "就不再是候选" not in avoid and "利润降到 0 也仍低于买点线" not in avoid
+
+
+def test_stock_card_bottom_dates_and_limitation(card):
+    """§4.5/§4.7：底部利润、现金与负债、行情各写各的日期；局限加重前说明。"""
+    text = card("贵州茅台怎么样").markdown
+    assert "来源与日期：利润 2025 年报＋2026 三季报（东方财富）｜现金与负债 2025-12-31｜行情 腾讯财经 " in text
+    assert "年报和最近 12 个月都包含去年第四季度，一次性收益两边都挡不住；" in text
+    assert "最近 12 个月 ROE 用年末净资产，偏保守" in text
+
+
+def test_review_note_disappears_when_equity_policy_is_approved(monkeypatch):
+    """临时提示读规则状态：规则批准后卡片不再出现「估值规则修补中」。"""
+    import engine.app.service as service_module
+    from engine.valuation.policy import EquityPolicy
+
+    payload = json.loads(
+        (ROOT / "data/policies/equity-policy-v2.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    payload["approval"].update({
+        "approved_by": "股东", "approved_at": "2026-12-01", "decision": "批准",
+        "review_date": "2026-12-02", "basis": ["测试"],
+    })
+    approved = EquityPolicy(data=payload, path=str(
+        ROOT / "data/policies/equity-policy-v2.0.json"))
+    monkeypatch.setattr(service_module, "load_policy", lambda path: approved)
+    from datetime import date
+
+    service = AskService(allow_update=False, use_live_quotes=False,
+                         analysis_date=date(2026, 11, 14))
+    assert CANDIDATE_REVIEW_NOTE not in service.ask("国药股份怎么样").markdown
+    assert AVOID_NOT_SELL_NOTE not in service.ask("贵州茅台怎么样").markdown
+    assert "正式结论（政策 equity-policy-v2.0，已批准）" in service.ask("国药股份怎么样").markdown

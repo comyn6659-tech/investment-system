@@ -353,6 +353,25 @@ def buy_line_value(policy: EquityPolicy, values: dict[str, float]) -> float:
     return values["pessimistic"] + weight * (values["base"] - values["pessimistic"])
 
 
+def profit_drop_to_lose_candidate(
+    *, price: float, buy_line: float, nopat0: float, parent: ParentAllocation,
+) -> float | None:
+    """经营利润要再降多少（比例）才不再是候选：买点线对 NOPAT₀ 是线性的，直接解出来。
+
+    买点线（nopat）＝ 斜率 × nopat ＋ 母公司分到的现金减负债（利润为 0 时的地板）；
+    令买点线 ＝ 现价，得到盈亏平衡时的 NOPAT，再除以当前 NOPAT₀ 求降幅。
+    现价不高于地板时降幅 ≥ 100%（利润降到 0 也仍是候选）。
+    """
+    if nopat0 <= 0:
+        return None
+    floor = parent.per_share(0.0)
+    slope = (buy_line - floor) / nopat0
+    if slope <= 0:
+        return None
+    break_even = (price - floor) / slope
+    return 1.0 - break_even / nopat0
+
+
 def _three_chains(
     policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
     years: int, terminal_growth: float, tax: TaxSchedule | None = None,
@@ -479,6 +498,6 @@ def sensitivities(
 __all__ = [
     "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TaxSchedule",
     "TwoLayerValues", "ValueChain", "buy_line_value", "competitive_years", "growth_inputs",
-    "normalized_nopat", "parent_allocation", "sensitivities", "tax_schedule",
-    "two_layer_values", "value_chain",
+    "normalized_nopat", "parent_allocation", "profit_drop_to_lose_candidate", "sensitivities",
+    "tax_schedule", "two_layer_values", "value_chain",
 ]

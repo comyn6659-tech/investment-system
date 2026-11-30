@@ -21,7 +21,8 @@ from engine.valuation.record_inputs import (
     compute_selection_metrics, inputs_payload, price_fact, usable_number,
 )
 from engine.valuation.two_layer import (
-    buy_line_value, normalized_nopat, sensitivities, two_layer_values,
+    buy_line_value, normalized_nopat, profit_drop_to_lose_candidate, sensitivities,
+    two_layer_values,
 )
 
 
@@ -192,6 +193,10 @@ def _run_policy_model(
     values = dict(two_layer.values)
     record['two_layer'] = two_layer.to_dict()
     record['values'] = values
+    record['candidate_profit_drop'] = profit_drop_to_lose_candidate(
+        price=price['value'], buy_line=two_layer.buy_line,
+        nopat0=two_layer.normalized_nopat, parent=two_layer.parent,
+    )
     record['dividend_warning'] = _dividend_warning(policy, inputs)
     grade = grading.evaluate_grade(policy, inputs=inputs)
     reason_codes: list[str] = []

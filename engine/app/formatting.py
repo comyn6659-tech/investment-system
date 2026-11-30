@@ -7,7 +7,7 @@ from typing import Any
 from engine.valuation.batch import period_label
 
 
-# 1.01 修补期间（决策⑧）的临时提示：候选卡片/排行、回避卡片各用一句；
+# 1.01 修补期间（决策⑧）的临时提示：只在规则文件不是 approved 时出现（读状态，不写死）；
 # 个股 v2.0、银行 v3.0 生效任务撤掉这两句。
 CANDIDATE_REVIEW_NOTE = "估值规则修补中，候选只作研究线索，不作买入依据"
 AVOID_NOT_SELL_NOTE = "回避＝现在偏贵、不建议新买，不等于该卖"
@@ -66,8 +66,10 @@ def conclusion_label(conclusion: str | None) -> str:
     return CONCLUSION_LABELS.get(str(conclusion), "无法判断")
 
 
-def conclusion_note(conclusion: str | None) -> str | None:
-    """结论行下面的临时提示：候选一句、回避一句，其余结论没有。"""
+def conclusion_note(conclusion: str | None, *, approved: bool = False) -> str | None:
+    """结论行下面的临时提示：规则已批准时不出现；待审查时候选一句、回避一句。"""
+    if approved:
+        return None
     if conclusion == "candidate_buy_point":
         return CANDIDATE_REVIEW_NOTE
     if conclusion == "avoid":

@@ -92,6 +92,25 @@ def _latest_interim(snapshot: Any, base_year: int) -> str | None:
     return None
 
 
+def interim_change(
+    snapshot: Any, base_year: int,
+) -> tuple[str | None, float | None, float | None]:
+    """卡片用：今年最新一期与去年同期的营收、EBIT 同比（不依赖完整估值输入）。"""
+    period = _latest_interim(snapshot, base_year)
+    if period is None:
+        return None, None, None
+    prior = f"{base_year}-{period[5:]}"
+    revenue = _fact_number(snapshot, period, "revenue")
+    revenue_prior = _fact_number(snapshot, prior, "revenue")
+    ebit = _ebit_fact(snapshot, period)
+    ebit_prior = _ebit_fact(snapshot, prior)
+    return (
+        period,
+        revenue / revenue_prior - 1.0 if revenue is not None and revenue_prior else None,
+        ebit / ebit_prior - 1.0 if ebit is not None and ebit_prior else None,
+    )
+
+
 def _rolling_12m(history: FinancialHistory, snapshot: Any, base_year: int) -> Rolling12M:
     """把年报与今年最新一期累计滚在一起；缺今年定期报告或去年同期时只保留财年口径。"""
     base = _annual(history, base_year)
@@ -402,4 +421,6 @@ def extract_inputs(
     )
 
 
-__all__ = ["CompanyInputs", "PolicyModelError", "Rolling12M", "extract_inputs"]
+__all__ = [
+    "CompanyInputs", "PolicyModelError", "Rolling12M", "extract_inputs", "interim_change",
+]

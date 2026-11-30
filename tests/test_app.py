@@ -174,12 +174,11 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
     """候选买点：非临界在前（深折扣标口径排其后），临界另列最后；标题写实际家数。"""
     text = card("现在有哪些候选买点").markdown
     title = text.splitlines()[0]
-    match = re.search(r"共 (\d+) 家，列 (\d+) 家", title)
+    match = re.search(r"共 (\d+) 家，全部列出", title)
     assert match, title
     non_critical = _section_lines(text, "候选买点（非临界")
     critical = _section_lines(text, "候选买点（临界")
-    assert len(non_critical) + len(critical) == int(match.group(2))
-    assert int(match.group(1)) >= int(match.group(2))
+    assert len(non_critical) + len(critical) == int(match.group(1))
     assert all("｜临界：" not in line for line in non_critical)
     assert all("｜临界：" in line for line in critical)
     deep_started = False
@@ -298,8 +297,8 @@ def test_stock_card_structure_and_detail(card):
                    "来源与日期："):
         assert any(line.startswith(prefix) for line in lines), prefix
     assert re.search(
-        r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"
-        r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", default.markdown), "财务与行情各写各的日期"
+        r"来源与日期：利润 \d{4} 年报(＋\d{4} 三季报)?（东方财富）｜现金与负债 \d{4}-12-31｜"
+        r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", default.markdown), "每类数各写各的日期"
     assert "财务截至" not in default.markdown
     assert any("盈利能力价值" in line and "增长价值" in line and "合理价（基准）" in line
                and "乐观" in line for line in lines)
