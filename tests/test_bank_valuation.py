@@ -374,8 +374,8 @@ def test_bank_card_label_follows_policy_status(monkeypatch):
 
 
 # --- 月末序列追加（每日更新，每月第一次） -------------------------------------
-def _make_bank_dir(tmp_path: Path) -> Path:
-    """临时银行估值目录：两张表 + 清单；历史序列到 2026-10。"""
+def _make_bank_dir(tmp_path: Path, *, november_date: str | None = None) -> Path:
+    """临时银行估值目录：两张表 + 清单；历史序列到 2026-10，可按需加一行 2026-11 旧行。"""
     from engine.pools.tables import write_table
 
     base = tmp_path / "valuation-v2"
@@ -385,6 +385,12 @@ def _make_bank_dir(tmp_path: Path) -> Path:
          "pb": "0.50", "trailing_dps": "0.20", "dividend_yield": "0.02"}
         for code in ("600036", "601398") for month in ("2026-09", "2026-10")
     ]
+    if november_date:
+        history_rows += [
+            {"code": code, "month": "2026-11", "date": november_date, "close": "10",
+             "pb": "0.50", "trailing_dps": "0.20", "dividend_yield": "0.02"}
+            for code in ("600036", "601398")
+        ]
     write_table(
         base / "history.csv.gz", history_rows,
         ["code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield"],
@@ -446,6 +452,50 @@ def test_append_month_history_writes_month_end_row_once(tmp_path, monkeypatch):
     assert new["601398"]["close"] == "" and new["601398"]["pb"] == ""
     again = bank_inputs.append_month_history(bank_dir=base.parent, now=datetime(2026, 12, 2, 9, 0))
     assert again.rows_written == 0 and again.file == base / "history-2026-11.csv.gz"
+
+
+def test_append_month_history_replaces_unfinished_month_row(tmp_path, monkeypatch):
+    """该月已有月中行（东方财富 11-13 那种）→ 下月初用系统月末行整月替换，不留两份。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path, november_date="2026-11-13")
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", _make_live_dir(tmp_path))
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.month == "2026-11" and result.rows_written == 2
+    assert result.rows_without_price == 1
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_history"] == "history-2026-11.csv.gz"
+    rows = read_table(base / "history-2026-11.csv.gz")
+    november = {row["code"]: row for row in rows if row["month"] == "2026-11"}
+    assert len(november) == 2, "月中行要被月末行替换，不能两份并存"
+    # 招商银行：月末收盘价 30 ÷ 每股净资产 20 ＝ 1.50 倍；日期换成系统最后一个行情日。
+    assert all(row["source"] == "system" for row in november.values())
+    assert all(row["date"] == "2026-11-27" for row in november.values())
+    assert float(november["600036"]["close"]) == 30.0
+    assert float(november["600036"]["pb"]) == pytest.approx(1.50)
+    # 其他月份的东方财富旧行原样保留。
+    assert sum(1 for row in rows if row["month"] == "2026-10") == 2
+    assert all(row["source"] == "eastmoney" for row in rows if row["month"] != "2026-11")
+
+
+def test_append_month_history_keeps_month_already_at_month_end(tmp_path, monkeypatch):
+    """该月已有的行已是月末（不早于系统该月最后一个行情日）→ 原样不动、不追加。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path, november_date="2026-11-30")
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", _make_live_dir(tmp_path))
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.rows_written == 0 and result.file == base / "history.csv.gz"
+    assert not (base / "history-2026-11.csv.gz").exists()
+    rows = read_table(base / "history.csv.gz")
+    assert len(rows) == 6
+    assert all(row["date"] == "2026-11-30" for row in rows if row["month"] == "2026-11")
 
 
 def test_history_digest_only_covers_months_before_cutoff(tmp_path, monkeypatch):

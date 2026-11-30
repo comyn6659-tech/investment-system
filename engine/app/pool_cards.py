@@ -18,7 +18,7 @@ from engine.app.formatting import (
 )
 from engine.app.intent import Intent
 from engine.app.paths import BANK_REPORT, INCOME_REPORT, QUALITY_REPORT
-from engine.app.ranking_lines import candidate_section, closest_block, grouped_ranking_lines
+from engine.app.ranking_lines import candidate_section, closest_block
 from engine.app.resolve import Target
 from engine.app.stock_cards import company_result, evaluate_stock
 
@@ -95,26 +95,22 @@ def _candidate_render(row: dict[str, Any]) -> str:
 
 def _bank_render(row: dict[str, Any]) -> str:
     percentile = row.get("pb_percentile")
-    critical = (row.get("critical") or {}).get("items") or []
+    if percentile is None:
+        return f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元｜候选买点"
     return (
         f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
         f"｜市净率分位 {percentile:.1f}%｜候选买点"
-        + (f"｜临界：{'；'.join(critical)}" if critical else "")
-        if percentile is not None else
-        f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元｜候选买点"
     )
 
 
-def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
+def _bank_section(bank_rows: list[dict[str, Any]]) -> list[str]:
     """买点总览里的银行部分：银行专用估值单独一段，不与个股混排；候选全部列出。"""
     bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
     lines = ["", "银行部分（市净率历史分位）"]
     if not bank_candidates:
         lines.append("银行池当前没有候选买点。")
         return lines
-    blocks = candidate_section(bank_candidates, render=_bank_render)
-    lines[0] += f"：银行候选买点共 {len(bank_candidates)} 家"
-    return lines + blocks
+    return lines + candidate_section(bank_candidates, render=_bank_render)
 
 
 def _candidate_title(count: int) -> str:
@@ -145,7 +141,7 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     bank_rows: list[dict[str, Any]] = []
     if pool == "all":
         bank_rows = bank_ranking_rows(service)
-        lines += _bank_section(bank_rows, detail=detail)
+        lines += _bank_section(bank_rows)
     lines += [
         "",
         "入池不等于买入：池名单只说明历史公开数据满足规则，不代表现在值得买。",

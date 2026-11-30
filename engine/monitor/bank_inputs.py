@@ -4,9 +4,11 @@
 以及年报季的 ROE 序列（净利润 ÷ 平均归母净资产）。不良率、拨备覆盖率仍来自银行池
 年度快照，不在财报季内改动。
 
-每月第一次每日更新时，给 42 家银行追加上个月月末一行市净率序列（v3.0 修订 1）：
+每月第一次每日更新时，给 42 家银行写上个月月末一行市净率序列（v3.0 修订 1）：
 月末收盘价取系统自己的日行情记录，pb ＝ 收盘价 ÷ 普通股每股净资产，trailing_dps 沿用
 上一行，并把 `source` 标成 system（旧段 eastmoney）。取不到收盘价的月份留空，不估算。
+该月已有的行如果日期早于系统该月最后一个行情日（东方财富的月中行就是这种），视为
+未完成月份，用月末行整体替换；已经到月末的月份不重写。
 表写成不可变的新文件，清单 `current_history` 指向它；旧表不动，历史账本按旧段哈希复算。
 """
 
@@ -239,9 +241,6 @@ def refresh_inputs(
     )
 
 
-__all__ = ["RefreshResult", "refresh_inputs"]
-
-
 @dataclass(frozen=True)
 class HistoryAppend:
     """月末序列追加结果：目标月份、写入行数、取不到收盘价的行数。"""
@@ -293,33 +292,29 @@ def _last_trailing_dividend(rows: list[dict[str, Any]]) -> dict[str, str]:
     return output
 
 
-def append_month_history(
-    *, bank_dir: Path | None = None, now: datetime | None = None, dry_run: bool = False,
-) -> HistoryAppend:
-    """给 42 家银行追加上个月月末一行；该月已有行则跳过（只追加、不改旧行）。
+def _month_rows_done(
+    rows: list[dict[str, Any]], month: str, quote_date: str | None,
+) -> bool:
+    """该月已有行且已到系统该月最后一个行情日（或没有系统行情可比）→ 不必再写。"""
+    existing = [row for row in rows if str(row.get("month") or "") == month]
+    if not existing:
+        return False
+    if quote_date is None:
+        return True
+    return all(str(row.get("date") or "") >= quote_date for row in existing)
 
-    月末收盘价取系统自己的日行情记录；pb ＝ 收盘价 ÷ 当前输入表的普通股每股净资产；
-    trailing_dps 沿用上一行；取不到收盘价的月份留空，不估算。
-    """
-    clock = clock_now(default=now)
-    month = _previous_month(clock.date())
-    valuation_dir = Path(bank_dir or ROOT / "data" / "bank-pool") / "valuation-v2"
-    history_path = current_history(valuation_dir)
-    rows = read_table(history_path)
-    if any(str(row.get("month") or "") == month for row in rows):
-        return HistoryAppend(month=month, rows_written=0, rows_without_price=0, file=history_path)
-    columns = list(rows[0].keys()) if rows else [
-        "code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield",
-    ]
-    if "source" not in columns:
-        columns.append("source")
-    for row in rows:
-        row.setdefault("source", HISTORY_SOURCE_EASTMONEY)
-    quotes, quote_date = _month_end_quotes(month)
-    dividends = _last_trailing_dividend(rows)
-    inputs = {str(row["code"]).zfill(6): row for row in read_table(current_inputs(valuation_dir))}
-    without_price = 0
+
+def _month_end_rows(
+    *,
+    inputs: dict[str, dict[str, Any]],
+    quotes: dict[str, dict[str, Any]],
+    quote_date: str | None,
+    dividends: dict[str, str],
+    month: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """按该月最后一个行情快照算每家的月末行；返回行与取不到收盘价的家数（留空，不估算）。"""
     appended: list[dict[str, Any]] = []
+    without_price = 0
     for code, item in sorted(inputs.items()):
         close = optional_float((quotes.get(code) or {}).get("price"))
         bvps = optional_float(item.get("bvps"))
@@ -333,6 +328,39 @@ def append_month_history(
             "close": close, "pb": pb, "trailing_dps": dps, "dividend_yield": dy,
             "source": HISTORY_SOURCE_SYSTEM,
         })
+    return appended, without_price
+
+
+def append_month_history(
+    *, bank_dir: Path | None = None, now: datetime | None = None, dry_run: bool = False,
+) -> HistoryAppend:
+    """给 42 家银行写上个月月末一行；该月已有的中途行换成月末行，已到月末则不重写。
+
+    月末收盘价取系统自己的日行情记录；pb ＝ 收盘价 ÷ 当前输入表的普通股每股净资产；
+    trailing_dps 沿用上一行；取不到收盘价的月份留空，不估算。
+    """
+    clock = clock_now(default=now)
+    month = _previous_month(clock.date())
+    valuation_dir = Path(bank_dir or ROOT / "data" / "bank-pool") / "valuation-v2"
+    history_path = current_history(valuation_dir)
+    rows = read_table(history_path)
+    columns = list(rows[0].keys()) if rows else [
+        "code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield",
+    ]
+    if "source" not in columns:
+        columns.append("source")
+    for row in rows:
+        row.setdefault("source", HISTORY_SOURCE_EASTMONEY)
+    quotes, quote_date = _month_end_quotes(month)
+    if _month_rows_done(rows, month, quote_date):
+        return HistoryAppend(month=month, rows_written=0, rows_without_price=0, file=history_path)
+    # 未完成月份的旧行整月替换；其余月份原样保留。
+    kept = [row for row in rows if str(row.get("month") or "") != month]
+    inputs = {str(row["code"]).zfill(6): row for row in read_table(current_inputs(valuation_dir))}
+    appended, without_price = _month_end_rows(
+        inputs=inputs, quotes=quotes, quote_date=quote_date,
+        dividends=_last_trailing_dividend(kept), month=month,
+    )
     target = valuation_dir / f"history-{month}.csv.gz"
     if dry_run:
         return HistoryAppend(
@@ -340,13 +368,16 @@ def append_month_history(
             file=target,
         )
     meta = write_table(
-        target, [*rows, *appended], columns,
+        target, [*kept, *appended], columns,
         metadata={
             "table_id": f"history-{month}",
             "kind": "bank-valuation-history",
             "source_id": "bank.valuation.history",
             "publisher": "本系统（新行）／东方财富（旧行）",
-            "definition_note": "月末市净率序列；旧行 source=eastmoney，每月追加的行 source=system。",
+            "definition_note": (
+                "月末市净率序列；旧行 source=eastmoney，追加或替换未完成月份的月末行"
+                " source=system。"
+            ),
             "generated_at": clock.isoformat(timespec="seconds"),
         },
     )
