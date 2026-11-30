@@ -24,6 +24,7 @@ from engine.app.resolve import Target
 from engine.pools import evaluate_company as evaluate_pool_company
 from engine.valuation.equity import evaluate_equity
 from engine.valuation.reverse import MAX_YEARS, ImpliedCap, equity_reverse
+from engine.valuation.two_layer import tax_schedule
 
 MARKET_BET_PREFIX = "市场在赌什么："
 # 连续达标年数只属于好公司池：收息池不写「已连续 N 年 ROE ≥ 15%」。
@@ -132,9 +133,6 @@ def limitation(service, result: dict[str, Any]) -> str:
             f"买点线里来自增长的部分 {growth_share:.1%}"
             "（增长受增速上限、竞争优势期与回报回落三道封顶）"
         )
-    missing = (record.get("inputs") or {}).get("operating_missing_fields") or []
-    if missing:
-        parts.append("经营性占用缺科目（" + "、".join(missing) + "），按 0 处理")
     if not parts:
         parts.append("更多原始数字与条件见 --detail")
     return "；".join(parts) + "。"
@@ -263,7 +261,7 @@ def _sensitivity_line(record: dict[str, Any], variable: str) -> str:
     return f"{label} " + "；".join(parts)
 
 
-def _bridge_lines(two: dict[str, Any], occupation: float | None) -> list[str]:
+def _bridge_lines(two: dict[str, Any]) -> list[str]:
     """桥接与少数股东：合并口径股权价值 → 按利润占比分给母公司，与估值口径一致。"""
     bridge = two.get("bridge") or {}
     shares = float(bridge.get("shares") or 0.0)
@@ -283,11 +281,8 @@ def _bridge_lines(two: dict[str, Any], occupation: float | None) -> list[str]:
         note = f"归母净利润 ÷ 净利润 ＝ {pct(share)}"
         value = (f"母公司价值 ＝ 合并股权价值 × 占比 ＝ {money(parent)} 元/股；"
                  f"账面少数股东权益 {scale(book)} 只作参考")
-    occupancy = (
-        f"（已扣经营性占用 {scale(occupation)}）" if occupation else ""
-    )
     return [
-        f"  - 桥接：可抵扣现金 {scale(bridge.get('available_cash'))}{occupancy}"
+        f"  - 桥接：可抵扣现金 {scale(bridge.get('available_cash'))}"
         f" − 有息负债 {scale(bridge.get('debt'))}"
         f" ＝ 合并股权价值（基准档）{money(consolidated)} 元/股；"
         f"股本 {shares / 1e8:,.2f} 亿股",
@@ -308,7 +303,7 @@ def _two_layer_detail_lines(record: dict[str, Any]) -> list[str]:
         f"；起始增速 {pct(two.get('growth_start'))}（5 年复合与今年累计营收同比取低，已封顶）",
         f"  - 竞争优势期 {two.get('competitive_years')} 年；资金成本 {pct(two.get('wacc'), 2)}"
         f"；终值增长 {pct(two.get('terminal_growth'))}",
-        *_bridge_lines(two, record.get("inputs", {}).get("operating_occupation")),
+        *_bridge_lines(two),
         f"  - 买点线里来自增长的部分 {pct(two.get('growth_value_share'))}",
     ]
     # 少数股东口径已在上面的桥接行列出，不再重复同一条说明。
@@ -363,8 +358,11 @@ def market_bet(service, result: dict[str, Any]) -> ImpliedCap:
     """把记录与快照交给反向估值：按现价反推隐含竞争优势期要用的数。"""
     in_pool = POOL_WITH_ROE_YEARS in result["pools"]
     threshold = service._pool_policy("quality").value("roe_average_min") if in_pool else None
+    record = result["record"]
+    rate = (record.get("inputs") or {}).get("tax_rate")
+    tax = tax_schedule(service.policy, float(rate)) if rate is not None else None
     return equity_reverse(
-        result["record"], result.get("snapshot"), in_pool=in_pool, roe_threshold=threshold
+        record, result.get("snapshot"), in_pool=in_pool, roe_threshold=threshold, tax=tax,
     )
 
 

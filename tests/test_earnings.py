@@ -458,8 +458,9 @@ def test_balance_refresh_rejects_non_annual_period(tmp_path):
 def test_annual_history_reads_new_operating_fields(tmp_path):
     """白名单回归：批量快照 → Snapshot → 年报历史要能读到 7 个经营性科目。
 
-    真实数据上曾漏加白名单，`_operating_occupation` 永远判「缺字段」；手算夹具直接构造
-    AnnualFinancials，绕过了 `load_annual_history`，所以没发现。这里从快照夹具走全路。
+    真实数据上曾漏加白名单，估值读不到这些科目；手算夹具直接构造 AnnualFinancials，
+    绕过了 `load_annual_history`，所以没发现。这里从快照夹具走全路。
+    修订 1 后这 7 个科目不再参与估值，仍要保留在快照里可读。
     """
     from engine.data.financials_annual import load_annual_history
 

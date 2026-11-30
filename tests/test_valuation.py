@@ -40,8 +40,7 @@ def _inputs(**overrides) -> CompanyInputs:
         roe_5y=0.18, roe_ttm=None, revenue_cagr5=0.05,
         debt=100.0, average_debt=150.0, interest_expense=5.0,
         debt_components={"short_loan": 100.0}, missing_debt_components=(),
-        monetary_funds=120.0, operating_occupation=100.0, operating_missing_fields=(),
-        available_cash=20.0, minority_equity=0.0, net_profit=100.0,
+        available_cash=20.0, cash_equivalents=120.0, cash_operating_share=0.02, minority_equity=0.0, net_profit=100.0,
         net_profit_parent=100.0, minority_profit=0.0,
         ocf_5y=600.0, profit_5y=500.0, loss_years=0, available_years=11,
         ebitda=300.0, notes=(), loss_missing_10=(), loss_missing_7=(), ocf_missing_years=(),
@@ -126,7 +125,7 @@ def test_nopat_takes_lower_of_fiscal_year_and_rolling_12m(policy):
     fy_only = _inputs(ebit_ttm=None)
     nopat, source = normalized_nopat(policy, fy_only)
     assert nopat == pytest.approx(200.0 * 0.75)
-    assert "没有今年三季报" in source
+    assert "今年还没有定期报告" in source
     lower_ttm = _inputs(ebit_fy=200.0, ebit_ttm=120.0)      # 朗迪集团类：12 个月更高时用财年
     assert normalized_nopat(policy, lower_ttm)[0] == pytest.approx(120.0 * 0.75)
     lower_fy = _inputs(ebit_fy=100.0, ebit_ttm=150.0)
@@ -480,81 +479,106 @@ def _fake_history(values):
     return SimpleNamespace(year=year)
 
 
-def test_rolling_12m_ebit_rolls_fiscal_year_plus_current_minus_prior():
-    """最近 12 个月 ＝ 最近年报 ＋ 今年三季报 − 去年三季报（营收、EBIT、归母净利润同样滚动）。"""
-    from engine.valuation.inputs import _rolling_12m
-
-    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0,
-                                    "finance_expense": 0.0, "net_profit_parent": 60.0}})
-    facts = {
-        "fin.2026-09-30.revenue": 300.0, "fin.2025-09-30.revenue": 400.0,
-        "fin.2026-09-30.pretax_profit": 50.0, "fin.2026-09-30.finance_expense": 0.0,
-        "fin.2025-09-30.pretax_profit": 90.0, "fin.2025-09-30.finance_expense": 0.0,
-        "fin.2026-09-30.net_profit_parent": 40.0, "fin.2025-09-30.net_profit_parent": 80.0,
-    }
+def _fact_snapshot(facts):
+    from types import SimpleNamespace
 
     class FakeSnapshot:
         def fact(self, fact_id):
             value = facts.get(fact_id)
             return None if value is None else _fake_fact(value)
 
-    rolling = _rolling_12m(history, FakeSnapshot(), 2025)
+    return FakeSnapshot()
+
+
+def test_rolling_12m_uses_latest_interim_of_any_period():
+    """最近 12 个月 ＝ 最近年报 ＋ 今年最新一期累计 − 去年同期累计；一季报、半年报、三季报都适用。
+
+    手算（三季报）：EBIT ＝ 120 ＋（90 ＋ 0）−（50 ＋ 0）＝ 160；
+    营收 ＝ 1000 ＋ 300 − 200 ＝ 1100；归母净利润 ＝ 60 ＋ 40 − 30 ＝ 70；
+    今年累计营收同比 ＝ 300 ÷ 200 − 1 ＝ 50%；经营利润同比 ＝ 90 ÷ 50 − 1 ＝ 80%。
+    半年报：EBIT ＝ 120 ＋ 30 − 20 ＝ 130，营收 1000 ＋ 300 − 200 ＝ 1100。
+    """
+    from engine.valuation.inputs import _rolling_12m
+
+    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0,
+                                    "finance_expense": 0.0, "net_profit_parent": 60.0}})
+    facts = {
+        "fin.2026-09-30.revenue": 300.0, "fin.2025-09-30.revenue": 200.0,
+        "fin.2026-09-30.pretax_profit": 90.0, "fin.2026-09-30.finance_expense": 0.0,
+        "fin.2025-09-30.pretax_profit": 50.0, "fin.2025-09-30.finance_expense": 0.0,
+        "fin.2026-09-30.net_profit_parent": 40.0, "fin.2025-09-30.net_profit_parent": 30.0,
+    }
+    rolling = _rolling_12m(history, _fact_snapshot(facts), 2025)
+    assert rolling.period == "2026-09-30"
     assert (rolling.ebit_fy, rolling.revenue_fy) == pytest.approx((120.0, 1000.0))
-    assert rolling.ebit_ttm == pytest.approx(120.0 + 50.0 - 90.0)
-    assert rolling.revenue_ttm == pytest.approx(1000.0 + 300.0 - 400.0)
-    assert rolling.net_profit_ttm == pytest.approx(60.0 + 40.0 - 80.0)
-    assert rolling.ytd_revenue_yoy == pytest.approx(300.0 / 400.0 - 1.0)
+    assert rolling.ebit_ttm == pytest.approx(160.0)
+    assert rolling.revenue_ttm == pytest.approx(1100.0)
+    assert rolling.net_profit_ttm == pytest.approx(70.0)
+    assert rolling.ytd_revenue_yoy == pytest.approx(0.5)
+    assert rolling.ytd_ebit_yoy == pytest.approx(0.8)
     assert rolling.has_interim is True
 
-    class EmptySnapshot:
-        def fact(self, fact_id):
-            return None
+    half = _rolling_12m(history, _fact_snapshot({
+        "fin.2026-06-30.revenue": 300.0, "fin.2025-06-30.revenue": 200.0,
+        "fin.2026-06-30.pretax_profit": 30.0, "fin.2025-06-30.pretax_profit": 20.0,
+    }), 2025)
+    assert half.period == "2026-06-30"
+    assert (half.revenue_ttm, half.ebit_ttm) == pytest.approx((1100.0, 130.0))
 
-    missing = _rolling_12m(history, EmptySnapshot(), 2025)
+    missing = _rolling_12m(history, _fact_snapshot({}), 2025)
     assert (missing.ebit_ttm, missing.revenue_ttm, missing.ytd_revenue_yoy) == (None, None, None)
-    assert missing.has_interim is False
+    assert missing.period is None and missing.has_interim is False
 
 
-def test_operating_occupation_deducts_only_unused_liabilities():
-    """中钢国际类：经营性负债减经营性资产，抵不掉的才占现金；单个科目缺按 0 并报出名字。"""
-    from types import SimpleNamespace
+def test_rolling_12m_half_year_revenue_halves():
+    """审查 1-2 的夹具：半年营收腰斩、EBIT 从 12 降到 3 时，最近 12 个月必须跟着降。
 
-    from engine.valuation.inputs import _available_cash, _operating_occupation
+    手算：营收 ＝ 1000 ＋ 300 − 600 ＝ 700；EBIT ＝ 120 ＋ 30 − 60 ＝ 90。
+    """
+    from engine.valuation.inputs import _rolling_12m
 
-    def annual(**overrides):
-        values = {
-            "contract_liability": 50.0, "advance_receipts": 10.0, "prepayment": 5.0,
-            "contract_asset": 3.0, "finance_receivables": 2.0,
-            "receivables_notes": 20.0, "receivables": 10.0, "inventory": 15.0,
-            "notes_payable": 40.0, "accounts_payable": 30.0,
-        }
-        values.update(overrides)
-        return SimpleNamespace(number=lambda name: values.get(name))
-
-    occupation, missing = _operating_occupation(annual())
-    # 负债 40 + 50 + 10 = 100；经营性资产 20 + 2 + 5 + 3 + 15 = 45 → 占用 55。
-    assert (occupation, missing) == (pytest.approx(55.0), ())
-    # 只有应收大于应付时占用为 0（国药股份类）。
-    cash_rich = annual(notes_payable=0.0, accounts_payable=0.0,
-                       contract_liability=0.0, advance_receipts=0.0)
-    assert _operating_occupation(cash_rich) == (0.0, ())
-    # 合并科目缺失时退回单项：应收票据及应收账款 → 应收账款，应付票据及应付账款 → 应付账款。
-    single = annual(receivables_notes=None, notes_payable=None)
-    # 资产 10 + 2 + 5 + 3 + 15 = 35；负债 30 + 50 + 10 = 90 → 占用 55。
-    assert _operating_occupation(single) == (pytest.approx(55.0), ())
-    # 单个科目缺按 0，并把缺的科目名字带出来（写到卡片「局限」）。
-    old = annual(contract_liability=None, advance_receipts=None, prepayment=None,
-                 contract_asset=None, finance_receivables=None)
-    occupied, absent = _operating_occupation(old)
-    # 资产 20 + 15 = 35；负债 40 → 占用 5。
-    assert occupied == pytest.approx(5.0)
-    assert absent == ("应收款项融资", "预付款项", "合同资产", "合同负债", "预收款项")
+    history = _fake_history({2025: {"revenue": 1000.0, "pretax_profit": 120.0,
+                                    "finance_expense": 0.0, "net_profit_parent": 60.0}})
+    rolling = _rolling_12m(history, _fact_snapshot({
+        "fin.2026-06-30.revenue": 300.0, "fin.2025-06-30.revenue": 600.0,
+        "fin.2026-06-30.pretax_profit": 30.0, "fin.2025-06-30.pretax_profit": 60.0,
+    }), 2025)
+    assert (rolling.revenue_ttm, rolling.ebit_ttm) == pytest.approx((700.0, 90.0))
 
 
-def test_available_cash_subtracts_occupation_and_floors_at_zero():
+def test_available_cash_is_cash_equivalents_minus_two_percent_of_revenue():
     from engine.valuation.inputs import _available_cash
 
-    # 手算：货币资金 120 − 经营性占用 100 ＝ 20；80 − 100 → 负数按 0；缺货币资金按 0。
-    assert _available_cash(120.0, 100.0) == pytest.approx(20.0)
-    assert _available_cash(80.0, 100.0) == pytest.approx(0.0)
-    assert _available_cash(None, 100.0) == pytest.approx(0.0)
+    # 手算：期末现金及现金等价物 1000 − 2% × 营收 10000（＝200）＝ 800；
+    # 现金 100 − 200 → 负数按 0；缺期末现金及现金等价物按 0。
+    assert _available_cash(1000.0, 10000.0, 0.02) == pytest.approx(800.0)
+    assert _available_cash(100.0, 10000.0, 0.02) == pytest.approx(0.0)
+    assert _available_cash(None, 10000.0, 0.02) == pytest.approx(0.0)
+
+
+def test_two_stage_tax_adds_back_effective_rate_difference_for_first_five_years(policy):
+    """两段税率：先按法定 25% 算整套价值，再加回前 5 年实际税率差额的现金流现值。
+
+    手算（池外、N＝0、EBIT 200、实际税率 15%、法定 25%、WACC 由夹具折现率给出）：
+    法定 NOPAT ＝ 200 × 0.75 ＝ 150；盈利能力价值 ＝ 150 ÷ WACC；
+    每年差额 ＝ 150 ×（0.85 ÷ 0.75 − 1）＝ 20，按 5 年折现加回；
+    每股价值 ＝（企业价值 ＋ 可用现金 20 − 有息负债 100）÷ 股本 100。
+    """
+    inputs = _inputs(tax_rate=0.15)
+    discount = _discount(policy, inputs)
+    result = two_layer_values(policy, inputs, discount, ())
+    wacc = discount.wacc
+    uplift = sum(150.0 * (0.85 / 0.75 - 1.0) / (1 + wacc) ** year for year in range(1, 6))
+    expected = (150.0 / wacc + uplift + inputs.available_cash - inputs.debt) / inputs.shares
+    assert result.values["pessimistic"] == pytest.approx(expected, rel=1e-12)
+    assert result.tax is not None and result.tax.explicit_years == 5
+    assert result.normalized_nopat == pytest.approx(200.0 * 0.85)
+
+
+def test_two_stage_tax_is_noop_when_effective_rate_is_statutory(policy):
+    """税率本来就是 25% 的公司三档不变：加回额为零。"""
+    inputs = _inputs(tax_rate=0.25)
+    result = two_layer_values(policy, inputs, _discount(policy, inputs), ("quality",))
+    nopat0 = min(inputs.ebit_fy, inputs.ebit_ttm) * (1 - inputs.tax_rate)
+    expected = (nopat0 / result.wacc + inputs.available_cash - inputs.debt) / inputs.shares
+    assert result.values["pessimistic"] == pytest.approx(expected, rel=1e-12)

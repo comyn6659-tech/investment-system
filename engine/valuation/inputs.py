@@ -1,8 +1,11 @@
 """把财务事实整理成政策需要的比率。
 
-四个输入（正常经营利润、可用现金、起始回报、增长起点）在这里从年报、今年三季报与
-资产负债表算出来；评级要用的现金流、杠杆与亏损窗口也在这里。缺哪一项就报出哪一项，
+四个输入（正常经营利润、可用现金、起始回报、增长起点）在这里从年报与今年最新一期
+累计报表算出来；评级要用的现金流、杠杆与亏损窗口也在这里。缺哪一项就报出哪一项，
 不做默认填充；每个数字都能与年报逐项核对。
+
+修订 1：最近 12 个月按今年最新一期（一季报、半年报、三季报）滚动；可用现金改用
+「期末现金及现金等价物 − 2% × 最近 12 个月营收」，删掉自定的经营性占用。
 """
 
 from __future__ import annotations
@@ -17,23 +20,25 @@ from engine.valuation.company import CompanyInputs
 from engine.valuation.errors import PolicyModelError
 from engine.valuation.policy import EquityPolicy
 
-CURRENT_YTD = "09-30"
+INTERIM_PERIODS = ("03-31", "06-30", "09-30")
 
 
 @dataclass(frozen=True)
 class Rolling12M:
-    """最近 12 个月 ＝ 最近年报 ＋ 今年前三季度 − 去年前三季度（营收、EBIT、归母净利润）。"""
+    """最近 12 个月 ＝ 最近年报 ＋ 今年最新一期累计 − 去年同期累计（营收、EBIT、归母净利润）。"""
 
     revenue_fy: float
     ebit_fy: float
+    period: str | None
     revenue_ttm: float | None
     ebit_ttm: float | None
     net_profit_ttm: float | None
     ytd_revenue_yoy: float | None
+    ytd_ebit_yoy: float | None
 
     @property
     def has_interim(self) -> bool:
-        """有今年三季报且去年前三季度可比：最近 12 个月才有独立口径。"""
+        """有今年定期报告且去年同期可比：最近 12 个月才有独立口径。"""
         return self.revenue_ttm is not None
 
 
@@ -73,39 +78,54 @@ def _ebit_fact(snapshot: Any, period: str) -> float | None:
     return pretax + (_fact_number(snapshot, period, "finance_expense") or 0.0)
 
 
+def _latest_interim(snapshot: Any, base_year: int) -> str | None:
+    """今年最新一期定期报告（按 9-30、6-30、3-31 找快照里有的那一期）；没有返回 None。"""
+    if snapshot is None:
+        return None
+    for suffix in reversed(INTERIM_PERIODS):
+        period = f"{base_year + 1}-{suffix}"
+        if (
+            _fact_number(snapshot, period, "revenue") is not None
+            or _fact_number(snapshot, period, "pretax_profit") is not None
+        ):
+            return period
+    return None
+
+
 def _rolling_12m(history: FinancialHistory, snapshot: Any, base_year: int) -> Rolling12M:
-    """把年报与两个三季报期滚在一起；缺今年三季报或去年同期时只保留财年口径。"""
+    """把年报与今年最新一期累计滚在一起；缺今年定期报告或去年同期时只保留财年口径。"""
     base = _annual(history, base_year)
     revenue_fy = base.number("revenue") if base is not None else None
     ebit_fy = _ebit(base) if base is not None else None
     profit_fy = base.number("net_profit_parent") if base is not None else None
     if revenue_fy is None or ebit_fy is None:
         raise PolicyModelError(f"{base_year} 年营业收入或 EBIT 不可用")
-    latest = f"{base_year + 1}-{CURRENT_YTD}"
-    prior = f"{base_year}-{CURRENT_YTD}"
-    latest_revenue = _fact_number(snapshot, latest, "revenue")
-    prior_revenue = _fact_number(snapshot, prior, "revenue")
-    latest_ebit = _ebit_fact(snapshot, latest)
-    prior_ebit = _ebit_fact(snapshot, prior)
-    latest_profit = _fact_number(snapshot, latest, "net_profit_parent")
-    prior_profit = _fact_number(snapshot, prior, "net_profit_parent")
+    period = _latest_interim(snapshot, base_year)
+    prior = f"{base_year}-{period[5:]}" if period else None
+    latest_revenue = _fact_number(snapshot, period, "revenue") if period else None
+    prior_revenue = _fact_number(snapshot, prior, "revenue") if prior else None
+    latest_ebit = _ebit_fact(snapshot, period) if period else None
+    prior_ebit = _ebit_fact(snapshot, prior) if prior else None
+    latest_profit = _fact_number(snapshot, period, "net_profit_parent") if period else None
+    prior_profit = _fact_number(snapshot, prior, "net_profit_parent") if prior else None
 
     def rolling(fiscal: float | None, current: float | None, previous: float | None) -> float | None:
         if fiscal is None or current is None or previous is None:
             return None
         return float(fiscal) + float(current) - float(previous)
 
-    ytd_revenue_yoy = (
-        latest_revenue / prior_revenue - 1.0
-        if latest_revenue is not None and prior_revenue not in (None, 0)
-        else None
-    )
+    def yoy(current: float | None, previous: float | None) -> float | None:
+        if current is None or previous in (None, 0):
+            return None
+        return float(current) / float(previous) - 1.0
+
     return Rolling12M(
-        revenue_fy=float(revenue_fy), ebit_fy=float(ebit_fy),
+        revenue_fy=float(revenue_fy), ebit_fy=float(ebit_fy), period=period,
         revenue_ttm=rolling(revenue_fy, latest_revenue, prior_revenue),
         ebit_ttm=rolling(ebit_fy, latest_ebit, prior_ebit),
         net_profit_ttm=rolling(profit_fy, latest_profit, prior_profit),
-        ytd_revenue_yoy=ytd_revenue_yoy,
+        ytd_revenue_yoy=yoy(latest_revenue, prior_revenue),
+        ytd_ebit_yoy=yoy(latest_ebit, prior_ebit),
     )
 
 
@@ -132,51 +152,17 @@ def _tax_rate(
     return statistics.fmean(values), tuple(years)
 
 
-def _operating_occupation(base: AnnualFinancials) -> tuple[float, tuple[str, ...]]:
-    """经营性占用：未被经营性资产抵掉的应付、合同负债与预收（McKinsey 超额现金口径）。
+def _available_cash(
+    cash_equivalents: float | None, revenue_ttm: float, share_of_revenue: float,
+) -> float:
+    """可用现金 ＝ max（0，期末现金及现金等价物 − 经营所需现金）。
 
-    应付票据及应付账款缺时用应付账款（快照没有单列应付票据）；应收票据及应收账款缺时用
-    应收账款；单个科目缺按 0，并把缺的科目名字带出来写进卡片「局限」。
+    经营所需现金按 McKinsey 口径取最近 12 个月营收的 2%；缺期末现金等价物按 0。
     """
-    missing: list[str] = []
-    receivables = base.number("receivables_notes")
-    if receivables is None:
-        receivables = base.number("receivables")
-        if receivables is None:
-            missing.append("应收票据及应收账款")
-            receivables = 0.0
-    payables = base.number("notes_payable")
-    if payables is None:
-        payables = base.number("accounts_payable")
-        if payables is None:
-            missing.append("应付票据及应付账款")
-            payables = 0.0
-    operating_assets = float(receivables)
-    operating_liabilities = float(payables)
-    for name, label, liability in (
-        ("finance_receivables", "应收款项融资", False),
-        ("prepayment", "预付款项", False),
-        ("contract_asset", "合同资产", False),
-        ("inventory", "存货", False),
-        ("contract_liability", "合同负债", True),
-        ("advance_receipts", "预收款项", True),
-    ):
-        value = base.number(name)
-        if value is None:
-            missing.append(label)
-            continue
-        if liability:
-            operating_liabilities += float(value)
-        else:
-            operating_assets += float(value)
-    return max(0.0, operating_liabilities - operating_assets), tuple(missing)
-
-
-def _available_cash(monetary: float | None, occupation: float) -> float:
-    """可用现金 ＝ max（0，货币资金 − 经营性占用）；缺货币资金按 0。"""
-    if monetary is None:
+    if cash_equivalents is None:
         return 0.0
-    return max(0.0, float(monetary) - float(occupation))
+    required = float(share_of_revenue) * float(revenue_ttm)
+    return max(0.0, float(cash_equivalents) - required)
 
 
 def _roe_profile(
@@ -336,20 +322,18 @@ def _dividend_totals(
 
 
 def _extraction_notes(
-    *, missing_debt: list[str], cagr5: float | None, monetary: float | None,
-    operating_missing: tuple[str, ...], interest_missing: bool, interim_note: str = "",
+    *, missing_debt: list[str], cagr5: float | None, cash_equivalents: float | None,
+    interest_missing: bool, interim_note: str = "",
 ) -> list[str]:
     notes: list[str] = []
     if interim_note:
         notes.append(interim_note)
-    if operating_missing:
-        notes.append("经营性占用缺科目，按 0 处理：" + "、".join(operating_missing))
     if missing_debt:
         notes.append("报表未列示的有息负债科目按零处理：" + "、".join(missing_debt))
     if cagr5 is None:
         notes.append("缺 5 年前营业收入：起始增速按 0")
-    if monetary is None:
-        notes.append("缺货币资金：可用现金按 0")
+    if cash_equivalents is None:
+        notes.append("缺期末现金及现金等价物：可用现金按 0")
     if interest_missing:
         notes.append("利息费用缺失，债务成本取下限（R13，报告中列出）")
     return notes
@@ -366,9 +350,12 @@ def extract_inputs(
         raise PolicyModelError(f"没有 {base_year} 年年报，无法作为基准财年")
     rolling = _rolling_12m(history, snapshot, base_year)
     tax_rate, tax_years = _tax_rate(history, base_year, policy)
-    occupation, operating_missing = _operating_occupation(base)
-    monetary = base.number("cash")
-    available_cash = _available_cash(monetary, occupation)
+    cash_equivalents = base.number("cash_equivalents_end")
+    cash_share = policy.value("quality.cash")
+    revenue_for_cash = (
+        rolling.revenue_ttm if rolling.revenue_ttm is not None else rolling.revenue_fy
+    )
+    available_cash = _available_cash(cash_equivalents, revenue_for_cash, cash_share)
     roe_5y, roe_ttm = _roe_profile(history, base, base_year, policy, rolling.net_profit_ttm)
     cagr5 = _revenue_cagr5(history, base_year, rolling.revenue_fy, policy)
     debt, debt_components, missing_debt, average_debt, interest, interest_missing = _debt_profile(
@@ -387,9 +374,8 @@ def extract_inputs(
     )
     interim_note = "" if rolling.has_interim else "今年还没有定期报告：最近 12 个月＝最近财年"
     notes = _extraction_notes(
-        missing_debt=missing_debt, cagr5=cagr5, monetary=monetary,
-        operating_missing=operating_missing, interest_missing=interest_missing,
-        interim_note=interim_note,
+        missing_debt=missing_debt, cagr5=cagr5, cash_equivalents=cash_equivalents,
+        interest_missing=interest_missing, interim_note=interim_note,
     )
     return CompanyInputs(
         instrument_id=instrument_id, base_year=base_year, shares=shares, price=price,
@@ -402,8 +388,6 @@ def extract_inputs(
         debt=debt, debt_components=debt_components,
         missing_debt_components=tuple(missing_debt), average_debt=average_debt,
         interest_expense=interest, interest_missing=interest_missing,
-        monetary_funds=monetary, operating_occupation=occupation,
-        operating_missing_fields=operating_missing,
         available_cash=available_cash, minority_equity=minority,
         net_profit=net_profit, net_profit_parent=profit_parent, minority_profit=minority_profit,
         ocf_5y=ocf_sum, profit_5y=profit_sum, loss_years=loss_years, available_years=available_years,
@@ -413,6 +397,8 @@ def extract_inputs(
         ocf_missing_years=tuple(ocf_missing),
         dividend_3y_total=dividend_3y_total, ocf_capex_3y_total=ocf_capex_3y_total,
         dividend_missing_years=tuple(dividend_missing),
+        cash_equivalents=cash_equivalents, cash_operating_share=cash_share,
+        interim_period=rolling.period, ytd_ebit_yoy=rolling.ytd_ebit_yoy,
     )
 
 

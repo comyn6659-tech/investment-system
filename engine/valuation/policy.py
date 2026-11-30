@@ -29,7 +29,8 @@ _REQUIRED_PARAMETERS = (
     "discount_rate.risk_free", "discount_rate.equity_risk_premium",
     "discount_rate.company_specific_premium", "discount_rate.cost_of_equity",
     "discount_rate.cost_of_debt", "forecast.growth_cap", "forecast.growth_window",
-    "forecast.tax_window", "forecast.tax_rate", "forecast.rolling_12_months",
+    "forecast.tax_window", "forecast.tax_rate", "forecast.statutory_tax_rate",
+    "forecast.tax_explicit_years", "forecast.rolling_12_months",
     "forecast.growth_start", "normalized.nopat",
     "competitive_advantage.years_by_pool", "competitive_advantage.roic_start_window",
     "competitive_advantage.growth_floor", "competitive_advantage.terminal_growth",
@@ -179,6 +180,15 @@ class EquityPolicy:
                 problems.append("critical.distance_threshold 不在 (0,0.5) 内")
             if not 0.0 <= self.value("competitive_advantage.terminal_growth") < 1.0:
                 problems.append("competitive_advantage.terminal_growth 不在 [0,1) 内")
+            statutory = self.value("forecast.statutory_tax_rate")
+            if not 0.0 < statutory < 1.0:
+                problems.append("forecast.statutory_tax_rate 不在 (0,1) 内")
+            explicit = self.value("forecast.tax_explicit_years")
+            if explicit < 1 or explicit != int(explicit):
+                problems.append("forecast.tax_explicit_years 必须是正整数")
+            cash_share = self.value("quality.cash")
+            if not 0.0 <= cash_share < 1.0:
+                problems.append("quality.cash 不在 [0,1) 内")
             floor = self.value("competitive_advantage.growth_floor")
             cap = self.value("forecast.growth_cap")
             if not 0.0 <= floor < cap < 1.0:

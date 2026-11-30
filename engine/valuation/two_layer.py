@@ -2,7 +2,8 @@
 
 出处：Greenwald《Value Investing》盈利能力价值／增长价值；McKinsey《Valuation》
 价值驱动公式（增长只有在新投资回报高于资金成本时才创造价值，高回报随竞争优势期回落到
-资金成本）。这里只算数、只报缺了哪项，不排卡片文字，也不改任何结论。
+资金成本）。税率分两段：前 N 年用实际税率，之后用法定税率（Damodaran 的做法，修订 1）。
+这里只算数、只报缺了哪项，不排卡片文字，也不改任何结论。
 """
 
 from __future__ import annotations
@@ -21,6 +22,55 @@ POOL_INCOME = "income"
 TIER_NAMES = ("pessimistic", "base", "optimistic")
 FIVE_YEAR_WINDOW = 5
 _DECIMAL = 6
+
+
+@dataclass(frozen=True)
+class TaxSchedule:
+    """两段税率：前 explicit_years 年用实际税率，之后用法定税率（修订 1）。"""
+
+    effective: float
+    statutory: float
+    explicit_years: int
+
+    @property
+    def uplift_factor(self) -> float:
+        """第 t 年现金流要乘的倍数减 1：实际税率与法定税率之差带来的差额。"""
+        return (1.0 - self.effective) / (1.0 - self.statutory) - 1.0
+
+    def statutory_nopat(self, nopat_effective: float) -> float:
+        """把按实际税率算的 NOPAT₀ 换成按法定税率算的同一个 NOPAT。"""
+        return float(nopat_effective) * (1.0 - self.statutory) / (1.0 - self.effective)
+
+
+def tax_schedule(policy: EquityPolicy, effective_rate: float) -> TaxSchedule:
+    """从规则文件读法定税率与显性期年数，配上这家公司的实际税率。"""
+    return TaxSchedule(
+        effective=float(effective_rate),
+        statutory=policy.value("forecast.statutory_tax_rate"),
+        explicit_years=int(policy.value("forecast.tax_explicit_years")),
+    )
+
+
+def _tax_uplift(
+    nopat_statutory: float, rows: list[dict[str, Any]], wacc: float,
+    terminal_growth: float, tax: TaxSchedule,
+) -> float:
+    """加回前 N 年「实际税率 − 法定税率」的现金流现值（照修订 1 原型 adjust）。"""
+    factor = tax.uplift_factor
+    if factor == 0.0:
+        return 0.0
+    total = 0.0
+    for year in range(1, tax.explicit_years + 1):
+        if year <= len(rows):
+            flow = float(rows[year - 1]["free_cash_flow"])
+        elif rows:
+            last = rows[-1]
+            nopat = float(last["nopat"]) * (1.0 + terminal_growth) ** (year - len(rows))
+            flow = nopat * (1.0 - terminal_growth / wacc)
+        else:
+            flow = float(nopat_statutory)
+        total += flow * factor / (1.0 + wacc) ** year
+    return total
 
 
 @dataclass(frozen=True)
@@ -89,6 +139,7 @@ class TwoLayerValues:
     growth_value: float
     buy_line: float
     growth_value_share: float | None
+    tax: "TaxSchedule | None" = None
     notes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,6 +155,11 @@ class TwoLayerValues:
             )},
             "values": dict(self.values), "growth_value": self.growth_value,
             "buy_line": self.buy_line, "growth_value_share": self.growth_value_share,
+            "tax": (
+                {"effective": self.tax.effective, "statutory": self.tax.statutory,
+                 "explicit_years": self.tax.explicit_years}
+                if self.tax is not None else None
+            ),
             "notes": list(self.notes),
         }
 
@@ -114,7 +170,7 @@ def normalized_nopat(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float
     ebit_fy = float(inputs.ebit_fy)
     if inputs.ebit_ttm is None:
         ebit = ebit_fy
-        candidates = f"{inputs.base_year} 年报 EBIT {ebit_fy:,.0f} 元（没有今年三季报）"
+        candidates = f"{inputs.base_year} 年报 EBIT {ebit_fy:,.0f} 元（今年还没有定期报告）"
     else:
         ebit = min(ebit_fy, float(inputs.ebit_ttm))
         candidates = (
@@ -124,7 +180,8 @@ def normalized_nopat(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float
     nopat = ebit * (1.0 - inputs.tax_rate)
     source = (
         f"{candidates} ×（1 − 税率 {inputs.tax_rate:.2%}，最近 {window} 个财年平均实际税率）"
-        f"＝ {nopat:,.0f} 元"
+        f"＝ {nopat:,.0f} 元；前 {int(policy.value('forecast.tax_explicit_years'))} 年用实际税率，"
+        f"之后用法定 {policy.value('forecast.statutory_tax_rate'):.0%}"
     )
     return nopat, source
 
@@ -175,9 +232,12 @@ def _zero_growth_value(nopat0: float, wacc: float) -> tuple[float, float]:
     return value, value - first_five
 
 
-def _profitability_value(nopat0: float, wacc: float) -> ValueChain:
+def _profitability_value(nopat0: float, wacc: float, tax: TaxSchedule | None = None) -> ValueChain:
     """盈利能力价值：不含任何增长，是悲观档，也是买点线的起点。"""
-    enterprise_value, beyond = _zero_growth_value(nopat0, wacc)
+    nopat = tax.statutory_nopat(nopat0) if tax is not None else nopat0
+    enterprise_value, beyond = _zero_growth_value(nopat, wacc)
+    if tax is not None:
+        enterprise_value += _tax_uplift(nopat, [], wacc, 0.0, tax)
     return ValueChain(
         years=0, growth_start=0.0, roic_start=0.0, enterprise_value=enterprise_value,
         beyond_five_years=beyond, rows=(), note="盈利能力价值：不含任何增长",
@@ -217,15 +277,21 @@ def _growth_chain(
 
 def value_chain(
     nopat0: float, *, wacc: float, roic0: float, growth0: float, years: int,
-    terminal_growth: float,
+    terminal_growth: float, tax: TaxSchedule | None = None,
 ) -> ValueChain:
-    """一条增长路径的企业价值；回报不高于资金成本或竞争优势期为 0 时只有盈利能力价值。"""
+    """一条增长路径的企业价值；回报不高于资金成本或竞争优势期为 0 时只有盈利能力价值。
+
+    tax 非空时按两段税率算：链内现金流用法定税率，再在价值上加回前 N 年实际税率的差额。
+    """
     if wacc <= terminal_growth:
         raise PolicyModelError(
             f"资金成本 {wacc:.2%} 不大于终值增长 {terminal_growth:.2%}，终值口径不成立"
         )
+    nopat_stat = tax.statutory_nopat(nopat0) if tax is not None else nopat0
     if years <= 0 or roic0 <= wacc:
-        enterprise_value, beyond = _zero_growth_value(nopat0, wacc)
+        enterprise_value, beyond = _zero_growth_value(nopat_stat, wacc)
+        if tax is not None:
+            enterprise_value += _tax_uplift(nopat_stat, [], wacc, terminal_growth, tax)
         note = (
             "池外公司：只算盈利能力价值"
             if years <= 0
@@ -236,9 +302,11 @@ def value_chain(
             enterprise_value=enterprise_value, beyond_five_years=beyond, rows=(), note=note,
         )
     enterprise_value, beyond, rows = _growth_chain(
-        nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
+        nopat_stat, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
         terminal_growth=terminal_growth,
     )
+    if tax is not None:
+        enterprise_value += _tax_uplift(nopat_stat, rows, wacc, terminal_growth, tax)
     return ValueChain(
         years=years, growth_start=growth0, roic_start=roic0,
         enterprise_value=enterprise_value, beyond_five_years=beyond, rows=tuple(rows),
@@ -287,20 +355,20 @@ def buy_line_value(policy: EquityPolicy, values: dict[str, float]) -> float:
 
 def _three_chains(
     policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
-    years: int, terminal_growth: float,
+    years: int, terminal_growth: float, tax: TaxSchedule | None = None,
 ) -> tuple[ValueChain, ValueChain, ValueChain]:
     """三档的增长链（未乘母公司占比）：池外公司（N＝0）乐观档也不计增长。"""
     optimistic_delta = policy.value("competitive_advantage.optimistic_growth_delta")
     optimistic_years = int(policy.value("competitive_advantage.optimistic_years_add"))
     growth_cap = policy.value("forecast.growth_cap")
-    pessimistic = _profitability_value(nopat0, wacc)
+    pessimistic = _profitability_value(nopat0, wacc, tax)
     base = value_chain(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
-        terminal_growth=terminal_growth,
+        terminal_growth=terminal_growth, tax=tax,
     )
     optimistic = value_chain(
         nopat0, wacc=wacc, roic0=roic0, growth0=min(growth_cap, growth0 + optimistic_delta),
-        years=years + optimistic_years, terminal_growth=terminal_growth,
+        years=years + optimistic_years, terminal_growth=terminal_growth, tax=tax,
     )
     if years == 0:
         # 审查 3-4：池外公司（没有连续高回报证据）乐观档也不计增长。
@@ -322,9 +390,10 @@ def two_layer_values(
     wacc = discount.wacc
     roic0, growth0, notes = growth_inputs(policy, inputs)
     terminal_growth = policy.value("competitive_advantage.terminal_growth")
+    tax = tax_schedule(policy, inputs.tax_rate)
     pessimistic, base, optimistic = _three_chains(
         policy, nopat0=nopat0, wacc=wacc, roic0=roic0, growth0=growth0,
-        years=years, terminal_growth=terminal_growth,
+        years=years, terminal_growth=terminal_growth, tax=tax,
     )
     parent = parent_allocation(inputs)
     values = {
@@ -345,7 +414,7 @@ def two_layer_values(
         roic_start=roic0, growth_start=growth0, parent=parent,
         pessimistic=pessimistic, base=base, optimistic=optimistic,
         values=values, growth_value=growth_value, buy_line=buy_line,
-        growth_value_share=growth_share,
+        growth_value_share=growth_share, tax=tax,
         notes=(years_note, source, *notes, *outside_note, *allocation_note),
     )
 
@@ -353,11 +422,12 @@ def two_layer_values(
 def _tier_values(
     policy: EquityPolicy, *, nopat0: float, wacc: float, roic0: float, growth0: float,
     years: int, terminal_growth: float, parent: ParentAllocation,
+    tax: TaxSchedule | None = None,
 ) -> dict[str, float]:
     """一组假设下的三档每股价值（未扣近似项）：复用同一条三档增长链。"""
     pessimistic, base, optimistic = _three_chains(
         policy, nopat0=nopat0, wacc=wacc, roic0=roic0, growth0=growth0,
-        years=years, terminal_growth=terminal_growth,
+        years=years, terminal_growth=terminal_growth, tax=tax,
     )
     return {
         "pessimistic": parent.per_share(pessimistic.enterprise_value),
@@ -375,12 +445,13 @@ def sensitivities(
     years, _note = competitive_years(policy, pools)
     wacc_delta = policy.value("sensitivity.discount_rate_delta")
     years_delta = int(policy.value("sensitivity.competitive_years_delta"))
+    tax = tax_schedule(policy, inputs.tax_rate)
     rows: list[dict[str, Any]] = []
     for delta in (wacc_delta, -wacc_delta):
         values = _tier_values(
             policy, nopat0=base.normalized_nopat, wacc=base.wacc + delta,
             roic0=base.roic_start, growth0=base.growth_start, years=years,
-            terminal_growth=base.terminal_growth, parent=base.parent,
+            terminal_growth=base.terminal_growth, parent=base.parent, tax=tax,
         )
         rows.append({
             "variable": "discount_rate", "delta": delta, "values": values,
@@ -397,7 +468,7 @@ def sensitivities(
         values = _tier_values(
             policy, nopat0=base.normalized_nopat, wacc=base.wacc,
             roic0=base.roic_start, growth0=base.growth_start, years=target,
-            terminal_growth=base.terminal_growth, parent=base.parent,
+            terminal_growth=base.terminal_growth, parent=base.parent, tax=tax,
         )
         rows.append({
             "variable": "competitive_years", "delta": delta, "values": values,
@@ -406,7 +477,8 @@ def sensitivities(
     return rows
 
 __all__ = [
-    "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TwoLayerValues",
-    "ValueChain", "buy_line_value", "competitive_years", "growth_inputs", "normalized_nopat",
-    "parent_allocation", "sensitivities", "two_layer_values", "value_chain",
+    "POOL_INCOME", "POOL_QUALITY", "TIER_NAMES", "ParentAllocation", "TaxSchedule",
+    "TwoLayerValues", "ValueChain", "buy_line_value", "competitive_years", "growth_inputs",
+    "normalized_nopat", "parent_allocation", "sensitivities", "tax_schedule",
+    "two_layer_values", "value_chain",
 ]

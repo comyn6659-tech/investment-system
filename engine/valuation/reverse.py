@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 from engine.data.financials_annual import load_annual_history
 from engine.valuation.numbers import to_float
-from engine.valuation.two_layer import ParentAllocation, value_chain
+from engine.valuation.two_layer import ParentAllocation, TaxSchedule, value_chain
 
 MAX_YEARS = 60
 ROE_LOOKBACK_YEARS = 10
@@ -79,11 +79,11 @@ def _history_roe_rows(snapshot: Any, base_year: int | None) -> tuple[tuple[int, 
 
 def _per_share(
     nopat0: float, *, wacc: float, roic0: float, growth0: float, years: int,
-    terminal_growth: float, parent: ParentAllocation,
+    terminal_growth: float, parent: ParentAllocation, tax: TaxSchedule | None = None,
 ) -> float:
     chain = value_chain(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=years,
-        terminal_growth=terminal_growth,
+        terminal_growth=terminal_growth, tax=tax,
     )
     return parent.per_share(chain.enterprise_value)
 
@@ -124,6 +124,7 @@ def _missing(record: Mapping[str, Any], price: float | None) -> list[str]:
 
 def equity_reverse(
     record: Mapping[str, Any], snapshot: Any, *, in_pool: bool, roe_threshold: float | None,
+    tax: TaxSchedule | None = None,
 ) -> ImpliedCap:
     """反解「现价相当于高回报还能维持几年」；不满足条件时只回状态与原因。"""
     price = to_float(record.get("price"))
@@ -158,7 +159,7 @@ def equity_reverse(
     )
     value_zero = _per_share(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=0,
-        terminal_growth=terminal_growth, parent=parent,
+        terminal_growth=terminal_growth, parent=parent, tax=tax,
     )
     if roic0 <= wacc:
         return ImpliedCap(status="roe_not_above_cost", value_zero=value_zero, **common)
@@ -166,7 +167,7 @@ def equity_reverse(
         return ImpliedCap(status="below_zero_growth", value_zero=value_zero, **common)
     value_max = _per_share(
         nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=MAX_YEARS,
-        terminal_growth=terminal_growth, parent=parent,
+        terminal_growth=terminal_growth, parent=parent, tax=tax,
     )
     if value_max < price:
         return ImpliedCap(
@@ -177,7 +178,7 @@ def equity_reverse(
         middle = (low + high) // 2
         value = _per_share(
             nopat0, wacc=wacc, roic0=roic0, growth0=growth0, years=middle,
-            terminal_growth=terminal_growth, parent=parent,
+            terminal_growth=terminal_growth, parent=parent, tax=tax,
         )
         if value < price:
             low = middle

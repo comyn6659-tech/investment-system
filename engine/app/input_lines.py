@@ -1,6 +1,6 @@
 """个股卡片的四个输入行：正常经营利润、可用现金、起始回报、增长起点。
 
-每行写出两个候选值和取了哪个，口径见个股政策 v2.0；本模块只排文字，不算数。
+每行写出两个候选值和取了哪个，口径见个股政策 v2.0 修订 1；本模块只排文字，不算数。
 """
 
 from __future__ import annotations
@@ -11,35 +11,47 @@ from engine.app.formatting import pct, scale
 
 
 def _nopat_line(record: dict[str, Any]) -> str:
-    """正常经营利润：两个候选 EBIT 与取了哪个。"""
+    """正常经营利润：两个候选 EBIT、取了哪个，以及前 N 年实际税率／之后法定税率两段。"""
     inputs = record.get("inputs") or {}
+    tax_block = (record.get("two_layer") or {}).get("tax") or {}
     ebit_fy, ebit_ttm = inputs.get("ebit_fy"), inputs.get("ebit_ttm")
     tax = inputs.get("tax_rate") or 0.0
     year = record.get("base_year") or inputs.get("base_year")
     label = f"{year} 年报 EBIT" if year else "最近财年 EBIT"
     if ebit_ttm is None:
         value = (ebit_fy or 0.0) * (1.0 - tax)
-        return (
-            f"正常经营利润：{label} {scale(ebit_fy)}（今年还没有定期报告）"
-            f"×（1 − 税率 {pct(tax)}）＝ {scale(value)}"
+        head = (
+            f"正常经营利润：{label} {scale(ebit_fy)}（今年还没有定期报告） "
+            f"×（1 − 实际税率 {pct(tax)}）＝ {scale(value)}"
         )
-    used = min(float(ebit_fy), float(ebit_ttm))
-    return (
-        f"正常经营利润：min（{label} {scale(ebit_fy)}，"
-        f"最近 12 个月 EBIT {scale(ebit_ttm)}）＝ {scale(used)}"
-        f" ×（1 − 税率 {pct(tax)}）＝ {scale(used * (1.0 - tax))}"
-    )
+    else:
+        used = min(float(ebit_fy), float(ebit_ttm))
+        head = (
+            f"正常经营利润：min（{label} {scale(ebit_fy)}，"
+            f"最近 12 个月 EBIT {scale(ebit_ttm)}）＝ {scale(used)} "
+            f"×（1 − 实际税率 {pct(tax)}）＝ {scale(used * (1.0 - tax))}"
+        )
+    statutory = tax_block.get("statutory")
+    years = tax_block.get("explicit_years")
+    if statutory is None or years is None:
+        return head
+    return f"{head}（前 {int(years)} 年；之后法定 {pct(statutory, 0)}）"
 
 
 def _cash_line(record: dict[str, Any]) -> str:
-    """可用现金：货币资金减经营性占用（缺的科目按 0，缺了哪几项写在卡片「局限」）。"""
+    """可用现金：期末现金及现金等价物 − 2% × 最近 12 个月营收（日期写年报日）。"""
     inputs = record.get("inputs") or {}
-    monetary = inputs.get("monetary_funds")
-    if monetary is None:
-        return "可用现金：缺货币资金，按 0"
-    occupation = inputs.get("operating_occupation") or 0.0
+    cash = inputs.get("cash_equivalents")
+    year = record.get("base_year") or inputs.get("base_year")
+    date_text = f"（{int(year)}-12-31）" if year else ""
+    if cash is None:
+        return f"可用现金{date_text}：缺期末现金及现金等价物，按 0"
+    share = float(inputs.get("cash_operating_share") or 0.0)
+    revenue = inputs.get("revenue_ttm")
+    required = share * float(revenue or 0.0)
     return (
-        f"可用现金：货币资金 {scale(monetary)} − 经营性占用 {scale(occupation)}"
+        f"可用现金{date_text}：现金及现金等价物 {scale(cash)} − "
+        f"{pct(share, 0)} × 营收 {scale(revenue)}（{scale(required)}）"
         f" ＝ {scale(inputs.get('available_cash'))}"
     )
 

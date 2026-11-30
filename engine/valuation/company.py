@@ -13,8 +13,7 @@ class CompanyInputs:
     tax_rate: float; tax_rate_years: tuple[str, ...]
     roe_5y: float | None; roe_ttm: float | None; revenue_cagr5: float | None
     debt: float; debt_components: dict[str, float]; missing_debt_components: tuple[str, ...]; average_debt: float
-    interest_expense: float | None; monetary_funds: float | None
-    operating_occupation: float; operating_missing_fields: tuple[str, ...]
+    interest_expense: float | None
     available_cash: float; minority_equity: float
     net_profit: float | None; net_profit_parent: float | None; minority_profit: float | None
     ocf_5y: float; profit_5y: float; loss_years: int; available_years: int; ebitda: float | None
@@ -24,6 +23,10 @@ class CompanyInputs:
     dividend_3y_total: float | None = None; ocf_capex_3y_total: float | None = None
     dividend_missing_years: tuple[int, ...] = ()
     interest_missing: bool = False
+    cash_equivalents: float | None = None
+    cash_operating_share: float = 0.02
+    interim_period: str | None = None
+    ytd_ebit_yoy: float | None = None
 
 
 __all__ = ["CompanyInputs"]
