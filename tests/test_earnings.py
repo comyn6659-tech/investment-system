@@ -177,7 +177,7 @@ def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
     ledger = ConclusionLedger(ledger_path)
     ledger.append([ConclusionRecord(
         instrument_id="EQUITY:600519.SH", code="600519", analysis_date="2026-11-14",
-        policy_version="equity-policy-v1.1", policy_digest="digest", snapshot_id="snap-old",
+        policy_version="equity-policy-v1.3", policy_digest="digest", snapshot_id="snap-old",
         price=100.0, price_date="2026-11-13",
         values={"pessimistic": 80.0, "base": 100.0, "optimistic": 120.0},
         grade="A", margin_of_safety=0.2, conclusion="wait", binding_condition="安全边际",
@@ -206,6 +206,10 @@ def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
 
     monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
     monkeypatch.setattr(conclusions_module, "evaluate_equity", lambda code, **kwargs: fake("candidate_buy_point"))
+    monkeypatch.setattr(
+        conclusions_module, "effective_sets",
+        lambda store=None: {"quality": {"600519"}, "income": set(), "bank": set()},
+    )
     assert refresh(6)["changed"] == 1
     rows = ledger.load()
     assert len(rows) == 2
@@ -320,11 +324,15 @@ def test_conclusion_step_writes_bank_record_when_policy_approved(tmp_path, monke
     ledger_path = tmp_path / "equity-conclusions.jsonl"
     ledger = ConclusionLedger(ledger_path)
     ledger.append([_old_formal(
-        "600036", instrument="EQUITY:600036.SH", policy_version="bank-valuation-v2.1",
+        "600036", instrument="EQUITY:600036.SH", policy_version="bank-valuation-v3.0",
         conclusion="candidate_buy_point",
     )])
     monkeypatch.setattr(conclusions_module, "load_bank_policy", lambda path: approved)
     monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
+    monkeypatch.setattr(
+        conclusions_module, "effective_sets",
+        lambda store=None: {"quality": set(), "income": set(), "bank": {"600036"}},
+    )
     result = conclusions_module.refresh_conclusions(
         market=MarketContext(use_live_quotes=False),
         analysis_date=date(2026, 11, 16),
@@ -378,6 +386,10 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
 
     monkeypatch.setattr(conclusions_module, "load_equity_policy", lambda path: _approved_equity_policy())
     monkeypatch.setattr(conclusions_module, "evaluate_equity", fake_stock)
+    monkeypatch.setattr(
+        conclusions_module, "effective_sets",
+        lambda store=None: {"quality": {"600519"}, "income": set(), "bank": {"600036"}},
+    )
     store = MonitoringStore(tmp_path)
     result = conclusions_module.refresh_conclusions(
         market=MarketContext(use_live_quotes=False),
@@ -392,7 +404,9 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
     assert len(rows) == before + 1
     assert rows[-1]["code"] == "600519"
     assert sum(1 for row in rows if row["code"] == "600036") == 1
-    assert result["changed"] == 1
+    # 规则切换起点：个股写 1 条起点记录（旧记录是别的规则版本），不算「结论变化」。
+    assert result["starting"]["equity"]["written"] == 1
+    assert result["baseline_changed"] == 1
     assert result["bank_skipped"]["count"] == 1
     assert "待独立审查" in result["bank_skipped"]["reason"]
     assert not any(item["code"] == "600036" for item in result["changes"])
@@ -498,3 +512,124 @@ def test_balance_refresh_reports_steps_at_their_start(tmp_path):
                       if event[0] == "note" and str(event[1]).startswith("生成新快照"))
     step2, step3 = events.index(("step", 2)), events.index(("step", 3))
     assert step2 < fetch_note < step3 < build_note
+
+
+# --- T18 §3：规则切换起点记录、覆盖对象复核与追加前链校验 -------------------
+def _switch_policies():
+    from types import SimpleNamespace
+
+    equity = SimpleNamespace(
+        policy_id="equity-policy-v2.0", policy_digest="pol-equity",
+        status="approved", approved=True, approval_label="已批准",
+    )
+    bank = {"policy_id": "bank-valuation-v3.0", "status": "approved", "approved": True}
+    return equity, bank
+
+
+def _fake_stock_result(conclusion: str, code: str) -> dict:
+    return {
+        "record": {
+            "instrument_id": f"EQUITY:{code}.SH", "code": code,
+            "snapshot_id": f"snap-{code}-{conclusion}",
+            "price": 90.0, "price_as_of": "2026-11-17",
+            "values": {"pessimistic": 85.0, "base": 110.0, "optimistic": 130.0},
+            "grade": {"grade": "A", "margin_of_safety": 0.2}, "status": "complete",
+            "trial_conclusion": {
+                "conclusion": conclusion,
+                "thresholds": {"binding_condition_text": "安全边际"},
+            },
+            "reason_codes": [],
+        },
+        "block": {"conclusion": conclusion},
+        "name": code,
+    }
+
+
+def _fake_bank_valuation(conclusion: str) -> dict:
+    return {
+        "code": "600036", "name": "招商银行", "in_bank_pool": True, "in_scope": True,
+        "price": 40.0, "price_date": "2026-11-13", "bvps": 46.87,
+        "report_date": "2026-09-30", "pb": 0.85, "pb_percentile": 19.8,
+        "history_months": 106, "history_end": "2026-10", "dy": 0.047,
+        "dy_percentile": 68.9, "reported_roe": 0.1344, "roe_year": 2025,
+        "cost_of_equity": 0.079, "growth": 0.02, "fair_pb": 1.94, "theory_price": 90.83,
+        "critical": {"is_critical": False, "flips": [], "near": [], "items": [],
+                     "threshold": 5.0},
+        "conclusion": conclusion, "reasons": [], "reason": "",
+        "price_freshness": {"status": "ok", "detail": None},
+    }
+
+
+def _switch_fixture(tmp_path, monkeypatch):
+    from engine.monitor import conclusions as module
+
+    equity, bank = _switch_policies()
+    answers = {"600519": "candidate_buy_point", "000333": "undetermined", "600036": "wait"}
+    monkeypatch.setattr(module, "load_equity_policy", lambda path: equity)
+    monkeypatch.setattr(module, "load_bank_policy", lambda path: bank)
+    monkeypatch.setattr(
+        module, "effective_sets",
+        lambda store=None: {"quality": {"600519", "000333"}, "income": set(),
+                            "bank": {"600036"}},
+    )
+    monkeypatch.setattr(
+        module, "evaluate_equity",
+        lambda code, **kwargs: _fake_stock_result(answers[code], code),
+    )
+    monkeypatch.setattr(
+        module, "bank_valuation_for", lambda code, **kwargs: _fake_bank_valuation(answers[code]),
+    )
+    from engine.valuation.market import MarketContext
+
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    store = MonitoringStore(tmp_path)
+
+    def refresh(day: int) -> dict:
+        return module.refresh_conclusions(
+            market=MarketContext(use_live_quotes=False),
+            analysis_date=date(2026, 12, day), ledger_path=ledger_path,
+            bank_codes={"600036"}, store=store,
+            now=datetime(2026, 12, day, 18, 30, tzinfo=TZ),
+        )
+
+    return module, ledger_path, refresh, answers
+
+
+def test_rule_switch_writes_starting_records_then_only_changes(tmp_path, monkeypatch):
+    """夹具（§3）：批准当天写满起点记录；第二天不变不写；某家改判写一条。"""
+    module, ledger_path, refresh, answers = _switch_fixture(tmp_path, monkeypatch)
+    first = refresh(1)
+    rows = ConclusionLedger(ledger_path).load()
+    assert len(rows) == 3, "起点记录个数应等于覆盖对象数（2 家个股 + 1 家银行）"
+    assert first["starting"]["equity"] == {"objects": 2, "written": 2, "undetermined": 1}
+    assert first["starting"]["bank"] == {"objects": 1, "written": 1, "undetermined": 0}
+    versions = {row["code"]: row["policy_version"] for row in rows}
+    assert versions == {"600519": "equity-policy-v2.0", "000333": "equity-policy-v2.0",
+                        "600036": "bank-valuation-v3.0"}
+    undetermined = next(row for row in rows if row["code"] == "000333")
+    assert undetermined["record_type"] == "start" and undetermined["conclusion"] == "undetermined"
+    assert undetermined["reason_codes"] and undetermined["reason"]
+
+    second = refresh(2)
+    assert len(ConclusionLedger(ledger_path).load()) == 3 and second["changed"] == 0
+    assert second["checked"] == 3 and second["status"] == "unchanged"
+
+    answers["600519"] = "avoid"
+    third = refresh(3)
+    rows = ConclusionLedger(ledger_path).load()
+    assert len(rows) == 4 and third["changed"] == 1
+    assert rows[-1]["code"] == "600519" and rows[-1]["conclusion"] == "avoid"
+    assert rows[-1]["policy_version"] == "equity-policy-v2.0"
+
+
+def test_append_refused_when_ledger_chain_broken(tmp_path, monkeypatch):
+    """删掉账本最后一行后再追加：链校验拒绝写入，报错，不重写锚点。"""
+    module, ledger_path, refresh, answers = _switch_fixture(tmp_path, monkeypatch)
+    refresh(1)
+    lines = ledger_path.read_text(encoding="utf-8").splitlines()
+    ledger_path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    before = ledger_path.read_text(encoding="utf-8")
+    answers["600519"] = "avoid"
+    result = refresh(2)
+    assert ledger_path.read_text(encoding="utf-8") == before, "链坏了还写入了新行"
+    assert any("链校验失败" in str(item.get("error")) for item in result["errors"]), result

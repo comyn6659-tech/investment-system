@@ -1,9 +1,8 @@
 """个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。
 
-链式哈希把账本封起来：第一条带 prev_hash 的新记录同时写旧段总哈希与旧行数，
-链头锚点文件（`equity-conclusions.chain.json`）记总行数与最后一行哈希——删掉旧段、
-新段或最后一行都能查出来。锚点只覆盖结论账本，变动/扫描/池账本不在链内。
-"""
+链式哈希把账本封起来：第一条带 prev_hash 的新记录同时写旧段总哈希与旧行数，链头锚点
+文件记总行数与最后一行哈希；删掉旧段、新段或最后一行都能查出来。写入前先校验整条链，
+链坏了拒绝写入。锚点只覆盖结论账本，变动/扫描/池账本不在链内。"""
 
 from __future__ import annotations
 
@@ -24,6 +23,7 @@ CHAIN_ANCHOR_SUFFIX = ".chain.json"
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 REVERSAL_TYPE = "reversal"
 FORMAL_TYPE = "formal"
+START_TYPE = "start"
 _REQUIRED_COMMON = (
     "instrument_id", "code", "analysis_date", "policy_version", "policy_digest",
     "snapshot_id", "conclusion",
@@ -115,7 +115,7 @@ class ConclusionRecord:
             "conclusion": self.conclusion,
             "binding_condition": self.binding_condition,
         }
-        # 旧记录不带这些字段；只有改判记录才写入，保证既有 record_id 不变。
+        # 旧记录不带这些字段；只有改判/起点记录才写入，保证既有 record_id 不变。
         if self.record_type != FORMAL_TYPE or self.reason_codes or self.reason or self.reversal_of:
             payload.update(
                 {
@@ -154,18 +154,21 @@ class ConclusionRecord:
         if missing:
             raise ConclusionLedgerError(f"账本记录缺少字段 {missing}")
         record_type = str(data.get("record_type") or FORMAL_TYPE)
-        if record_type not in (FORMAL_TYPE, REVERSAL_TYPE):
+        if record_type not in (FORMAL_TYPE, REVERSAL_TYPE, START_TYPE):
             raise ConclusionLedgerError(f"账本 record_type 非法：{record_type!r}")
         conclusion = str(data["conclusion"])
         values = data.get("values") or {}
-        if record_type == REVERSAL_TYPE:
+        if record_type in (REVERSAL_TYPE, START_TYPE):
             if conclusion != "undetermined":
-                raise ConclusionLedgerError("改判记录结论必须为 undetermined")
+                raise ConclusionLedgerError("改判/起点记录结论必须为 undetermined")
+            if record_type == START_TYPE and not (data.get("reason_codes") and data.get("reason")):
+                raise ConclusionLedgerError("起点记录必须带原因码与中文原因")
             if not isinstance(values, dict):
-                raise ConclusionLedgerError("改判记录 values 必须是对象")
+                raise ConclusionLedgerError("改判/起点记录 values 必须是对象")
             return cls(
                 **_common_fields(data, record_type),
-                price=None if data.get("price") is None else float(data["price"]),
+                price=None if record_type == START_TYPE or data.get("price") is None
+                else float(data["price"]),
                 price_date=str(data.get("price_date") or ""),
                 values={key: float(value) for key, value in values.items()},
                 grade=str(data.get("grade") or ""),
@@ -256,8 +259,22 @@ class ConclusionLedger:
             records.append(data)
         return records
 
+    def _write_problems(self) -> list[str]:
+        """写入前校验整条链；旧段还没上链且没有锚点时只可能是第一次上链。"""
+        if not self._line_texts():
+            return []
+        report = self.chain_report()
+        if report["chained"] == 0 and self.read_anchor() is None:
+            return [item for item in report["problems"] if "缺链头锚点" not in item]
+        return report["problems"]
+
     def append(self, records: Iterable[ConclusionRecord]) -> dict[str, list[str]]:
         existing = self.load()
+        problems = self._write_problems()
+        if problems:
+            raise ConclusionLedgerError(
+                "账本链校验失败，拒绝写入：" + "；".join(problems)
+            )
         index = {
             (
                 r["instrument_id"],
@@ -289,8 +306,10 @@ class ConclusionLedger:
                     raise ConclusionLedgerError("只能改判正式结论（候选买点/等待/回避）")
                 if record.reversal_of in reversed_targets:
                     raise ConclusionConflict(f"记录 {record.reversal_of} 已有改判记录")
-            elif record.conclusion == "undetermined":
-                raise ConclusionLedgerError("undetermined 不得写入结论账本（除非是改判记录）")
+            elif record.conclusion == "undetermined" and record.record_type not in (
+                REVERSAL_TYPE, START_TYPE,
+            ):
+                raise ConclusionLedgerError("undetermined 不得写入结论账本（除非是改判或起点记录）")
             current = index.get(record.key())
             if current is not None:
                 if current["record_id"] == record.record_id:
@@ -419,8 +438,14 @@ class ConclusionLedger:
             conclusion = record.get("conclusion")
             record_type = record.get("record_type", FORMAL_TYPE)
             if conclusion == "undetermined":
-                if record_type != REVERSAL_TYPE:
-                    problems.append(f"第 {number} 行是 undetermined，但不是改判记录")
+                if record_type not in (REVERSAL_TYPE, START_TYPE):
+                    problems.append(f"第 {number} 行是 undetermined，但不是改判或起点记录")
+                    continue
+                if record_type == START_TYPE:
+                    if not record.get("reason_codes") or not record.get("reason"):
+                        problems.append(f"第 {number} 行起点记录缺原因码或中文原因")
+                    if record.get("reversal_of"):
+                        problems.append(f"第 {number} 行起点记录不应带 reversal_of")
                     continue
                 if not record.get("reason_codes"):
                     problems.append(f"第 {number} 行改判记录缺原因码")
@@ -571,5 +596,5 @@ __all__ = [
     "CHAIN_ANCHOR_SUFFIX", "CHAIN_SCHEMA_VERSION", "ConclusionConflict", "ConclusionLedger",
     "ConclusionLedgerError", "ConclusionRecord", "FORMAL_CONCLUSIONS", "FORMAL_TYPE",
     "LEDGER_SCHEMA_VERSION", "LEGACY_HASH_FIELD", "LEGACY_LINES_FIELD", "PREV_HASH_FIELD",
-    "REVERSAL_TYPE", "latest_for_instrument", "line_hash", "lines_digest",
+    "REVERSAL_TYPE", "START_TYPE", "latest_for_instrument", "line_hash", "lines_digest",
 ]

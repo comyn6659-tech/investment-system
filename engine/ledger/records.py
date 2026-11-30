@@ -15,8 +15,9 @@ from engine.ledger.conclusions import (
     FORMAL_CONCLUSIONS, REVERSAL_TYPE, ConclusionConflict, ConclusionLedger,
     ConclusionRecord, latest_for_instrument,
 )
-from engine.valuation import reason_codes as rc
-from engine.valuation.bank_ledger import instrument_id_for, ledger_record, snapshot_id
+from engine.valuation.bank_ledger import (
+    instrument_id_for, ledger_record, reason_codes, reversal_record, snapshot_id, start_record,
+)
 from engine.valuation.conclusion import append_evaluation
 
 BANK_FORMAL_PAUSED_REASON = "银行估值政策待独立审查：暂不给正式结论，不写银行正式账本"
@@ -61,44 +62,8 @@ def record_equity(
 
 
 def _bank_reversal_codes(valuation: dict[str, Any]) -> tuple[str, ...]:
-    """银行改判原因码：行情过期、缺数、其余按不满足正式结论条件。"""
-    if (valuation.get("price_freshness") or {}).get("status") == "stale":
-        return (rc.STALE_PRICE,)
-    if any(str(reason).startswith("缺") for reason in valuation.get("reasons") or []):
-        return (rc.MISSING_POLICY_FIELD,)
-    return (rc.POLICY_GRADE_C,)
-
-
-def _bank_reversal_record(
-    valuation: dict[str, Any],
-    *,
-    analysis_date: str,
-    policy: dict[str, Any],
-    policy_digest: str,
-    reversal_of: str,
-) -> ConclusionRecord:
-    """银行正式结论变无法判断时的改判记录：不写三档，只写原因与政策引用。"""
-    code = str(valuation["code"]).zfill(6)
-    return ConclusionRecord(
-        instrument_id=instrument_id_for(code),
-        code=code,
-        analysis_date=analysis_date,
-        policy_version=str(policy["policy_id"]),
-        policy_digest=policy_digest,
-        snapshot_id=snapshot_id(valuation, policy_digest=policy_digest, trace=None),
-        price=None,
-        price_date="",
-        values={},
-        grade="",
-        margin_of_safety=None,
-        conclusion="undetermined",
-        binding_condition="",
-        recorded_at=clock_now().isoformat(timespec="seconds"),
-        record_type=REVERSAL_TYPE,
-        reason_codes=_bank_reversal_codes(valuation),
-        reason="；".join(valuation.get("reasons") or ()) or "银行估值数据不足",
-        reversal_of=reversal_of,
-    )
+    """银行改判原因码：与起点记录同一套（行情过期、缺数、其余不满足正式结论条件）。"""
+    return reason_codes(valuation)
 
 
 def record_bank(
@@ -121,9 +86,10 @@ def record_bank(
                 return {"status": "skipped", "reason": "从未有过银行正式结论：无法判断不写账本"}
             if latest.get("record_type") == REVERSAL_TYPE:
                 return {"status": "skipped", "reason": "账本最新记录已是改判"}
-            record = _bank_reversal_record(
-                valuation, analysis_date=analysis_date, policy=policy,
-                policy_digest=policy_digest, reversal_of=str(latest["record_id"]),
+            record = reversal_record(
+                valuation, analysis_date=analysis_date,
+                policy_version=str(policy["policy_id"]), policy_digest=policy_digest,
+                reversal_of=str(latest["record_id"]),
             )
         else:
             record = ledger_record(
@@ -153,4 +119,5 @@ def record_bank(
 
 __all__ = [
     "BANK_FORMAL_PAUSED_REASON", "bank_formal_enabled", "record_bank", "record_equity",
+    "start_record",
 ]

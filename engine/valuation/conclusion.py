@@ -101,7 +101,10 @@ def build_policy_conclusion(
 
 __all__ = [
     "POLICY_CONCLUSION_VERSION",
+    "append_evaluation",
+    "build_formal_record",
     "build_policy_conclusion",
+    "build_start_record",
     "decision_for",
 ]
 
@@ -187,6 +190,67 @@ def _reversal_reason(record: dict[str, Any]) -> str:
     return f"本次评估等级 {grade}，按政策改判为无法判断。" if grade else "本次评估无法给出正式结论。"
 
 
+def build_formal_record(
+    record: dict[str, Any], *, policy: EquityPolicy, analysis_date: str,
+) -> ConclusionRecord | None:
+    """按评估结果构造正式结论记录；不满足正式条件时返回 None（不改任何东西）。"""
+    conclusion = str((record.get("trial_conclusion") or {}).get("conclusion") or "undetermined")
+    values = record.get("values") or {}
+    grade = (record.get("grade") or {}).get("grade")
+    if not (
+        conclusion in FORMAL_CONCLUSIONS and record.get("status") == "complete"
+        and grade in ("A", "B") and record.get("price") is not None and values
+    ):
+        return None
+    return ConclusionRecord(
+        instrument_id=record["instrument_id"], code=str(record["code"]),
+        analysis_date=analysis_date, policy_version=policy.policy_id,
+        policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
+        price=float(record["price"]),
+        price_date=str(record.get("price_as_of") or ""),
+        values={key: float(values[key]) for key in ("pessimistic", "base", "optimistic")},
+        grade=str(grade),
+        margin_of_safety=None,
+        conclusion=conclusion,
+        binding_condition=str(
+            ((record.get("trial_conclusion") or {}).get("thresholds") or {}).get(
+                "binding_condition_text"
+            )
+            or ""
+        ),
+        recorded_at=clock.now().isoformat(timespec="seconds"),
+        trace=record.get("trace") if isinstance(record.get("trace"), dict) else None,
+    )
+
+
+def _undetermined_record(
+    record: dict[str, Any], *, policy: EquityPolicy, analysis_date: str,
+    record_type: str, reversal_of: str = "",
+) -> ConclusionRecord:
+    """无法判断记录（起点或改判）：共用同一套字段与原因，不改旧记录。"""
+    return ConclusionRecord(
+        instrument_id=record["instrument_id"], code=str(record["code"]),
+        analysis_date=analysis_date, policy_version=policy.policy_id,
+        policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
+        price=None, price_date="", values={}, grade="", margin_of_safety=None,
+        conclusion="undetermined", binding_condition="",
+        recorded_at=clock.now().isoformat(timespec="seconds"),
+        record_type=record_type,
+        reason_codes=tuple(_reversal_codes(record)),
+        reason=_reversal_reason(record),
+        reversal_of=reversal_of,
+    )
+
+
+def build_start_record(
+    record: dict[str, Any], *, policy: EquityPolicy, analysis_date: str,
+) -> ConclusionRecord:
+    """规则切换当天的起点记录：无法判断的公司各写一条，不改判、不覆盖旧记录。"""
+    return _undetermined_record(
+        record, policy=policy, analysis_date=analysis_date, record_type="start",
+    )
+
+
 def append_evaluation(
     ledger: ConclusionLedger,
     record: dict[str, Any],
@@ -195,39 +259,18 @@ def append_evaluation(
     analysis_date: str,
 ) -> dict[str, Any]:
     """按评估结果追加正式结论或改判记录；返回写入结果（不覆盖历史）。"""
-    conclusion = str((record.get("trial_conclusion") or {}).get("conclusion") or "undetermined")
-    values = record.get("values") or {}; grade = (record.get("grade") or {}).get("grade")
-    status = record.get("status")
-    if (conclusion in FORMAL_CONCLUSIONS and status == "complete"
-            and grade in ("A", "B") and record.get("price") is not None and values):
-        item = ConclusionRecord(
-            instrument_id=record["instrument_id"], code=str(record["code"]),
-            analysis_date=analysis_date, policy_version=policy.policy_id,
-            policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
-            price=float(record["price"]),
-            price_date=str(record.get("price_as_of") or ""),
-            values={key: float(values[key]) for key in ("pessimistic", "base", "optimistic")},
-            grade=str(grade),
-            margin_of_safety=None,
-            conclusion=conclusion,
-            binding_condition=str(
-                ((record.get("trial_conclusion") or {}).get("thresholds") or {}).get(
-                    "binding_condition_text"
-                )
-                or ""
-            ),
-            recorded_at=clock.now().isoformat(timespec="seconds"),
-            trace=record.get("trace") if isinstance(record.get("trace"), dict) else None,
-        )
-        outcome = ledger.append([item])
+    formal = build_formal_record(record, policy=policy, analysis_date=analysis_date)
+    if formal is not None:
+        outcome = ledger.append([formal])
         return {
             "type": "formal",
             "status": "added" if outcome.get("added") else "skipped",
             "added": outcome.get("added") or [],
             "skipped": outcome.get("skipped") or [],
-            "record_id": item.record_id,
+            "record_id": formal.record_id,
         }
 
+    conclusion = str((record.get("trial_conclusion") or {}).get("conclusion") or "undetermined")
     if conclusion != "undetermined":
         return {"type": "none", "reason": "非正式结论且非无法判断"}
 
@@ -236,24 +279,11 @@ def append_evaluation(
         return {"type": "none", "reason": "从未有过正式结论"}
     if latest.get("conclusion") not in FORMAL_CONCLUSIONS:
         return {"type": "none", "reason": "账本最新记录不是正式结论"}
-    if latest.get("record_type") == "reversal":
-        return {"type": "none", "reason": "账本最新记录已是改判"}
+    if latest.get("record_type") in ("reversal", "start"):
+        return {"type": "none", "reason": "账本最新记录已是无法判断"}
 
-    reversal = ConclusionRecord(
-        instrument_id=record["instrument_id"], code=str(record["code"]),
-        analysis_date=analysis_date, policy_version=policy.policy_id,
-        policy_digest=policy.policy_digest, snapshot_id=record["snapshot_id"],
-        price=None,
-        price_date="",
-        values={},
-        grade="",
-        margin_of_safety=None,
-        conclusion="undetermined",
-        binding_condition="",
-        recorded_at=clock.now().isoformat(timespec="seconds"),
-        record_type="reversal",
-        reason_codes=tuple(_reversal_codes(record)),
-        reason=_reversal_reason(record),
+    reversal = _undetermined_record(
+        record, policy=policy, analysis_date=analysis_date, record_type="reversal",
         reversal_of=str(latest["record_id"]),
     )
     outcome = ledger.append([reversal])

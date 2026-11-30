@@ -359,7 +359,12 @@ def summary_text(payload: dict[str, Any]) -> str:
                 detail = item.get("reason") or ""
         if item["step"] == "conclusion_changes":
             if item.get("changed") is not None:
-                detail = f"检查 {item.get('checked')} 家，变化 {item.get('changed')} 家"
+                detail = f"复核 {item.get('checked')} 家，变化 {item.get('changed')} 家"
+                starting = item.get("starting") or {}
+                written = sum(int((starting.get(kind) or {}).get("written") or 0)
+                              for kind in ("equity", "bank"))
+                if written:
+                    detail += f"，规则切换起点记录 {written} 条"
             else:
                 detail = item.get("reason") or ""
         if item["step"] == BANK_HISTORY_STEP:
