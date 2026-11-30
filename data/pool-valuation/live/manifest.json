@@ -99,6 +99,15 @@
       "fetched_at": "2026-11-27T18:30:08+08:00",
       "source": "live",
       "source_url": "https://qt.gtimg.cn/"
+    },
+    {
+      "file": "quotes-2026-11-30.json",
+      "price_date": "2026-11-30",
+      "rows": 5225,
+      "content_hash": "903077191019de47",
+      "fetched_at": "2026-11-30T18:32:06+08:00",
+      "source": "live",
+      "source_url": "https://qt.gtimg.cn/"
     }
   ]
 }
