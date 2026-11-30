@@ -18,14 +18,12 @@ QUALITY_SNAPSHOT = ROOT / "data" / "quality-pool" / "snapshot-qps-3ebbd24be612bf
 INCOME_SNAPSHOT = ROOT / "data" / "income-pool" / "snapshot-qps-d8fb7e3718675b93"
 BANK_SNAPSHOT = ROOT / "data" / "bank-pool" / "snapshot-qps-dc9c12160476db8b"
 OWNERSHIP = INCOME_SNAPSHOT / "ownership.csv.gz"
-BANK_INPUTS = ROOT / "data" / "bank-pool" / "valuation-inputs.csv.gz"
 BANK_INDICATORS = BANK_SNAPSHOT / "bank-indicators.csv.gz"
 BANK_OWNERSHIP = BANK_SNAPSHOT / "ownership.csv.gz"
 
 
 __all__ = [
     "BANK_INDICATORS",
-    "BANK_INPUTS",
     "BANK_OWNERSHIP",
     "BANK_POLICY",
     "BANK_REPORT",

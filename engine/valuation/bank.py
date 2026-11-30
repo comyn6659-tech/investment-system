@@ -1,26 +1,24 @@
-"""银行 PB-ROE 理论价 ＋ 市净率历史分位（取可得月末序列；v3.0，待独立审查）。
+"""银行 v3.0 修订 1：结论只看市净率历史分位（PB-ROE 理论价退出结论，只作详情参考）。
 
-理论价 ＝ 合理市净率 × 普通股每股净资产；合理市净率 ＝（ROE − g）÷（r − g）。
-ROE 用最近年报加权 ROE 原值（来自银行周期表）；g 与个股同一个字段（终值增长 2%）；
-r 与个股同一把尺子（规范化无风险利率 ＋ Damodaran 股权风险溢价，公司溢价 0）。
-结论（只给银行池）：候选 ＝ 现价低于理论价 且 市净率分位低于 20%；回避 ＝ 现价高于
-理论价 或 分位高于 80%；其余等待。池外银行照算数字，结论固定「池外，不给正式结论」。
-分位读 engine/valuation/bank_history.py；账本记录见 engine/valuation/bank_ledger.py。
+分位用「今天的市净率」（当天股价 ÷ 普通股每股净资产）在已完成月份的月末序列里重算：
+分位 ＝ 严格低于今天市净率的月数 ÷ 月数。序列取最近 120 个月、至少 60 个月；每月由
+每日更新追加（`engine/monitor/bank_inputs.py`）。银行池：分位 < 20% 候选、> 80% 回避、
+其余等待；离 20 / 80 不到 5 个点为临界。阈值只从银行规则文件读。
+PB-ROE 合理市净率仍算，但只用于 `--detail` 的参考倍数与 `--bank-report` 最后一列「参考」。
+池外银行照算分位，结论固定「池外，不给正式结论」。
 """
 
 from __future__ import annotations
 
 import json
-import statistics
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from engine.clock import today as clock_today
-from engine.valuation import critical
+from engine.valuation import bank_history, critical
 from engine.valuation.bank_cycle_metrics import latest_reported_roe
-from engine.valuation.bank_history import position
 from engine.valuation.bank_table import (
     BANK_VALUATION_DIR, bank_pool_codes, current_inputs, input_rows,
 )
@@ -35,7 +33,7 @@ POLICY_SCHEMA = "bank-valuation-policy/4"
 POLICY_STATUSES = ("pending_review", "approved")
 EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
-BINDING_TEXT = {"theory_price": "PB-ROE 理论价"}
+BINDING_TEXT = {"percentile": "市净率历史分位"}
 OUTSIDE_POOL_REASON = "池外，不给正式结论"
 
 
@@ -125,7 +123,7 @@ def cost_of_equity(equity_policy: EquityPolicy, macro: dict[str, Any]) -> float:
 def _model_numbers(
     policy: dict[str, Any], equity_policy: EquityPolicy, macro: dict[str, Any],
 ) -> tuple[float, float]:
-    """（r, g）：g 读个股终值增长，r 与个股同一把尺子。"""
+    """（r, g）：g 读个股终值增长，r 与个股同一把尺子；只用于 PB-ROE 参考价。"""
     growth = float(equity_policy.value("competitive_advantage.terminal_growth"))
     return cost_of_equity(equity_policy, macro), growth
 
@@ -137,102 +135,91 @@ def fair_pb(roe: float | None, *, cost: float, growth: float) -> float | None:
     return (float(roe) - float(growth)) / (float(cost) - float(growth))
 
 
+def _percentile_node(policy: dict[str, Any]) -> dict[str, Any]:
+    return policy["parameters"]["percentile"]
+
+
+def _thresholds(policy: dict[str, Any]) -> tuple[float, float, int, int, int]:
+    """（低位线, 高位线, 最少月数, 最多月数, 过期月数）只从规则文件读。"""
+    node = _percentile_node(policy)
+    return (
+        float(node["low"]), float(node["high"]), int(node["min_months"]),
+        int(node["window_months"]), int(node["stale_months"]),
+    )
+
+
 def _percentile_gap(value: float | None, policy: dict[str, Any]) -> list[str]:
     """分位离 20 / 80 不到临界点数时列出（只标注，不改结论）。"""
     if value is None:
         return []
-    node = policy["parameters"]["percentile"]
+    node = _percentile_node(policy)
     points = float(policy["parameters"]["critical"]["percentile_points"])
     items: list[str] = []
-    for boundary, label in ((float(node["low"]), "低位线"), (float(node["high"]), "高位线")): 
+    for boundary, label in ((float(node["low"]), "低位线"), (float(node["high"]), "高位线")):
         if abs(float(value) - boundary) < points:
             items.append(f"市净率分位 {value:.1f}% 距{label} {boundary:.0f}% 不到 {points:.0f} 个点")
     return items
 
 
-def _critical(
-    policy: dict[str, Any], valuation: dict[str, Any],
-) -> dict[str, Any]:
-    """临界：分位贴近 20 / 80，或现价离理论价不到 5%（复用 critical.py 的距离写法）。"""
-    threshold = float(policy["parameters"]["critical"]["distance_threshold"])
-    near = _percentile_gap(valuation.get("pb_percentile"), policy)
-    distance_text = critical.near_line(
-        valuation.get("price"), valuation.get("theory_price"), "理论价", threshold,
-    )
-    if distance_text:
-        near.append(distance_text)
-    return critical.Critical(near=tuple(near), threshold=threshold).to_dict()
-
-
 def _conclusion(
     valuation: dict[str, Any], policy: dict[str, Any], reasons: list[str],
 ) -> str:
-    """候选要求两个条件同时满足；池外固定不给正式结论。"""
+    """结论只看分位：低于低位线候选、高于高位线回避、其余等待；池外固定不给正式结论。"""
     if not valuation["in_bank_pool"]:
         return "undetermined"
     if reasons:
         return "undetermined"
-    node = policy["parameters"]["percentile"]
-    low, high = float(node["low"]), float(node["high"])
-    price, theory = valuation.get("price"), valuation.get("theory_price")
+    low, high, *_rest = _thresholds(policy)
     percentile = valuation.get("pb_percentile")
-    if price < theory and percentile < low:
+    if percentile < low:
         return "candidate_buy_point"
-    if price > theory or percentile > high:
+    if percentile > high:
         return "avoid"
     return "wait"
 
 
 def _conclusion_reason(valuation: dict[str, Any], policy: dict[str, Any], conclusion: str) -> str:
-    """结论的一句话原因：写清是哪个条件是满足或没满足。"""
-    node = policy["parameters"]["percentile"]
-    low, high = float(node["low"]), float(node["high"])
-    price, theory = valuation.get("price"), valuation.get("theory_price")
+    """结论的一句话原因：写清市净率与分位、阈值。"""
+    low, high, *_rest = _thresholds(policy)
     percentile = valuation.get("pb_percentile")
+    pb = valuation.get("pb")
+    window = bank_history.window_text(valuation.get("history") or {})
+    pb_text = f"市净率 {pb:.2f} 倍，" if pb is not None else ""
     if conclusion == "candidate_buy_point":
-        return (
-            f"现价 {price:,.2f} 元低于 PB-ROE 理论价 {theory:,.2f} 元，"
-            f"且市净率分位 {percentile:.1f}% 低于 {low:.0f}%"
-        )
+        return f"{pb_text}处于 {window}{percentile:.1f}% 分位，低于 {low:.0f}%"
     if conclusion == "avoid":
-        if price > theory:
-            return f"现价 {price:,.2f} 元高于 PB-ROE 理论价 {theory:,.2f} 元"
-        return f"市净率分位 {percentile:.1f}% 高于 {high:.0f}%"
-    if price < theory:
-        return (
-            f"现价低于理论价，但市净率分位 {percentile:.1f}% 还没低于 {low:.0f}%"
-            "（两个条件要同时满足）"
-        )
+        return f"{pb_text}处于 {window}{percentile:.1f}% 分位，高于 {high:.0f}%"
     return (
-        f"现价与理论价相当，市净率分位 {percentile:.1f}% 也不在低位"
-        f"（候选要同时满足：现价低于理论价 且 分位低于 {low:.0f}%）"
+        f"{pb_text}处于 {window}{percentile:.1f}% 分位，"
+        f"在 {low:.0f}%–{high:.0f}% 之间，不低也不高"
     )
 
 
 def _missing_reasons(
     valuation: dict[str, Any], policy: dict[str, Any], *, freshness: dict[str, Any],
-    max_months: int,
+    min_months: int, stale_months: int,
 ) -> list[str]:
-    """算不出结论的原因：缺数、PB-ROE 不适用、分位不足或行情过期，逐项写清。"""
+    """算不出结论的原因：缺数、分位不足或过期、行情过期，逐项写清。"""
     reasons: list[str] = []
+    history = valuation.get("history") or {}
     if valuation.get("bvps") is None:
         reasons.append("缺普通股每股净资产")
-    if valuation.get("reported_roe") is None:
-        reasons.append("缺最近年报 ROE")
-    if valuation.get("reported_roe") is not None and valuation.get("fair_pb") is None:
-        if valuation.get("cost_of_equity") <= valuation.get("growth"):
-            reasons.append("PB-ROE 不适用（r ≤ g）")
-        else:
-            reasons.append(
-                f"PB-ROE 不适用（ROE {valuation['reported_roe']:.2%} ≤ g {valuation['growth']:.2%}）"
-            )
-    if valuation.get("pb_percentile") is None:
-        months = int(valuation.get("history_months") or 0)
-        reasons.append(f"缺市净率分位（可用月末序列 {months} 个月，不足 {max_months} 个月）")
-    if freshness.get("status") == "stale":
-        reasons.append(str(freshness.get("detail")))
     if valuation.get("price") is None:
         reasons.append("缺现价")
+    if valuation.get("pb_percentile") is None and reasons == []:
+        if history.get("status") == "insufficient":
+            reasons.append(
+                f"缺市净率分位（可用月末序列 {history.get('months') or 0} 个月，"
+                f"不足 {min_months} 个月）"
+            )
+        elif history.get("status") == "stale":
+            reasons.append(
+                f"序列过期，无法判断（{history.get('detail') or f'超过 {stale_months} 个月'}）"
+            )
+        else:
+            reasons.append(f"缺市净率分位（{history.get('detail') or '没有可用月末序列'}）")
+    if freshness.get("status") == "stale":
+        reasons.append(str(freshness.get("detail")))
     return reasons
 
 
@@ -244,12 +231,16 @@ def value_bank(
     *,
     analysis_date: date | None = None,
 ) -> dict[str, Any]:
-    """一家银行的理论价、分位与结论；缺数时留空并写清原因。"""
+    """一家银行的分位、PB-ROE 参考价与结论；缺数时留空并写清原因。"""
     seen_on = analysis_date or clock_today()
     cost, growth = _model_numbers(policy, equity_policy, macro)
     roe, roe_year = latest_reported_roe(inputs.code)
-    history = position(inputs.code)
-    percentile = history.get("pb_percentile") if history.get("status") == "ok" else None
+    low, high, min_months, max_months, stale_months = _thresholds(policy)
+    history = bank_history.position(
+        inputs.code, price=inputs.price, bvps=inputs.bvps, price_date=inputs.price_date,
+        today_month=seen_on.strftime("%Y-%m"), min_months=min_months,
+        max_months=max_months, stale_months=stale_months,
+    )
     bvps = inputs.bvps
     pb = (inputs.price / bvps) if inputs.price is not None and bvps else None
     fair = fair_pb(roe, cost=cost, growth=growth)
@@ -262,18 +253,20 @@ def value_bank(
         "reported_roe": roe, "roe_year": roe_year,
         "cost_of_equity": cost, "growth": growth,
         "fair_pb": fair, "theory_price": theory,
-        "price_to_theory": (inputs.price / theory) if inputs.price is not None and theory else None,
-        "pb_percentile": percentile, "dy_percentile": history.get("dy_percentile"),
+        "pb_percentile": history.get("pb_percentile"),
+        "dy": history.get("dy"), "dy_percentile": history.get("dy_percentile"),
         "history": history, "history_months": history.get("months") or 0,
+        "history_end": history.get("end"),
+        "percentile_low": low, "percentile_high": high,
     }
     freshness = price_freshness(
         equity_policy, price=inputs.price, price_date=inputs.price_date,
         analysis_date=seen_on,
     )
     valuation["price_freshness"] = freshness
-    min_months = int(policy["parameters"]["percentile"]["min_months"])
     reasons = _missing_reasons(
-        valuation, policy, freshness=freshness, max_months=min_months,
+        valuation, policy, freshness=freshness, min_months=min_months,
+        stale_months=stale_months,
     )
     if not inputs.in_bank_pool:
         reasons.append(OUTSIDE_POOL_REASON)
@@ -287,7 +280,10 @@ def value_bank(
     valuation["reasons"] = reasons
     valuation["conclusion"] = conclusion
     valuation["status"] = "complete" if not reasons else "insufficient_data"
-    valuation["critical"] = _critical(policy, valuation)
+    valuation["critical"] = critical.Critical(
+        near=tuple(_percentile_gap(valuation.get("pb_percentile"), policy)),
+        threshold=float(policy["parameters"]["critical"]["percentile_points"]),
+    ).to_dict()
     return valuation
 
 
@@ -325,19 +321,6 @@ def valuation_for(code: str, *, price: float | None = None, price_date: str | No
     return value_bank(item, policy, equity_policy, macro, analysis_date=analysis_date)
 
 
-def _sector_median(rows: list[dict[str, Any]]) -> tuple[int, float | None]:
-    """板块中位数：当天全部能算出理论价的银行的「现价 ÷ 理论价」。"""
-    ratios = [row["price_to_theory"] for row in rows if row.get("price_to_theory") is not None]
-    return len(ratios), (statistics.median(ratios) if ratios else None)
-
-
-def sector_median(
-    quotes_provider: Callable[[str], Mapping[str, Any]] | None = None,
-) -> tuple[int, float | None]:
-    """板块中位数：当天全部能算出理论价的银行（原型口径 36 家）。"""
-    return _sector_median(valuation_rows(quotes_provider))
-
-
 def valuation_rows(
     quotes_provider: Callable[[str], Mapping[str, Any]] | None = None,
     *,
@@ -352,9 +335,6 @@ def valuation_rows(
         if quotes_provider is not None:
             item = _with_quote(item, quotes_provider(code))
         rows.append(value_bank(item, policy, equity_policy, macro, analysis_date=analysis_date))
-    count, median = _sector_median(rows)
-    for row in rows:
-        row["sector_count"], row["sector_median"] = count, median
     return rows
 
 
@@ -362,5 +342,5 @@ __all__ = [
     "BANK_VALUATION_DIR", "BINDING_TEXT", "BankValuationError", "BankValuationInputs",
     "EQUITY_POLICY", "FORMAL_CONCLUSIONS", "OUTSIDE_POOL_REASON", "POLICY", "POLICY_SCHEMA",
     "bank_pool_codes", "cost_of_equity", "current_inputs", "fair_pb", "load_policy",
-    "price_freshness", "sector_median", "valuation_for", "valuation_rows", "value_bank",
+    "price_freshness", "valuation_for", "valuation_rows", "value_bank",
 ]

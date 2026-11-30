@@ -5,13 +5,12 @@
 
 from __future__ import annotations
 
-import csv
-import gzip
 from typing import Any
 
-from engine.app.paths import BANK_INDICATORS, BANK_INPUTS, BANK_OWNERSHIP
+from engine.app.paths import BANK_INDICATORS, BANK_OWNERSHIP
 from engine.pools import read_table
 from engine.valuation.bank import valuation_for as bank_valuation_for
+from engine.valuation.bank_table import input_rows
 from engine.valuation.numbers import to_float
 
 
@@ -49,21 +48,10 @@ def bank_ownership(service, code: str) -> str | None:
 
 
 def bank_inputs(service) -> dict[str, dict]:
+    """银行估值输入：与估值、报告同一份当前输入表（价格口径不分叉）。"""
     if not hasattr(service, "_bank_rows"):
-        with gzip.open(BANK_INPUTS, "rt", encoding="utf-8") as handle:
-            service._bank_rows = {str(row["code"]).zfill(6): row for row in csv.DictReader(handle)}
+        service._bank_rows = input_rows()
     return service._bank_rows
-
-
-def _dividend_yield(inputs: dict | None, *, price: float | None, shares: float | None) -> float | None:
-    """股息率 ＝ 每股收益 × 近 3 年派息率 ÷ 现价；输入不全就留空，不做近似。"""
-    if not inputs:
-        return None
-    net_profit = to_float(inputs.get("base_net_profit"))
-    payout = to_float(inputs.get("payout_3y"))
-    if net_profit is None or payout is None or not price or not shares:
-        return None
-    return (net_profit / shares) * payout / price
 
 
 def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[str, Any]:
@@ -76,7 +64,6 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         if inputs and inputs.get("shares")
         else service.market.batch.shares_for(code)
     )
-    dividend_yield = _dividend_yield(inputs, price=price, shares=shares)
     valuation = bank_valuation_for(
         code, price=price, price_date=price_date, analysis_date=service.analysis_date,
     )
@@ -96,11 +83,8 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         "shares": shares,
         "valuation": valuation,
         "bvps": (valuation or {}).get("bvps") or to_float((inputs or {}).get("bvps")),
-        "pb": (
-            price / float((valuation or {}).get("bvps"))
-            if price is not None and (valuation or {}).get("bvps") else None
-        ),
-        "dividend_yield": dividend_yield,
+        "pb": (valuation or {}).get("pb"),
+        "dividend_yield": (valuation or {}).get("dy"),
         "indicator": indicator,
         "npl": indicator.get("npl_ratio") or bank_row.get("npl_ratio"),
         "provision": indicator.get("provision_coverage") or bank_row.get("provision_coverage"),

@@ -1,7 +1,9 @@
-"""银行 v3.0 正式结论的账本记录：把算好的理论价、分位与结论排成一条只追加记录。
+"""银行 v3.0 正式结论的账本记录：把算好的分位、市净率与结论排成一条只追加记录。
 
 本模块只管「算好的银行结论怎么落账」，不含任何计算；是否允许写入（政策 status 为
-approved）由 `engine/ledger/records.py` 判断。记录字段与卡片、`--bank-report` 同一份。
+approved 且 approved 为 true）由 `engine/ledger/records.py` 判断。
+记录字段与卡片、`--bank-report` 同一份：删除理论价相关必填项，写今天市净率、
+分位、序列月数与序列截止月。
 """
 
 from __future__ import annotations
@@ -13,23 +15,20 @@ from engine.data.snapshot import stable_digest
 from engine.ledger.conclusions import ConclusionRecord
 from engine.valuation.bank import BINDING_TEXT
 
-BANK_BINDING_TEXT = BINDING_TEXT["theory_price"]
+BANK_BINDING_TEXT = BINDING_TEXT["percentile"]
 
 
 def ledger_fields(valuation: dict[str, Any]) -> dict[str, Any]:
-    """一条银行记录要写的 v3.0 字段：数值原样，日期与分位窗口取实际值。"""
+    """一条银行记录要写的 v3.0 修订 1 字段：分位、市净率与序列窗口取实际值。"""
     return {
         "bvps": valuation.get("bvps"),
         "report_date": valuation.get("report_date"),
-        "reported_roe": valuation.get("reported_roe"),
-        "roe_year": valuation.get("roe_year"),
-        "cost_of_equity": valuation.get("cost_of_equity"),
-        "growth": valuation.get("growth"),
-        "fair_pb": valuation.get("fair_pb"),
-        "theory_price": valuation.get("theory_price"),
         "pb": valuation.get("pb"),
         "pb_percentile": valuation.get("pb_percentile"),
-        "history_end": (valuation.get("history") or {}).get("end"),
+        "history_months": valuation.get("history_months"),
+        "history_end": valuation.get("history_end"),
+        "dy": valuation.get("dy"),
+        "dy_percentile": valuation.get("dy_percentile"),
         "critical": list((valuation.get("critical") or {}).get("items") or []),
     }
 

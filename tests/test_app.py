@@ -195,7 +195,7 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
     for line in critical:
         reason = line.split("｜临界：", 1)[1]
         assert "资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason or "距乐观价值" in reason
-    assert "银行部分（PB-ROE 理论价 ＋ 市净率分位）" in text
+    assert "银行部分（市净率历史分位）" in text
     assert re.search(
         r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"
         r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", text), "总览底部与个股卡片同一写法"
@@ -205,7 +205,7 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
 
 
 def test_ranking_bank_card_sections_and_note(card):
-    """银行排行：标题家数写实；候选分段（非临界／临界）与现价/理论价口径。"""
+    """银行排行：标题家数写实；候选全部列出，按市净率分位，不出现理论价。"""
     text = card("银行池里谁离买点最近").markdown
     lines = text.splitlines()
     assert lines[1] == CANDIDATE_REVIEW_NOTE
@@ -213,7 +213,8 @@ def test_ranking_bank_card_sections_and_note(card):
     non_critical = _section_lines(text, "候选买点（")
     assert "候选买点（1 家" in text
     for line in non_critical:
-        assert "现价" in line and "PB-ROE 理论价" in line and "现价/理论价" in line
+        assert "现价" in line and "市净率" in line and "分位" in line
+    assert "PB-ROE 理论价" not in text and "现价/理论价" not in text
     for word in ("银行估值重做中", "报表事实", "买点线", "三档"):
         assert word not in text, word
 

@@ -1,18 +1,20 @@
-"""财报季刷新银行估值输入表。
+"""财报季刷新银行估值输入表；每月追加月末市净率序列。
 
-只更新由财报/行情决定的字段：报告期、归母净资产、每股净资产、市净率、股本、价格，
+财报季只更新由财报/行情决定的字段：报告期、归母净资产、每股净资产、市净率、股本、价格，
 以及年报季的 ROE 序列（净利润 ÷ 平均归母净资产）。不良率、拨备覆盖率仍来自银行池
 年度快照，不在财报季内改动。
 
-新表写成 `inputs-<报告期>.csv.gz`，旧 `inputs.csv.gz` 不动；清单 `current_inputs`
-指向新表，历史账本记录仍按旧路径与哈希复算。
+每月第一次每日更新时，给 42 家银行追加上个月月末一行市净率序列（v3.0 修订 1）：
+月末收盘价取系统自己的日行情记录，pb ＝ 收盘价 ÷ 普通股每股净资产，trailing_dps 沿用
+上一行，并把 `source` 标成 system（旧段 eastmoney）。取不到收盘价的月份留空，不估算。
+表写成不可变的新文件，清单 `current_history` 指向它；旧表不动，历史账本按旧段哈希复算。
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +23,14 @@ from engine.data.jsonio import write_json
 from engine.data.numeric import optional_float
 from engine.pools.tables import read_table, write_table
 from engine.valuation.bank import current_inputs
+from engine.valuation.bank_table import current_history
 from engine.valuation.batch import BatchStore
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
 ROE_EXTRA_COLUMNS = ("roe_latest", "financial_period")
+HISTORY_SOURCE_EASTMONEY = "eastmoney"
+HISTORY_SOURCE_SYSTEM = "system"
 
 
 @dataclass(frozen=True)
@@ -234,3 +240,132 @@ def refresh_inputs(
 
 
 __all__ = ["RefreshResult", "refresh_inputs"]
+
+
+@dataclass(frozen=True)
+class HistoryAppend:
+    """月末序列追加结果：目标月份、写入行数、取不到收盘价的行数。"""
+
+    month: str
+    rows_written: int
+    rows_without_price: int
+    file: Path | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "month": self.month, "rows_written": self.rows_written,
+            "rows_without_price": self.rows_without_price,
+            "file": str(self.file) if self.file else None,
+        }
+
+
+def _previous_month(day: date) -> str:
+    year, month = (day.year, day.month - 1) if day.month > 1 else (day.year - 1, 12)
+    return f"{year:04d}-{month:02d}"
+
+
+def _month_end_quotes(month: str) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """该月最后一个系统行情快照：code → 行情行；没有快照返回空字典。"""
+    manifest_path = LIVE_DIR / "manifest.json"
+    if not manifest_path.exists():
+        return {}, None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = [
+        entry for entry in manifest.get("snapshots") or []
+        if str(entry.get("price_date") or "")[:7] == month
+    ]
+    if not entries:
+        return {}, None
+    entry = max(entries, key=lambda item: str(item.get("price_date") or ""))
+    payload = json.loads((LIVE_DIR / str(entry["file"])).read_text(encoding="utf-8"))
+    return {
+        str(row.get("code")).zfill(6): row for row in payload.get("rows") or []
+    }, str(entry.get("price_date") or "")
+
+
+def _last_trailing_dividend(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """每家银行序列里最新的近 12 个月每股分红；新行沿用上一行。"""
+    output: dict[str, str] = {}
+    for row in rows:
+        code = str(row.get("code") or "").zfill(6)
+        if row.get("trailing_dps") not in (None, ""):
+            output[code] = str(row["trailing_dps"])
+    return output
+
+
+def append_month_history(
+    *, bank_dir: Path | None = None, now: datetime | None = None, dry_run: bool = False,
+) -> HistoryAppend:
+    """给 42 家银行追加上个月月末一行；该月已有行则跳过（只追加、不改旧行）。
+
+    月末收盘价取系统自己的日行情记录；pb ＝ 收盘价 ÷ 当前输入表的普通股每股净资产；
+    trailing_dps 沿用上一行；取不到收盘价的月份留空，不估算。
+    """
+    clock = clock_now(default=now)
+    month = _previous_month(clock.date())
+    valuation_dir = Path(bank_dir or ROOT / "data" / "bank-pool") / "valuation-v2"
+    history_path = current_history(valuation_dir)
+    rows = read_table(history_path)
+    if any(str(row.get("month") or "") == month for row in rows):
+        return HistoryAppend(month=month, rows_written=0, rows_without_price=0, file=history_path)
+    columns = list(rows[0].keys()) if rows else [
+        "code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield",
+    ]
+    if "source" not in columns:
+        columns.append("source")
+    for row in rows:
+        row.setdefault("source", HISTORY_SOURCE_EASTMONEY)
+    quotes, quote_date = _month_end_quotes(month)
+    dividends = _last_trailing_dividend(rows)
+    inputs = {str(row["code"]).zfill(6): row for row in read_table(current_inputs(valuation_dir))}
+    without_price = 0
+    appended: list[dict[str, Any]] = []
+    for code, item in sorted(inputs.items()):
+        close = optional_float((quotes.get(code) or {}).get("price"))
+        bvps = optional_float(item.get("bvps"))
+        pb = close / bvps if close is not None and bvps else None
+        dps = dividends.get(code)
+        dy = (optional_float(dps) / close) if dps and close else None
+        if pb is None:
+            without_price += 1
+        appended.append({
+            "code": code, "month": month, "date": quote_date or "",
+            "close": close, "pb": pb, "trailing_dps": dps, "dividend_yield": dy,
+            "source": HISTORY_SOURCE_SYSTEM,
+        })
+    target = valuation_dir / f"history-{month}.csv.gz"
+    if dry_run:
+        return HistoryAppend(
+            month=month, rows_written=len(appended), rows_without_price=without_price,
+            file=target,
+        )
+    meta = write_table(
+        target, [*rows, *appended], columns,
+        metadata={
+            "table_id": f"history-{month}",
+            "kind": "bank-valuation-history",
+            "source_id": "bank.valuation.history",
+            "publisher": "本系统（新行）／东方财富（旧行）",
+            "definition_note": "月末市净率序列；旧行 source=eastmoney，每月追加的行 source=system。",
+            "generated_at": clock.isoformat(timespec="seconds"),
+        },
+    )
+    manifest_path = valuation_dir / "manifest.json"
+    manifest: dict[str, Any] = {}
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tables = [entry for entry in manifest.get("tables") or [] if entry.get("file") != target.name]
+    manifest.update({
+        "generated_at": meta["generated_at"],
+        "current_history": target.name,
+        "history": target.name,
+        "history_rows": meta["rows"],
+        "tables": [*tables, dict(meta)],
+    })
+    write_json(manifest_path, manifest)
+    return HistoryAppend(
+        month=month, rows_written=len(appended), rows_without_price=without_price, file=target,
+    )
+
+
+__all__ = ["HistoryAppend", "RefreshResult", "append_month_history", "refresh_inputs"]

@@ -24,6 +24,7 @@ SCHEMA_VERSION = "forward-update/1"
 
 GAP_KIND_BY_STEP = {"quotes": "quotes"}
 BANK_CYCLE_STEP = "bank_cycle"
+BANK_HISTORY_STEP = "bank_history"
 
 
 def _step(name: str, func: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -140,8 +141,24 @@ def _bank_cycle_step(clock: datetime, *, dry_run: bool) -> dict[str, Any]:
         }
 
 
+def _bank_history_step(clock: datetime, *, dry_run: bool) -> dict[str, Any]:
+    """每月第一次运行：给银行追加一个月末市净率行（v3.0 修订 1）。"""
+    try:
+        from engine.monitor.bank_inputs import append_month_history
+
+        return {
+            "step": BANK_HISTORY_STEP, "status": "ok",
+            **append_month_history(now=clock, dry_run=dry_run).to_dict(),
+        }
+    except Exception as exc:  # noqa: BLE001 - 序列追加失败不影响其他监测步骤，如实记录
+        return {
+            "step": BANK_HISTORY_STEP, "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, Any]]:
-    """监测步骤：财报季更新 → 周度红线扫描 → 结论变化。
+    """监测步骤：银行月末序列 → 财报季更新 → 周度红线扫描 → 结论变化。
 
     只由完整每日更新调用；`./ask` 的轻量更新与 `--skip-network` 不跑。
     估值输入直接取 `engine/valuation`（市场取数、政策、宏观序列），不经问答层。
@@ -161,6 +178,7 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
         lambda: earnings.run_due_earnings(store=store, now=clock, dry_run=dry_run),
     )
     steps = [
+        _bank_history_step(clock, dry_run=dry_run),
         earnings_step,
         _step(
             "monitoring_scan",
@@ -312,6 +330,7 @@ def summary_text(payload: dict[str, Any]) -> str:
         "earnings_update": "财报季批量快照",
         "monitoring_scan": "红线周度扫描",
         "conclusion_changes": "结论变化",
+        BANK_HISTORY_STEP: "银行月末序列",
         BANK_CYCLE_STEP: "银行周期数据",
     }
     lines = [f"前向更新：{payload['status']}（{payload['run_at']}）"]
@@ -343,6 +362,13 @@ def summary_text(payload: dict[str, Any]) -> str:
                 detail = f"检查 {item.get('checked')} 家，变化 {item.get('changed')} 家"
             else:
                 detail = item.get("reason") or ""
+        if item["step"] == BANK_HISTORY_STEP:
+            detail = (
+                f"{item.get('month')} 追加 {item.get('rows_written', 0)} 行，"
+                f"缺收盘价 {item.get('rows_without_price', 0)} 行"
+                if item["status"] == "ok"
+                else item.get("error") or ""
+            )
         if item["step"] == BANK_CYCLE_STEP:
             detail = (
                 f"新增 {item.get('rows_added', 0)} 行，表内 {item.get('rows_total', 0)} 行"

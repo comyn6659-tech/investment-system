@@ -337,7 +337,8 @@ def test_conclusion_step_writes_bank_record_when_policy_approved(tmp_path, monke
     assert len(rows) == 2
     row = rows[-1]
     assert row["policy_version"] == "bank-valuation-v3.0"
-    assert row["conclusion"] == "wait" and row["bank"]["theory_price"] is not None
+    assert row["conclusion"] == "wait"
+    assert row["bank"]["pb_percentile"] is not None and row["bank"]["history_months"] >= 60
     assert result["changed"] == 1 and result["bank_skipped"]["count"] == 0
     assert recompute(row)["status"] == "consistent"
 

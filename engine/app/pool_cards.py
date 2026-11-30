@@ -94,27 +94,27 @@ def _candidate_render(row: dict[str, Any]) -> str:
 
 
 def _bank_render(row: dict[str, Any]) -> str:
-    ratio = row["price"] / row["theory"] if row.get("theory") else None
+    percentile = row.get("pb_percentile")
+    critical = (row.get("critical") or {}).get("items") or []
     return (
         f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元"
-        f"｜PB-ROE 理论价 {money(row.get('theory'))} 元"
-        f"｜现价/理论价 {ratio:.2f}｜市净率分位 "
-        f"{row['pb_percentile']:.1f}%｜候选买点"
-        if ratio is not None and row.get("pb_percentile") is not None else
+        f"｜市净率分位 {percentile:.1f}%｜候选买点"
+        + (f"｜临界：{'；'.join(critical)}" if critical else "")
+        if percentile is not None else
         f"- {row['code']} {row['name']}：现价 {money(row['price'])} 元｜候选买点"
     )
 
 
 def _bank_section(bank_rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
-    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排；默认列前 3 家。"""
+    """买点总览里的银行部分：银行专用估值单独一段，不与个股混排；候选全部列出。"""
     bank_candidates = [row for row in bank_rows if row["conclusion"] == "candidate_buy_point"]
-    lines = ["", "银行部分（PB-ROE 理论价 ＋ 市净率分位）"]
+    lines = ["", "银行部分（市净率历史分位）"]
     if not bank_candidates:
         lines.append("银行池当前没有候选买点。")
         return lines
     blocks, shown = candidate_section(
-        bank_candidates, detail=detail, render=_bank_render,
-        noncritical_limit=3, critical_limit=3,
+        bank_candidates, detail=True, render=_bank_render,
+        noncritical_limit=len(bank_candidates), critical_limit=len(bank_candidates),
     )
     lines[0] += f"：银行候选买点共 {len(bank_candidates)} 家，列 {shown} 家"
     return lines + blocks
@@ -305,7 +305,7 @@ def pool_list(service, intent: Intent, *, detail: bool = False) -> dict[str, Any
             )
     for name, _policy_id, _report, _rows in sections:
         if name == "银行池":
-            lines.append("银行池排行按现价/理论价：可问：银行池里谁离买点最近。")
+            lines.append("银行池排行按市净率分位从低到高：可问：银行池里谁离买点最近。")
         else:
             lines.append(f"想看哪些现在离买点最近，可问：{name}里谁离买点最近")
     excluded_lines, excluded_count = _excluded_lines(service, pool)

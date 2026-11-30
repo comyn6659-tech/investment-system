@@ -1,8 +1,9 @@
-"""银行卡片：PB-ROE 理论价、历史分位与报表事实排成文字；所有函数第一个参数是服务对象。
+"""银行卡片：市净率历史分位、股息率与报表事实排成文字；所有函数第一个参数是服务对象。
 
-结论由 engine/valuation/bank.py 算（v3.0 待审查）；银行数据读取见 engine/app/bank_data.py。
+结论由 engine/valuation/bank.py 算（v3.0 修订 1：只看分位）；数据读取见 engine/app/bank_data.py。
 银行池 11 家给候选买点/等待/回避并标注「待审查」，批准前不写正式账本；
-池外银行照算理论价与分位，结论固定「池外，不给正式结论」。
+池外银行照算分位，结论固定「池外，不给正式结论」。
+PB-ROE 理论价不参与结论、不上首屏，只在 --detail 里作「按 ROE 推的参考倍数」一行。
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from engine.app.resolve import Target
 from engine.app.stock_cards import company_result, stock_card
 from engine.valuation import bank, bank_history
 
-PAGE_LIMIT = 25
 POLICY_NAME = "银行专用估值政策 v3.0"
 
 
@@ -36,12 +36,17 @@ def policy_texts() -> tuple[str, str]:
     if payload.get("status") == "approved" and payload.get("approved") is True:
         return "已批准", f"正式结论（{POLICY_NAME}，已批准）"
     return "待审查", f"待审查结论（{POLICY_NAME}，待独立审查）"
+
+
 HEADLINES = {
-    "candidate_buy_point": ("候选买点", "现价低于 PB-ROE 理论价，且市净率处于低位（20% 分位以下）。"),
-    "wait": ("等待", "现价与市净率分位这两个条件没有同时满足。"),
-    "avoid": ("回避", "现价高于 PB-ROE 理论价，或市净率处于高位（80% 分位以上）。"),
+    "candidate_buy_point": ("候选买点", "市净率处于自己的历史低位。"),
+    "wait": ("等待", "市净率不在低位，也不在高位。"),
+    "avoid": ("回避", "市净率处于自己的历史高位。"),
 }
-MARKET_NOTE = "市场普遍只给理论价的一半左右（今天 {count} 家银行 现价/理论价 中位数 {median}），便宜与否主要看历史分位"
+PERCENTILE_NOTE = (
+    "候选＝市净率处在自己 {year} 年以来的低位，不等于便宜；"
+    "银行市净率长期下行，分位只说明比自己过去便宜。"
+)
 
 
 def is_bank(service, target: Target | None) -> bool:
@@ -56,19 +61,11 @@ def is_bank(service, target: Target | None) -> bool:
     return "银行" in (industry or "")
 
 
-def sector_median(service) -> tuple[int, float | None]:
-    """当天全部能算出理论价的银行的「现价 ÷ 理论价」中位数；同一服务只算一次。"""
-    if not hasattr(service, "_bank_sector_median"):
-        service._bank_sector_median = bank.sector_median(service.market.quote_for)
-    return service._bank_sector_median
-
-
-def market_note(service) -> str:
-    """「市场普遍只给理论价的一半」一句：家数与中位数当天实时算。"""
-    count, median = sector_median(service)
-    if median is None:
-        return "市场普遍只给理论价的一半左右；今天没有能算出理论价的银行，中位数空缺"
-    return MARKET_NOTE.format(count=count, median=f"{median:.2f}")
+def percentile_note(valuation: dict[str, Any]) -> str:
+    """结论句后固定一行：候选/等待/回避都写，说明分位只说明比自己过去便宜。"""
+    history = valuation.get("history") or {}
+    year = str(history.get("start") or "")[:4] or "序列起始"
+    return PERCENTILE_NOTE.format(year=year)
 
 
 def _freshness_line(valuation: dict[str, Any]) -> str | None:
@@ -78,22 +75,7 @@ def _freshness_line(valuation: dict[str, Any]) -> str | None:
     return str(fresh.get("detail") or "缺行情日期")
 
 
-def _theoretical_line(valuation: dict[str, Any]) -> str:
-    """理论价的算式一行：合理市净率 × 每股净资产 ＝ 理论价（写清 r、g）。"""
-    fair_pb = valuation.get("fair_pb")
-    bvps = valuation.get("bvps")
-    theory = valuation.get("theory_price")
-    if theory is None or fair_pb is None or bvps is None:
-        reason = "ROE ≤ g 或 r ≤ g，PB-ROE 不适用" if valuation.get("reported_roe") else "缺 ROE 或每股净资产"
-        return f"PB-ROE 理论价：算不出（{reason}）"
-    return (
-        f"PB-ROE 理论价：合理市净率 {fair_pb:.2f} 倍 × 普通股每股净资产 {money(bvps)} 元"
-        f" ＝ {money(theory)} 元（合理市净率 ＝（ROE − g）÷（r − g），"
-        f"r {pct(valuation.get('cost_of_equity'), 2)}、g {pct(valuation.get('growth'), 2)}）"
-    )
-
-
-def _asset_lines(valuation: dict[str, Any], basics: dict[str, Any]) -> list[str]:
+def _asset_lines(valuation: dict[str, Any]) -> list[str]:
     """每股净资产与 ROE 各写各的日期：净资产写报告期、ROE 写年报年份。"""
     report_date = valuation.get("report_date") or "报告期未知"
     roe = valuation.get("reported_roe")
@@ -108,48 +90,48 @@ def _asset_lines(valuation: dict[str, Any], basics: dict[str, Any]) -> list[str]
 
 
 def _price_line(valuation: dict[str, Any]) -> str:
-    ratio = valuation.get("price_to_theory")
+    """现价与今天的市净率：不写理论价。"""
+    pb = valuation.get("pb")
+    pb_text = f"｜市净率 {pb:.2f} 倍（现价 ÷ 普通股每股净资产）" if pb is not None else "｜市净率 —"
     return (
-        f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '日期未知'}）"
-        f"｜PB-ROE 理论价 {money(valuation.get('theory_price'))} 元"
-        f"｜现价/理论价 {ratio:.2f}" if ratio is not None else
-        f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '日期未知'}）"
-        f"｜PB-ROE 理论价 —"
+        f"现价 {money(valuation.get('price'))} 元"
+        f"（{valuation.get('price_date') or '日期未知'}）{pb_text}"
     )
 
 
-def _critical_line(valuation: dict[str, Any]) -> list[str]:
-    items = (valuation.get("critical") or {}).get("items") or []
-    return [f"临界：{'；'.join(items)}"] if items else []
+def _percentile_line(valuation: dict[str, Any]) -> str:
+    return bank_history.percentile_line(
+        valuation.get("history") or {"status": "missing"},
+        low=float(valuation.get("percentile_low") or 0.0),
+        high=float(valuation.get("percentile_high") or 0.0),
+    )
 
 
 def _indicator_line(basics: dict[str, Any]) -> str:
-    """关键指标一行：市净率、股息率、不良率、拨备覆盖率、核心一级。"""
+    """关键指标一行：股息率（与分位同源）、不良率、拨备覆盖率、核心一级。"""
     indicator = basics["indicator"]
-    pb_text = f"{basics['pb']:.2f} 倍" if basics["pb"] is not None else "—"
     return (
-        f"关键指标：市净率 {pb_text}｜股息率 {pct(basics['dividend_yield'])}｜"
+        f"关键指标：股息率 {pct(basics['dividend_yield'])}｜"
         f"不良率 {indicator.get('npl_ratio') or '—'}%｜拨备覆盖率 {indicator.get('provision_coverage') or '—'}%｜"
         f"核心一级 {indicator.get('core_tier1_ratio') or '—'}%"
     )
 
 
 def _why_text(valuation: dict[str, Any]) -> str:
-    """「为什么」一行：两个条件与当前值，或无法判断的原因。"""
-    conclusion = valuation.get("conclusion")
-    if conclusion in HEADLINES:
-        return (
-            "为什么：两个条件同时满足才是候选——现价低于理论价，且市净率分位低于 "
-            f"{bank_history.LOW_PERCENTILE:.0f}%（高于 {bank_history.HIGH_PERCENTILE:.0f}% 判回避）。"
-        )
-    reasons = "；".join(valuation.get("reasons") or ["数据不足"])
-    return f"为什么：{reasons}。"
+    """「为什么」一行：只写分位这一个条件与阈值；参考倍数不参与结论。"""
+    low = float(valuation.get("percentile_low") or 0.0)
+    high = float(valuation.get("percentile_high") or 0.0)
+    return (
+        "为什么：候选＝市净率分位低于 "
+        f"{low:.0f}%；回避＝高于 {high:.0f}%；其余等待。"
+        "按 ROE 推的参考倍数市场长期不认，不参与结论。"
+    )
 
 
 def _limitation() -> str:
     return (
-        "局限：PB-ROE 只看 ROE 与账面净资产、假设两者可持续；账面坏账可能低估，"
-        "系统不替你判断这个折扣对不对；只能前向验证。"
+        "局限：分位只说明「比自己过去便宜」，不等于便宜；银行市净率长期下行，"
+        "序列越长分位越高；各家可得窗口不同，不能横向直接比较；只能前向验证。"
     )
 
 
@@ -166,19 +148,20 @@ def _source_line(valuation: dict[str, Any], status_text: str) -> str:
     )
 
 
-def _bank_number_lines(
-    service, valuation: dict[str, Any], basics: dict[str, Any], *, in_pool: bool,
-) -> list[str]:
-    """数字区：现价与理论价、关键指标、每股净资产与 ROE、理论价算式、分位、板块中位数。"""
+def _critique_lines(valuation: dict[str, Any]) -> list[str]:
+    items = (valuation.get("critical") or {}).get("items") or []
+    return [f"临界：{'；'.join(items)}"] if items else []
+
+
+def _bank_number_lines(valuation: dict[str, Any], basics: dict[str, Any]) -> list[str]:
+    """数字区：现价与市净率、关键指标、每股净资产与 ROE、分位一行、行情新鲜度。"""
     lines = [
         _price_line(valuation),
         _indicator_line(basics),
         "市净率口径：价格 ÷ 普通股每股净资产（每股净资产 =（归母净资产 − 其他权益工具）÷ 股本）。",
-        *_asset_lines(valuation, basics),
-        _theoretical_line(valuation),
+        *_asset_lines(valuation),
+        _percentile_line(valuation),
     ]
-    history = valuation.get("history") or {"status": "missing", "months": 0}
-    lines.append(bank_history.percentile_line(history))
     freshness = _freshness_line(valuation)
     if freshness:
         lines.append(f"行情新鲜度：{freshness}（距分析日超过个股同一上限，不给正式结论）")
@@ -201,7 +184,7 @@ def bank_formal_card(
     *,
     detail: bool = False,
 ) -> dict[str, Any]:
-    """银行池正式结论卡片（v3.0 待审查，不写正式账本）。"""
+    """银行池正式结论卡片（v3.0 修订 1 待审查，不写正式账本）。"""
     code = target.code
     conclusion = valuation.get("conclusion")
     status_text, policy_label = policy_texts()
@@ -214,10 +197,10 @@ def bank_formal_card(
         "",
         f"**结论：{headline}** — {reason}。",
         *([note] if note else []),
-        *_critical_line(valuation),
-        market_note(service),
+        percentile_note(valuation),
+        *_critique_lines(valuation),
         "",
-        *_bank_number_lines(service, valuation, basics, in_pool=True),
+        *_bank_number_lines(valuation, basics),
         policy_label,
         "",
         _why_text(valuation),
@@ -234,14 +217,15 @@ def bank_formal_card(
             "code": code, "conclusion": conclusion,
             "company_type": basics["company_type"], "in_bank_pool": True,
             "price": valuation.get("price"), "price_date": valuation.get("price_date"),
-            "theory_price": valuation.get("theory_price"),
-            "pb_percentile": valuation.get("pb_percentile"),
+            "pb": valuation.get("pb"), "pb_percentile": valuation.get("pb_percentile"),
+            "history_months": valuation.get("history_months"),
+            "history_end": valuation.get("history_end"),
         },
     }
 
 
 def _undetermined_card(service, code: str, basics: dict[str, Any], *, detail: bool) -> dict[str, Any]:
-    """池外或缺数的银行：只列理论价与分位，结论「无法判断」并写清原因。"""
+    """池外或缺数的银行：只列分位与报表事实，结论「无法判断」并写清原因。"""
     valuation = basics["valuation"]
     in_pool = basics["in_pool"]
     status_text, policy_label = policy_texts()
@@ -253,11 +237,10 @@ def _undetermined_card(service, code: str, basics: dict[str, Any], *, detail: bo
         "",
         f"**结论：无法判断** — {reasons}。",
         *([note] if note else []),
-        *_critical_line(valuation),
-        market_note(service),
+        *_critique_lines(valuation),
         "",
         f"是否在银行池：{'是' if in_pool else '否'}（银行池共 {len(service.pool_sets['bank'])} 家）",
-        *_bank_number_lines(service, valuation, basics, in_pool=in_pool),
+        *_bank_number_lines(valuation, basics),
         policy_label,
         "",
         _why_text(valuation),
@@ -287,11 +270,25 @@ def _pct_point(value: Any) -> str:
     return "—" if value is None else f"{float(value):.1f}%"
 
 
+def _reference_line(valuation: dict[str, Any]) -> str:
+    """详情里唯一一处理论价：按 ROE 推的参考倍数，明确不参与结论。"""
+    fair_pb = valuation.get("fair_pb")
+    theory = valuation.get("theory_price")
+    if fair_pb is None or theory is None:
+        return "参考：按 ROE 推的参考倍数算不出（ROE ≤ g 或 r ≤ g，或缺 ROE / 每股净资产），不参与结论"
+    return (
+        f"参考：按 ROE 推的参考倍数 {fair_pb:.2f} 倍（参考价 {money(theory)} 元，"
+        "市场长期不认，不参与结论）"
+    )
+
+
 def _detail_lines(basics: dict[str, Any], valuation: dict[str, Any]) -> list[str]:
-    """--detail：输入表口径、历史分位序列与结论判定的两个条件。"""
+    """--detail：输入表口径、参考倍数、分位序列与结论判定。"""
     history = valuation.get("history") or {}
     critical = (valuation.get("critical") or {}).get("items") or []
     freshness_text = _freshness_line(valuation) or f"正常（{valuation.get('price_date')}）"
+    low = float(valuation.get("percentile_low") or 0.0)
+    high = float(valuation.get("percentile_high") or 0.0)
     return [
         "",
         "【详情】",
@@ -299,16 +296,15 @@ def _detail_lines(basics: dict[str, Any], valuation: dict[str, Any]) -> list[str
         f"普通股每股净资产 {money(valuation.get('bvps'))} 元",
         f"- 股本：{scale(basics.get('shares'))}",
         f"- 最近年报加权 ROE：{pct(valuation.get('reported_roe'), 2)}（{valuation.get('roe_year')} 年）",
-        f"- r（股权成本）{pct(valuation.get('cost_of_equity'), 3)}；g {pct(valuation.get('growth'), 2)}；"
-        f"合理市净率 {valuation.get('fair_pb'):.4f}" if valuation.get("fair_pb") is not None
-        else f"- r {pct(valuation.get('cost_of_equity'), 3)}；g {pct(valuation.get('growth'), 2)}；合理市净率：PB-ROE 不适用",
+        f"- {_reference_line(valuation)}",
+        f"- r（股权成本）{pct(valuation.get('cost_of_equity'), 3)}；g {pct(valuation.get('growth'), 2)}"
+        "（只用于参考倍数）",
         f"- 市净率 {money(valuation.get('pb'))} 倍；{bank_history.window_text(history)}"
         f"{_pct_point(valuation.get('pb_percentile'))} 分位"
-        f"；股息率分位 {_pct_point(valuation.get('dy_percentile'))}（只展示）",
+        f"；股息率 {pct(valuation.get('dy'))}（{_pct_point(valuation.get('dy_percentile'))} 分位，只展示）",
         f"- 分位序列：{history.get('start') or '—'}–{history.get('end') or '—'}，"
         f"{history.get('months') or 0} 个月月末（状态 {history.get('status') or 'missing'}）",
-        f"- 结论规则：候选 = 现价 < 理论价 且 分位 < {bank_history.LOW_PERCENTILE:.0f}%；"
-        f"回避 = 现价 > 理论价 或 分位 > {bank_history.HIGH_PERCENTILE:.0f}%；其余等待",
+        f"- 结论规则：候选 = 市净率分位 < {low:.0f}%；回避 = 分位 > {high:.0f}%；其余等待",
         f"- 临界项：{'；'.join(critical) if critical else '无'}",
         f"- 行情新鲜度：{freshness_text}",
     ]
@@ -368,6 +364,5 @@ __all__ = [
     "bank_formal_card",
     "bank_pool_condition_lines",
     "is_bank",
-    "market_note",
-    "sector_median",
+    "percentile_note",
 ]

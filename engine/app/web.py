@@ -187,6 +187,7 @@ class WebApp:
             "fair_value": fair_value,
             "price_over_fair_value": _price_over_fair_value(row.get("price"), fair_value),
             "distance": row.get("distance"),
+            "pb_percentile": row.get("pb_percentile"),
             "conclusion": row.get("conclusion"),
             "conclusion_label": _label(row.get("conclusion")),
             "grade": row.get("grade"),
@@ -205,11 +206,9 @@ class WebApp:
                     self._overview_row(row, fair_value=bases.get(row["code"]))
                     for row in data.get("ranking") or []
                 ]
-                # 银行行：PB-ROE 理论价来自同一次 v3.0 估值，与终端排行同一份数。
+                # 银行行：v3.0 修订 1 只看市净率分位，理论价退出排行，不再填合理价列。
                 rows += [
-                    self._overview_row(
-                        row, bank=True, fair_value=row.get("theory")
-                    )
+                    self._overview_row(row, bank=True, fair_value=None)
                     for row in data.get("bank_ranking") or []
                 ]
                 self._overview_cache = {
@@ -229,7 +228,8 @@ class WebApp:
                     "card_markdown": result["markdown"],
                     "note": (
                         "与终端「现在有哪些候选买点」同一次评估；按类型分组，组内按距买点线排序。"
-                        "距买点线为负表示现价低于买点线。排序不代表公司质量或收益预期。"
+                        "距买点线为负表示现价低于买点线。银行行按市净率分位从低到高，"
+                        "分位只说明比自己过去便宜；排序不代表公司质量或收益预期。"
                     ),
                 }
         return self._overview_cache

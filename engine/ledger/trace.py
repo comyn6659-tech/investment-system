@@ -80,17 +80,27 @@ def snapshot_file_for(snapshot_id: str) -> Path | None:
     return None
 
 
-def bank_financial_reference() -> dict[str, Any]:
-    """银行估值输入（当前输入表与配套月末序列），两处哈希都要能复算。"""
+def bank_financial_reference(history_cutoff: str | None = None) -> dict[str, Any]:
+    """银行估值输入（当前输入表与月末序列）。
+
+    月末序列每月追加，整份文件哈希会对不上旧记录；这里只哈希记录价格月份之前的旧段，
+    并在追溯块里写出 cutoff，复算时按同一 cutoff 重算哈希。
+    """
+    from engine.valuation.bank_history import history_digest
     from engine.valuation.bank_table import current_history, current_inputs
 
     ref = _file_ref(current_inputs())
+    history = current_history()
     return {
         "kind": "bank_valuation_inputs",
         "snapshot_id": "bank-valuation-inputs:" + ref["sha256"][:16],
         "path": ref["path"],
         "sha256": ref["sha256"],
-        "files": [_file_ref(current_history())],
+        "files": [{
+            "path": _relative(history),
+            "history_cutoff": history_cutoff,
+            "sha256": history_digest(before_month=history_cutoff),
+        }],
     }
 
 
@@ -110,7 +120,7 @@ def bank_trace(
 ) -> dict[str, Any]:
     """组装银行的追溯块；只有用实时行情且找得到快照时才引用行情快照，否则用输入表价格。"""
     quote_ref = quote or (live_quote_reference(price_date) if use_live_quotes else None)
-    financial = bank_financial_reference()
+    financial = bank_financial_reference(str(price_date or "")[:7] or None)
     if quote_ref is None:
         quote_ref = {"kind": "bank_inputs_price", "snapshot_id": financial["snapshot_id"],
                      "path": financial["path"], "sha256": financial["sha256"],

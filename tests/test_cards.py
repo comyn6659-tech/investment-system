@@ -26,10 +26,11 @@ INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "�
 def test_bank_card_metrics_and_outside_pool_wording(card):
     text = card("招商银行怎么样").markdown
     for label in ("市净率", "股息率", "净资产收益率", "不良率", "拨备覆盖率", "核心一级",
-                  "PB-ROE 理论价", "现价/理论价", "市净率处于 2018 年以来（106 个月）"):
+                  "市净率 0.92 倍，处于 2018-01 以来（106 个月）20.8% 分位",
+                  "候选＝市净率处在自己 2018 年以来的低位，不等于便宜"):
         assert label in text, label
     assert "**结论：" in text and "银行专用估值政策 v3.0" in text
-    assert "市场普遍只给理论价的一半左右" in text and "便宜与否主要看历史分位" in text
+    assert "PB-ROE 理论价" not in text and "现价/理论价" not in text
     assert "银行估值复核中" not in text
     for banned in ("买点线", "三档", "悲观", "基准价值", "乐观价值", "资金成本 k"):
         assert banned not in text, banned
@@ -41,8 +42,9 @@ def test_bank_card_metrics_and_outside_pool_wording(card):
         assert "**结论：无法判断**" in outside, question
         assert "池外，不给正式结论" in outside, question
         assert "是否在银行池：否" in outside, question
-        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制", "PB-ROE 理论价"):
+        for label in ("不良率", "拨备覆盖率", "核心一级", "所有制"):
             assert label in outside, (question, label)
+        assert "PB-ROE 理论价" not in outside, question
         assert "买点线" not in outside and "三档" not in outside, question
         outside_detail = card(question, detail=True).markdown
         assert "买点线" not in outside_detail and "三档" not in outside_detail, question
@@ -177,24 +179,26 @@ def test_conclusion_note_covers_candidate_and_avoid_only():
 
 
 def test_bank_card_shows_v30_numbers_and_decision_rule(card):
-    """v3.0：银行卡片与 --detail 都给理论价、合理市净率、分位与板块中位数。"""
+    """v3.0 修订 1：首屏只写分位；理论价只在详情里作「按 ROE 推的参考倍数」。"""
     for question in ("招商银行怎么样", "平安银行怎么样"):
         text = card(question).markdown
-        assert "PB-ROE 理论价" in text and "合理市净率" in text, question
-        assert "便宜与否主要看历史分位" in text, question
-    assert "市净率处于 2018 年以来（106 个月）" in card("招商银行怎么样").markdown
+        assert "PB-ROE 理论价" not in text and "合理市净率" not in text, question
+        assert "分位只说明" in text and "比自己过去便宜" in text, question
+    assert "市净率 0.92 倍，处于 2018-01 以来（106 个月）20.8% 分位" in card("招商银行怎么样").markdown
     detail = card("招商银行怎么样", detail=True).markdown
-    assert "【详情】" in detail and "股本" in detail and "归母净资产" in detail
-    assert "结论规则：候选 = 现价 < 理论价 且 分位 < 20%" in detail
+    assert "【详情】" in detail and "股本" in detail
+    assert "按 ROE 推的参考倍数 1.94 倍（参考价 90.83 元，市场长期不认，不参与结论）" in detail
+    assert "结论规则：候选 = 市净率分位 < 20%；回避 = 分位 > 80%；其余等待" in detail
     assert "临界项：" in detail
 
 
 def test_bank_ranking_card_ranks_formal_conclusions(card):
-    """银行池排行按现价/理论价排序，只列有正式结论的银行。"""
+    """银行池排行按市净率分位从低到高，只列有正式结论的银行。"""
     text = card("银行池里谁离买点最近").markdown
     assert "**结论：银行池" in text
     assert "候选买点" in text or "没有候选买点" in text
-    assert "现价/理论价" in text and "PB-ROE 理论价" in text
+    assert "按市净率分位" in text and "PB-ROE 理论价" not in text
+    assert "现价/理论价" not in text
     assert "银行估值重做中" not in text and "报表事实" not in text
     for banned in ("买点线", "三档", "悲观价值"):
         assert banned not in text, banned
@@ -236,10 +240,10 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        # v3.0 待审查：池内银行照常算结论（候选买点/等待/回避），附理论价与分位，卡片标待审查。
+        # v3.0 修订 1 待审查：池内银行照常算结论（候选买点/等待/回避），首屏只写分位，卡片标待审查。
         assert conclusion in ("candidate_buy_point", "wait", "avoid"), (code, conclusion)
-        assert "**结论：" in text and "PB-ROE 理论价" in text, (code, text[:80])
-        assert re.search(r"市净率处于 \d{4} 年以来（\d+ 个月）", text) and "现价/理论价" in text, code
+        assert "**结论：" in text and "PB-ROE 理论价" not in text, (code, text[:80])
+        assert re.search(r"市净率 [\d.]+ 倍，处于 20\d{2}-\d{2} 以来（\d+ 个月）", text), code
         assert "银行专用估值政策 v3.0" in text and "待审查" in text, code
         assert "银行估值重做中" not in text, code
         for banned in ("买点线", "三档", "悲观价值"):

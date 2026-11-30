@@ -46,11 +46,8 @@ def _same_number(recorded: Any, recomputed: Any) -> bool:
         return recorded == recomputed
 
 
-_BANK_NUMERIC_FIELDS = (
-    "bvps", "reported_roe", "cost_of_equity", "growth", "fair_pb", "theory_price",
-    "pb", "pb_percentile",
-)
-_BANK_TEXT_FIELDS = ("report_date", "roe_year", "history_end")
+_BANK_NUMERIC_FIELDS = ("bvps", "pb", "pb_percentile", "history_months")
+_BANK_TEXT_FIELDS = ("report_date", "history_end")
 
 
 def _compare_bank(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -217,13 +214,20 @@ def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[s
             return None, "单标的快照文件哈希不一致"
         return None, None
     if kind == "bank_valuation_inputs":
+        from engine.valuation.bank_history import history_digest
+
         path = ROOT / str(financial.get("path") or "")
         if not path.exists() or policy_trace.file_sha256(path) != financial.get("sha256"):
             return None, "银行估值输入文件缺失或哈希不一致"
         for item in financial.get("files") or []:
             extra = ROOT / str(item.get("path") or "")
-            if not extra.exists() or policy_trace.file_sha256(extra) != item.get("sha256"):
-                return None, f"银行估值依赖文件缺失或哈希不一致：{item.get('path')}"
+            if not extra.exists():
+                return None, f"银行估值依赖文件缺失：{item.get('path')}"
+            if "history_cutoff" in item:
+                if history_digest(before_month=item["history_cutoff"]) != item.get("sha256"):
+                    return None, "月末序列旧段哈希不一致（已追加月份的旧段被改写）"
+            elif policy_trace.file_sha256(extra) != item.get("sha256"):
+                return None, f"银行估值依赖文件哈希不一致：{item.get('path')}"
         return None, None
     return None, f"不支持的财务引用类型：{kind}"
 
@@ -314,7 +318,7 @@ def _bank_summary(record: dict[str, Any]) -> dict[str, Any]:
         "price_date": str(valuation.get("price_date") or ""),
         "bank": bank_ledger.ledger_fields(valuation),
         "conclusion": valuation.get("conclusion"),
-        "binding_condition": BINDING_TEXT["theory_price"],
+        "binding_condition": BINDING_TEXT["percentile"],
     }
 
 

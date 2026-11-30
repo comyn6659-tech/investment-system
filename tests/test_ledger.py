@@ -213,15 +213,15 @@ def test_bank_v30_formal_record_fields_chain_and_recompute(tmp_path):
     assert row["policy_version"] == "bank-valuation-v3.0" and row["policy_digest"] == digest
     assert row["price"] == valuation["price"] and row["price_date"] == valuation["price_date"]
     assert row["conclusion"] == valuation["conclusion"] == "wait"
-    assert row["binding_condition"] == "PB-ROE 理论价" and row["values"] == {}
+    assert row["binding_condition"] == "市净率历史分位" and row["values"] == {}
     bank_fields = row["bank"]
-    for key in ("bvps", "report_date", "reported_roe", "roe_year", "cost_of_equity", "growth",
-                "fair_pb", "theory_price", "pb", "pb_percentile", "history_end", "critical"):
+    for key in ("bvps", "report_date", "pb", "pb_percentile", "history_months",
+                "history_end", "critical"):
         assert key in bank_fields, key
-    assert bank_fields["theory_price"] == valuation["theory_price"]
     assert bank_fields["pb_percentile"] == valuation["pb_percentile"]
-    assert bank_fields["report_date"] == "2026-09-30" and bank_fields["roe_year"] == 2025
-    assert bank_fields["history_end"] == "2026-10"
+    assert bank_fields["pb"] == pytest.approx(valuation["pb"])
+    assert bank_fields["report_date"] == "2026-09-30"
+    assert bank_fields["history_end"] == "2026-10" and bank_fields["history_months"] == 106
     assert bank_fields["critical"] == valuation["critical"]["items"]
     assert row["prev_hash"] == "0" * 64
     assert ledger.chain_report()["problems"] == []
@@ -231,11 +231,11 @@ def test_bank_v30_formal_record_fields_chain_and_recompute(tmp_path):
     assert result["status"] == "consistent" and result["mismatched_fields"] == []
 
     tampered = json.loads(json.dumps(row))
-    tampered["bank"]["theory_price"] = float(tampered["bank"]["theory_price"]) * 1.01
+    tampered["bank"]["pb_percentile"] = float(tampered["bank"]["pb_percentile"]) + 1.0
     tampered["record_id"] = ConclusionRecord.from_dict(tampered).record_id
     bad = recompute(tampered)
     assert bad["status"] == "inconsistent"
-    assert "bank.theory_price" in bad["mismatched_fields"]
+    assert "bank.pb_percentile" in bad["mismatched_fields"]
 
     run = subprocess.run(
         [sys.executable, "-m", "engine.app", "--recompute", row["record_id"],

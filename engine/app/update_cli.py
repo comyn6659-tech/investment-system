@@ -279,10 +279,11 @@ def bank_cycle_command(*, dry_run: bool, as_json: bool) -> int:
     return 1 if result["failures"] else 0
 
 
-BANK_REPORT_TITLE = "银行估值 v3.0 逐家结果"
+BANK_REPORT_TITLE = "银行估值 v3.0 逐家结果（修订 1：只看市净率分位）"
 BANK_REPORT_COLUMNS = (
-    "代码 名称（池内外）：现价（行情日）｜普通股每股净资产（报告期）｜ROE（年报年份）｜"
-    "合理市净率｜PB-ROE 理论价｜现价/理论价｜市净率（分位）｜股息率分位｜临界｜结论"
+    "代码 名称（池内外）：现价（行情日）｜普通股每股净资产（报告期）｜今天市净率｜"
+    "分位序列月数与截止月｜市净率分位｜股息率（分位，只展示）｜结论｜临界｜"
+    "参考（按 ROE 推的参考倍数／参考价，不参与结论）"
 )
 
 
@@ -304,7 +305,7 @@ def _point_text(value: Any) -> str:
 
 
 def _percentile_text(valuation: dict) -> str:
-    """分位写法与卡片同一口径：写实际窗口（如「2018 年以来（106 个月）」）。"""
+    """分位写法与卡片同一口径：起始年月与实际月数（如「2018-01 以来（106 个月）」）。"""
     from engine.valuation import bank_history
 
     percentile = valuation.get("pb_percentile")
@@ -314,33 +315,49 @@ def _percentile_text(valuation: dict) -> str:
     return f"{window}{float(percentile):.1f}% 分位"
 
 
+def _reference_text(valuation: dict) -> str:
+    from engine.app.formatting import money
+
+    fair_pb = valuation.get("fair_pb")
+    theory = valuation.get("theory_price")
+    if fair_pb is None or theory is None:
+        return "参考 —（按 ROE 推的倍数算不出，不参与结论）"
+    return f"参考 {fair_pb:.2f} 倍／{money(theory)} 元（不参与结论）"
+
+
+def _sequence_text(valuation: dict) -> str:
+    history = valuation.get("history") or {}
+    months = valuation.get("history_months") or 0
+    end = valuation.get("history_end") or "—"
+    start = history.get("start") or "—"
+    return f"{start}–{end}，{months} 个月"
+
+
 def _bank_report_line(valuation: dict) -> str:
-    """一家银行一行：理论价、合理市净率、分位、临界与结论。"""
+    """一家银行一行：现价、每股净资产、今天市净率、序列、分位、股息率、结论、临界、参考。"""
     from engine.app.formatting import money, pct
 
     pool = "池内" if valuation.get("in_bank_pool") else "池外"
     critical = "；".join((valuation.get("critical") or {}).get("items") or []) or "—"
-    ratio = valuation.get("price_to_theory")
-    report_date = f"（{valuation.get('report_date')}）" if valuation.get("report_date") else ""
-    percentile = _percentile_text(valuation)
+    report_date = (
+        f"（{valuation.get('report_date')}）"
+        if valuation.get("report_date") and valuation.get("bvps") is not None else ""
+    )
+    dy = valuation.get("dy")
+    dy_text = (
+        f"{pct(dy)}（{_point_text(valuation.get('dy_percentile'))} 分位，只展示）"
+        if dy is not None else "—（只展示）"
+    )
+    pb = valuation.get("pb")
+    pb_text = f"{pb:.2f} 倍" if pb is not None else "—"
     return (
         f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
         f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '—'}）｜"
         f"每股净资产 {money(valuation.get('bvps'))} 元{report_date}｜"
-        f"ROE {pct(valuation.get('reported_roe'))}（{valuation.get('roe_year') or '—'} 年报）｜"
-        f"合理市净率 {valuation['fair_pb']:.3f} 倍｜理论价 {money(valuation.get('theory_price'))} 元｜"
-        f"现价/理论价 {ratio:.2f}｜市净率 {money(valuation.get('pb'))} 倍；"
-        f"{percentile}｜股息率分位 {_point_text(valuation.get('dy_percentile'))}｜"
-        f"临界 {critical}｜结论 {_bank_report_conclusion(valuation)}"
-        if valuation.get("fair_pb") is not None and ratio is not None else
-        f"{valuation['code']} {valuation.get('name') or ''}（{pool}）："
-        f"现价 {money(valuation.get('price'))} 元（{valuation.get('price_date') or '—'}）｜"
-        f"每股净资产 {money(valuation.get('bvps'))} 元{report_date}｜"
-        f"ROE {pct(valuation.get('reported_roe'))}｜"
-        f"合理市净率 —（PB-ROE 不适用或缺数）｜理论价 —｜现价/理论价 —｜"
-        f"市净率 {money(valuation.get('pb'))} 倍；{percentile}｜"
-        f"股息率分位 {_point_text(valuation.get('dy_percentile'))}｜临界 {critical}｜"
-        f"结论 {_bank_report_conclusion(valuation)}"
+        f"今天市净率 {pb_text}｜序列 {_sequence_text(valuation)}｜"
+        f"{_percentile_text(valuation)}｜股息率 {dy_text}｜"
+        f"结论 {_bank_report_conclusion(valuation)}｜临界 {critical}｜"
+        f"{_reference_text(valuation)}"
     )
 
 
@@ -384,21 +401,16 @@ def _bank_policy_approved() -> bool:
 
 
 def _bank_report_policy_text(sample: dict) -> str:
-    """报告顶部的一行口径：状态、r、g、行情日与板块中位数。"""
+    """报告顶部的一行口径：状态、r、g 与行情日（不再写板块现价/理论价中位数）。"""
     from engine.app.formatting import pct
     from engine.valuation.bank import POLICY as BANK_POLICY
     from engine.valuation.bank import load_policy as load_bank_policy
 
     policy = load_bank_policy(BANK_POLICY)
     status = "已批准" if _bank_policy_approved() else "待独立审查"
-    median = sample.get("sector_median")
-    median_text = (
-        f"现价/理论价 中位数 {median:.2f}（{sample.get('sector_count')} 家能算出理论价）"
-        if median is not None else "现价/理论价 中位数 —（没有能算出理论价的银行）"
-    )
     return (
         f"{policy.get('policy_id')}（{status}）｜r {pct(sample.get('cost_of_equity'), 2)}｜"
-        f"g {pct(sample.get('growth'), 2)}｜{median_text}"
+        f"g {pct(sample.get('growth'), 2)}（只用于 PB-ROE 参考价）"
     )
 
 

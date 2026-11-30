@@ -31,10 +31,9 @@ _REQUIRED_COMMON = (
 _FORMAL_FIELDS = (
     "price", "price_date", "values", "grade", "margin_of_safety", "binding_condition",
 )
-# 银行 v3.0 正式记录在 `bank` 字段里存 v3.0 的输入与结果；个股记录没有这个字段。
+# 银行 v3.0 修订 1 正式记录在 `bank` 字段里存分位、市净率与结论；个股记录没有这个字段。
 _BANK_FIELDS = (
-    "bvps", "report_date", "reported_roe", "roe_year", "cost_of_equity", "growth",
-    "fair_pb", "theory_price", "pb", "pb_percentile", "history_end", "critical",
+    "bvps", "report_date", "pb", "pb_percentile", "history_months", "history_end", "critical",
 )
 
 
