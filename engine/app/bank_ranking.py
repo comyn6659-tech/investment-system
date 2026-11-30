@@ -11,7 +11,7 @@ from typing import Any
 from engine.app.bank_cards import policy_texts
 from engine.app.bank_data import bank_ownership
 from engine.app.company_type import TYPE_BANK
-from engine.app.formatting import CANDIDATE_REVIEW_NOTE, conclusion_label, money
+from engine.app.formatting import conclusion_label, conclusion_note, money
 from engine.app.plain import cycle_text
 from engine.valuation import bank_history
 from engine.valuation.bank import FORMAL_CONCLUSIONS, valuation_for as bank_valuation_for
@@ -117,9 +117,10 @@ def bank_pool_ranking(service, *, detail: bool = False) -> dict[str, Any]:
         ["", f"其余银行（按分位从低到高，共 {len(others)} 家）："]
         + [_bank_line(row) for row in others]
     ) if others else []
+    note = conclusion_note("candidate_buy_point", approved=policy_texts()[0] == "已批准")
     lines = [
         headline,
-        CANDIDATE_REVIEW_NOTE,
+        *([note] if note else []),
         "",
         *(blocks or ["银行池当前没有市净率分位低于 20% 的标的。"]),
         *other_lines,

@@ -13,6 +13,7 @@
     ./update --equity-report             # 只读：个股 v2.0 逐家结果（221 家一行）
     ./update --review [--dry-run]        # A4 复盘：账本事件 + 三池对照组，写 data/reviews/
     ./update --check                     # 账本、行情、定时任务与监测记录自检
+    ./update --rebuild-chain-anchor      # 校验通过后按当前结论账本重建链头锚点
 """
 
 from __future__ import annotations
@@ -149,6 +150,32 @@ def policy_problems() -> tuple[dict[str, dict], list[str]]:
         if payload.get("status") != "approved" or payload.get("approved") is not True:
             problems.append(f"政策文件 {filename} 不是已批准状态")
     return facts, problems
+
+
+def rebuild_chain_anchor_command(*, as_json: bool) -> int:
+    """校验账本内部链后按当前账本重写锚点；删行或改写时拒绝并列出问题。"""
+    from engine.ledger.conclusions import ConclusionLedger, ConclusionLedgerError
+
+    path = ledger_paths.write_path("equity-conclusions.jsonl")
+    ledger = ConclusionLedger(path)
+    try:
+        payload = ledger.rebuild_anchor()
+    except ConclusionLedgerError as exc:
+        print(f"拒绝重建链头锚点：{exc}")
+        return 1
+    if payload is None:
+        print("结论账本为空，没有可重建的链头锚点。")
+        return 0
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        previous = payload.get("previous_lines")
+        print(
+            f"链头锚点已重建：账本 {payload['lines']} 行"
+            + (f"（原锚点 {previous} 行）" if previous is not None else "")
+            + f"；末行哈希 {str(payload['head_hash'])[:12]}…"
+        )
+    return 0
 
 
 def check() -> int:
@@ -344,8 +371,10 @@ def _bank_report_line(valuation: dict) -> str:
         if valuation.get("report_date") and valuation.get("bvps") is not None else ""
     )
     dy = valuation.get("dy")
+    dy_month = (valuation.get("history") or {}).get("dy_month")
+    dy_cutoff = f"，分红截至 {dy_month}" if dy_month else ""
     dy_text = (
-        f"{pct(dy)}（{_point_text(valuation.get('dy_percentile'))} 分位，只展示）"
+        f"{pct(dy)}{dy_cutoff}（{_point_text(valuation.get('dy_percentile'))} 分位，只展示）"
         if dy is not None else "—（只展示）"
     )
     pb = valuation.get("pb")
@@ -419,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-network", action="store_true", help="不联网，只做本地信号与账本校验")
     parser.add_argument("--dry-run", action="store_true", help="不写账本与日志；年度重跑与扫描只列步骤")
     parser.add_argument("--check", action="store_true", help="只校验账本与定时任务完整性")
+    parser.add_argument("--rebuild-chain-anchor", action="store_true",
+                        help="校验账本后按当前账本重建链头锚点")
     parser.add_argument("--annual", action="store_true", help="年度重跑三池并追加账本")
     parser.add_argument("--rehearse", action="store_true", help="年度重跑预演：抓数据、临时快照、比较名单，不写账本")
     parser.add_argument("--scan", action="store_true", help="立即做一次红线扫描")
@@ -432,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.check:
         return check()
+    if args.rebuild_chain_anchor:
+        return rebuild_chain_anchor_command(as_json=args.json)
     if args.annual:
         return pool_runner.run_annual(dry_run=args.dry_run, rehearse=args.rehearse)
     if args.scan:

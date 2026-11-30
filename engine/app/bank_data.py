@@ -85,6 +85,7 @@ def bank_basics(service, code: str, inputs: dict | None, in_pool: bool) -> dict[
         "bvps": (valuation or {}).get("bvps") or to_float((inputs or {}).get("bvps")),
         "pb": (valuation or {}).get("pb"),
         "dividend_yield": (valuation or {}).get("dy"),
+        "dividend_as_of": ((valuation or {}).get("history") or {}).get("dy_month"),
         "indicator": indicator,
         "npl": indicator.get("npl_ratio") or bank_row.get("npl_ratio"),
         "provision": indicator.get("provision_coverage") or bank_row.get("provision_coverage"),

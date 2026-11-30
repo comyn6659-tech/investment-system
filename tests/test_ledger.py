@@ -603,3 +603,79 @@ def test_bank_v30_undetermined_after_formal_appends_reversal(tmp_path):
     assert rows[-1]["reason_codes"] == ["STALE_PRICE"]
     assert "行情过期" in rows[-1]["reason"]
     assert ledger.chain_report()["problems"] == []
+
+
+# --- §4 链头锚点重建与批准字段 ----------------------------------------------
+def test_rebuild_anchor_allows_normal_growth(tmp_path):
+    """账本比锚点多一行（正常增长）：校验内部链通过后按当前账本重写锚点。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal(snapshot="snap-1")])
+    old_anchor = ledger.anchor_path.read_text(encoding="utf-8")
+    ledger.append([_formal(snapshot="snap-2", price=99.0)])
+    ledger.anchor_path.write_text(old_anchor, encoding="utf-8")
+    assert any("最后一行" in item for item in ledger.chain_report()["problems"])
+    payload = ledger.rebuild_anchor()
+    assert payload["status"] == "rebuilt"
+    assert payload["lines"] == 2 and payload["previous_lines"] == 1
+    assert ledger.chain_report()["problems"] == []
+    assert ledger.read_anchor()["lines"] == 2
+
+
+def test_rebuild_anchor_refuses_deleted_line_or_rewrite(tmp_path):
+    """账本被删行或改写时拒绝重建，锚点保持原样。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    for index in range(3):
+        ledger.append([_formal(snapshot=f"snap-{index}", price=10.0 + index)])
+    anchor_before = ledger.anchor_path.read_text(encoding="utf-8")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="少于锚点"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    altered = dict(lines[-1] and json.loads(lines[-1]))
+    altered["price"] = 1.0
+    path.write_text("\n".join(lines[:-1] + [json.dumps(altered, ensure_ascii=False)]) + "\n",
+                    encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="最后一行哈希不同"):
+        ledger.rebuild_anchor()
+
+    path.write_text("\n".join([lines[0], lines[2]]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="校验失败"):
+        ledger.rebuild_anchor()
+
+
+def test_approval_fields_documented_are_enough(tmp_path):
+    """照文档列全的批准字段改一份临时规则，能通过加载校验（审查 3-2）。"""
+    from engine.valuation.policy import load_policy
+
+    payload = json.loads(APPROVED_POLICY.read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    payload["approval"].update({
+        "approved_by": "股东", "approved_at": "2026-12-01", "review_date": "2027-06-01",
+    })
+    path = tmp_path / "policy-approved.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    policy = load_policy(path)
+    assert policy.status == "approved" and policy.approved is True
+    assert policy.approval_label == "已批准"
+
+
+def test_daily_summary_reports_ledger_write_failure():
+    """账本写入失败：摘要写「账本写入失败 N 家：原因」，整次更新 failed（审查新 1-2）。"""
+    from engine.data.daily_update import summary_text
+
+    payload = {
+        "status": "failed", "run_at": "2026-12-01T18:30:00+08:00",
+        "steps": [{
+            "step": "conclusion_changes", "status": "failed",
+            "errors": [{"code": "600519", "error": "账本写入失败：链校验失败，拒绝写入"}],
+        }],
+    }
+    text = summary_text(payload)
+    assert "结论变化：failed" in text
+    assert "账本写入失败 1 家" in text and "链校验失败" in text

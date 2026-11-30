@@ -98,7 +98,7 @@ def position(
         return {
             "status": "missing", "months": 0, "start": None, "end": None,
             "pb": None, "pb_percentile": None, "dy": None, "dy_percentile": None,
-            "detail": "没有月末市净率序列",
+            "dy_month": None, "detail": "没有月末市净率序列",
         }
     pb = (price / bvps) if price is not None and bvps else None
     price_month = str(price_date or today_month)[:7]
@@ -125,14 +125,17 @@ def position(
     if status == "ok" and pb is not None:
         pb_percentile = _percentile([float(to_float(row["pb"])) for row in completed], pb)
     dy = dy_percentile = None
+    dy_month = None
     if status == "ok" and price:
-        dividend = next(
-            (to_float(row.get("trailing_dps")) for row in reversed(completed)
+        dividend_row = next(
+            (row for row in reversed(completed)
              if to_float(row.get("trailing_dps")) is not None),
             None,
         )
-        if dividend is not None:
+        if dividend_row is not None:
+            dividend = to_float(dividend_row.get("trailing_dps"))
             dy = dividend / float(price)
+            dy_month = str(dividend_row.get("month") or "")
             yields = [to_float(row.get("dividend_yield")) for row in completed]
             usable = [float(value) for value in yields if value is not None]
             if usable:
@@ -140,7 +143,7 @@ def position(
     return {
         "status": status, "months": months, "start": start, "end": end,
         "pb": pb, "pb_percentile": pb_percentile, "dy": dy, "dy_percentile": dy_percentile,
-        "detail": detail,
+        "dy_month": dy_month, "detail": detail,
     }
 
 
@@ -164,7 +167,8 @@ def percentile_line(item: dict[str, Any], *, low: float, high: float) -> str:
             f"（低于 {low:.0f}% 为低位、高于 {high:.0f}% 为高位）"
         )
         if dy is not None:
-            text += f"；股息率 {dy:.2%}" + (
+            cutoff = f"，分红截至 {item['dy_month']}" if item.get("dy_month") else ""
+            text += f"；股息率 {dy:.2%}{cutoff}" + (
                 f"（{dy_pct:.1f}% 分位，只展示）" if dy_pct is not None else "（只展示）"
             )
         return text

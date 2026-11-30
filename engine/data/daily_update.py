@@ -337,6 +337,69 @@ def commit_daily_data(clock: datetime) -> dict[str, Any]:
         return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
 
 
+def _step_detail(item: dict[str, Any]) -> str:
+    """单步摘要：每类步骤只写验收方要看的那几项（空值写原因）。"""
+    detail = item.get("reason") or item.get("error") or ""
+    if item["step"] == "quotes" and item.get("price_date"):
+        detail = f"价格日期 {item['price_date']}，{item.get('rows')} 行"
+        if item.get("ex_rights_error"):
+            detail += f"；除权识别失败：{item['ex_rights_error']}"
+        elif item.get("ex_rights_detected"):
+            detail += f"；识别除权 {item['ex_rights_detected']} 笔"
+    if item.get("gap_summary"):
+        detail = item["gap_summary"] + (f"；{detail}" if detail else "")
+    if item["step"] == "earnings_update":
+        snaps = item.get("snapshots") or []
+        detail = (
+            "；".join(f"{snap.get('season')} → {snap.get('snapshot_id')}" for snap in snaps)
+            or item.get("reason")
+            or ""
+        )
+        if item["status"] == "failed":
+            detail = "；".join(str(text) for text in item.get("errors") or []) or detail
+    if item["step"] == "monitoring_scan":
+        counts = item.get("counts") or {}
+        detail = (
+            f"覆盖 {counts.get('covered')}/{counts.get('members')}，"
+            f"命中 {counts.get('hit')}，未完成 {counts.get('incomplete')}"
+            if counts else item.get("reason") or ""
+        )
+    if item["step"] == "conclusion_changes":
+        if item.get("status") == "failed":
+            errors = item.get("errors") or []
+            write_errors = [
+                str(entry.get("error")) for entry in errors
+                if "账本写入失败" in str(entry.get("error"))
+            ]
+            detail = (
+                f"账本写入失败 {len(write_errors)} 家：" + "；".join(write_errors[:3])
+                if write_errors else "；".join(str(entry.get("error")) for entry in errors[:3])
+            )
+        elif item.get("changed") is not None:
+            detail = f"复核 {item.get('checked')} 家，变化 {item.get('changed')} 家"
+            starting = item.get("starting") or {}
+            written = sum(int((starting.get(kind) or {}).get("written") or 0)
+                          for kind in ("equity", "bank"))
+            if written:
+                detail += f"，规则切换起点记录 {written} 条"
+        else:
+            detail = item.get("reason") or ""
+    if item["step"] == BANK_HISTORY_STEP:
+        detail = (
+            f"{item.get('month')} 追加 {item.get('rows_written', 0)} 行，"
+            f"缺收盘价 {item.get('rows_without_price', 0)} 行"
+            if item["status"] == "ok" else item.get("error") or ""
+        )
+    if item["step"] == BANK_CYCLE_STEP:
+        detail = (
+            f"新增 {item.get('rows_added', 0)} 行，表内 {item.get('rows_total', 0)} 行"
+            if item["status"] == "ok" else item.get("error") or item.get("reason") or ""
+        )
+        if item.get("failures"):
+            detail += f"；{len(item['failures'])} 家取数失败"
+    return detail
+
+
 def summary_text(payload: dict[str, Any]) -> str:
     labels = {
         "quotes": "全市场行情",
@@ -349,60 +412,7 @@ def summary_text(payload: dict[str, Any]) -> str:
     lines = [f"前向更新：{payload['status']}（{payload['run_at']}）"]
     for item in payload["steps"]:
         label = labels.get(item["step"], item["step"])
-        detail = item.get("reason") or item.get("error") or ""
-        if item["step"] == "quotes" and item.get("price_date"):
-            detail = f"价格日期 {item['price_date']}，{item.get('rows')} 行"
-            if item.get("ex_rights_error"):
-                detail += f"；除权识别失败：{item['ex_rights_error']}"
-            elif item.get("ex_rights_detected"):
-                detail += f"；识别除权 {item['ex_rights_detected']} 笔"
-        if item.get("gap_summary"):
-            detail = item["gap_summary"] + (f"；{detail}" if detail else "")
-        if item["step"] == "earnings_update":
-            snaps = item.get("snapshots") or []
-            detail = (
-                "；".join(f"{snap.get('season')} → {snap.get('snapshot_id')}" for snap in snaps)
-                or item.get("reason")
-                or ""
-            )
-            if item["status"] == "failed":
-                errors = [str(text) for text in item.get("errors") or [] if text]
-                detail = "；".join(errors) or item.get("error") or detail
-        if item["step"] == "monitoring_scan":
-            counts = item.get("counts") or {}
-            if counts:
-                detail = (
-                    f"覆盖 {counts.get('covered')}/{counts.get('members')}，"
-                    f"命中 {counts.get('hit')}，未完成 {counts.get('incomplete')}"
-                )
-            else:
-                detail = item.get("reason") or ""
-        if item["step"] == "conclusion_changes":
-            if item.get("changed") is not None:
-                detail = f"复核 {item.get('checked')} 家，变化 {item.get('changed')} 家"
-                starting = item.get("starting") or {}
-                written = sum(int((starting.get(kind) or {}).get("written") or 0)
-                              for kind in ("equity", "bank"))
-                if written:
-                    detail += f"，规则切换起点记录 {written} 条"
-            else:
-                detail = item.get("reason") or ""
-        if item["step"] == BANK_HISTORY_STEP:
-            detail = (
-                f"{item.get('month')} 追加 {item.get('rows_written', 0)} 行，"
-                f"缺收盘价 {item.get('rows_without_price', 0)} 行"
-                if item["status"] == "ok"
-                else item.get("error") or ""
-            )
-        if item["step"] == BANK_CYCLE_STEP:
-            detail = (
-                f"新增 {item.get('rows_added', 0)} 行，表内 {item.get('rows_total', 0)} 行"
-                if item["status"] == "ok"
-                else item.get("error") or item.get("reason") or ""
-            )
-            if item.get("failures"):
-                detail += f"；{len(item['failures'])} 家取数失败"
-        lines.append(f"- {label}：{item['status']} {detail}".rstrip())
+        lines.append(f"- {label}：{item['status']} {_step_detail(item)}".rstrip())
     commit = payload.get("data_commit")
     if commit:
         detail = commit.get("message") or commit.get("reason") or ""

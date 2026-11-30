@@ -171,7 +171,7 @@ def _start_batch(
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, int]]:
     """写一类规则的起点记录；返回（相对旧记录的结论变化、错误、计数）。"""
     records = []
-    baseline: list[dict[str, Any]] = []
+    baseline_candidates: list[dict[str, Any]] = []
     errors: list[str] = []
     for code in sorted(codes):
         try:
@@ -219,19 +219,22 @@ def _start_batch(
             continue
         old = (previous.get(code) or {}).get("conclusion")
         if old and old != new:
-            baseline.append({"code": code, "name": name, "old": str(old), "new": new,
-                             "baseline": True})
+            baseline_candidates.append({"code": code, "name": name, "old": str(old),
+                                        "new": new, "baseline": True})
     counts = {"objects": len(codes), "written": 0, "undetermined": 0}
     counts["undetermined"] = sum(1 for record in records if record.conclusion == "undetermined")
+    baseline: list[dict[str, Any]] = []
     if records:
         if dry_run:
             counts["written"] = len(records)
+            baseline = baseline_candidates
         else:
             problem = _append_records(records, ledger_path)
             if problem:
-                errors.append(f"{kind}: 起点记录写入失败：{problem}")
+                errors.append(f"账本写入失败（{kind} 起点记录）：{problem}")
             else:
                 counts["written"] = len(records)
+                baseline = baseline_candidates
     return baseline, errors, counts
 
 
@@ -366,9 +369,9 @@ def _recheck_one(
         try:
             outcome = write()
         except Exception as exc:  # noqa: BLE001 - 单家写账本失败不阻断其他家
-            return None, f"{type(exc).__name__}: {exc}"
+            return None, f"账本写入失败：{type(exc).__name__}: {exc}"
     if outcome is not None and outcome.get("status") in ("error", "conflict"):
-        return None, str(outcome.get("detail") or outcome)
+        return None, f"账本写入失败：{outcome.get('detail') or outcome}"
     if outcome is None or (old is not None and old == new):
         return None, None
     if old is None:
@@ -468,8 +471,25 @@ def refresh_conclusions(
 
             store = default_store()
         added_changes = store.append_changes(entries, now=clock)
+    return _result_payload(
+        errors=errors, changes=changes, baseline=baseline, dry_run=dry_run, checked=checked,
+        starting=starting, coverage=coverage, skipped_banks=skipped_banks,
+        skipped_equity=skipped_equity, bank_formal=bank_formal, equity_formal=equity_formal,
+        added_changes=added_changes, notifications=notifications,
+    )
+
+
+def _result_payload(
+    *, errors: list[dict[str, Any]], changes: list[dict[str, Any]],
+    baseline: list[dict[str, Any]], dry_run: bool, checked: int,
+    starting: dict[str, dict[str, int]], coverage: dict[str, set[str]],
+    skipped_banks: list[str], skipped_equity: list[str], bank_formal: bool,
+    equity_formal: bool, added_changes: list[str], notifications: list[Any],
+) -> dict[str, Any]:
+    """每日复核的返回结构：状态 failed 优先于 changed/unchanged（审查新 1-2）。"""
+    status = "failed" if errors else ("changed" if changes or baseline else "unchanged")
     return {
-        "status": "changed" if changes or baseline else "unchanged",
+        "status": status,
         "dry_run": dry_run,
         "checked": checked,
         "changed": len(changes),

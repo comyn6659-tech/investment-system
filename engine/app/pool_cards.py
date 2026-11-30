@@ -9,8 +9,8 @@ from engine.app.bank_ranking import bank_pool_ranking, bank_ranking_rows
 from engine.app.cards import out_of_scope_card
 from engine.app.company_type import classify as classify_company_type
 from engine.app.formatting import (
-    CANDIDATE_REVIEW_NOTE,
     POOL_LABELS,
+    conclusion_note,
     financial_period_text,
     money,
     pct,
@@ -129,11 +129,15 @@ def ranking(service, intent: Intent, *, detail: bool = False) -> dict[str, Any]:
     price_dates = sorted({row["price_date"] for row in rows if row["price_date"]})
     data_date = price_dates[-1] if price_dates else service.analysis_date.isoformat()
     blocks = candidate_section(candidates, render=_candidate_render)
+    note = conclusion_note(
+        "candidate_buy_point",
+        approved=service.policy.status == "approved" and service.policy.approved,
+    )
     lines = [
         _candidate_title(len(candidates))
         + f" — 基于 {data_date} 行情，对{POOL_TEXT.get(pool, POOL_TEXT['all'])} {len(codes)} 家重算；"
         "只列状态完整、等级 A/B 的正式结论。",
-        CANDIDATE_REVIEW_NOTE,
+        *([note] if note else []),
         "",
     ]
     lines += blocks or ["当前没有现价不高于买点线的标的。"]

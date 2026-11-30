@@ -415,6 +415,12 @@ class ConclusionLedger:
                 return line
         return ""
 
+    def rebuild_anchor(self) -> dict[str, Any] | None:
+        """先校验账本内部，再按当前账本重写锚点；删行/改写时拒绝（实现见 chain.py）。"""
+        from engine.ledger.chain import rebuild_anchor
+
+        return rebuild_anchor(self)
+
     def check(self) -> list[str]:
         problems: list[str] = []
         try:
@@ -472,125 +478,15 @@ class ConclusionLedger:
         problems.extend(self.check_chain())
         return problems
 
-    def chain_report(self) -> dict[str, Any]:
-        """校验旧段总哈希、新段链与链头锚点；返回统计与问题清单（供 --check 输出）。"""
-        lines = self._line_texts()
-        report: dict[str, Any] = {"chained": 0, "total": len(lines), "legacy_lines": 0, "problems": []}
-        problems: list[str] = report["problems"]
-        anchor: dict[str, Any] | None = None
-        try:
-            anchor = self.read_anchor()
-        except ConclusionLedgerError as exc:
-            problems.append(str(exc))
-        if not lines:
-            if anchor is not None:
-                problems.append(
-                    f"账本已空，但链头锚点记录 {anchor.get('lines')} 行：账本被整份删除"
-                )
-            return report
-        parsed: list[tuple[int, str, dict[str, Any] | None]] = []
-        for number, line in enumerate(lines, start=1):
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                data = None  # load() 已报格式错误
-            parsed.append((number, line, data if isinstance(data, dict) else None))
-        chained_start = next(
-            (number for number, _line, data in parsed
-             if data is not None and PREV_HASH_FIELD in data),
-            None,
-        )
-        sealed_count = len(lines) if chained_start is None else chained_start - 1
-        report["legacy_lines"] = sealed_count
-        report["chained"] = len(lines) - sealed_count
-        self._check_seal(parsed, chained_start, sealed_count, problems)
-        self._check_prev_hash(parsed, chained_start, problems)
-        self._check_anchor(anchor, lines, problems)
-        return report
+    def chain_report(self, *, include_anchor: bool = True) -> dict[str, Any]:
+        """校验旧段总哈希、新段链与链头锚点（实现见 chain.py）。"""
+        from engine.ledger.chain import chain_report
 
-    def _check_seal(
-        self, parsed: list[tuple[int, str, dict[str, Any] | None]],
-        chained_start: int | None, sealed_count: int, problems: list[str],
-    ) -> None:
-        """旧段：总哈希与行数写在第一条上链记录里；没有上链记录时与链头锚点比。"""
-        sealed_texts = [line for _number, line, _data in parsed[:sealed_count]]
-        digest = lines_digest(sealed_texts)
-        if chained_start is None:
-            self._check_anchor_seal(sealed_texts, problems)
-            return
-        head = parsed[chained_start - 1][2] or {}
-        declared_hash = head.get(LEGACY_HASH_FIELD)
-        declared_count = head.get(LEGACY_LINES_FIELD)
-        if declared_hash is None or declared_count is None:
-            if sealed_count:
-                problems.append(
-                    f"第 {chained_start} 行是第一条上链记录，但缺 legacy_hash / legacy_lines："
-                    "旧段无法校验"
-                )
-            return
-        if int(declared_count) != sealed_count:
-            problems.append(
-                f"旧段行数不一致：记录声明 {declared_count} 行，实际 {sealed_count} 行（删行或改行）"
-            )
-        if declared_hash != digest:
-            problems.append("旧段总哈希与记录声明不一致（删行或改行）")
-
-    def _check_prev_hash(
-        self, parsed: list[tuple[int, str, dict[str, Any] | None]],
-        chained_start: int | None, problems: list[str],
-    ) -> None:
-        """新段：每条带 prev_hash 的行必须等于上一行原文的哈希，且上链后每行都要有。"""
-        if chained_start is None:
-            return
-        previous = parsed[chained_start - 2][1] if chained_start >= 2 else ""
-        for number, line, data in parsed[chained_start - 1:]:
-            if data is not None:
-                declared = data.get(PREV_HASH_FIELD)
-                if declared is None:
-                    problems.append(f"第 {number} 行缺 prev_hash：上链后不允许插入无链行")
-                elif declared != line_hash(previous):
-                    problems.append(
-                        f"第 {number} 行 prev_hash 与上一行内容哈希不一致："
-                        f"声明 {str(declared)[:12]}…，实际 {line_hash(previous)[:12]}…（删行或改行）"
-                    )
-            previous = line
-
-    def _check_anchor_seal(self, sealed_texts: list[str], problems: list[str]) -> None:
-        """还没有上链记录时，旧段总哈希与行数只能与链头锚点比。"""
-        try:
-            anchor = self.read_anchor()
-        except ConclusionLedgerError:
-            return  # 锚点格式问题已由 chain_report 报出
-        if anchor is None or "legacy_hash" not in anchor:
-            return
-        if int(anchor["legacy_lines"]) != len(sealed_texts):
-            problems.append(
-                f"旧段行数不一致：链头锚点记录 {anchor['legacy_lines']} 行，"
-                f"实际 {len(sealed_texts)} 行（删行或改行）"
-            )
-        if str(anchor["legacy_hash"]) != lines_digest(sealed_texts):
-            problems.append("旧段总哈希与链头锚点不一致（删行或改行）")
-
-    def _check_anchor(
-        self, anchor: dict[str, Any] | None, lines: list[str], problems: list[str],
-    ) -> None:
-        """链头锚点：总行数与最后一行哈希；对不上即最后一行被删或被改写。"""
-        if anchor is None:
-            problems.append(
-                f"缺链头锚点 {self.anchor_path.name}：无法证明最后一行没被删除"
-            )
-            return
-        if int(anchor["lines"]) != len(lines):
-            problems.append(
-                f"链头锚点记录 {anchor['lines']} 行，实际 {len(lines)} 行（最后一行被删或追加未记账）"
-            )
-        if str(anchor["head_hash"]) != line_hash(lines[-1]):
-            problems.append("链头锚点的最后一行哈希与实际不一致（最后一行被改写成删行后重写）")
+        return chain_report(self, include_anchor=include_anchor)
 
     def check_chain(self) -> list[str]:
         """兼容旧调用的链校验：返回同一份问题清单。"""
         return self.chain_report()["problems"]
-
 
 __all__ = [
     "CHAIN_ANCHOR_SUFFIX", "CHAIN_SCHEMA_VERSION", "ConclusionConflict", "ConclusionLedger",

@@ -108,10 +108,13 @@ def _percentile_line(valuation: dict[str, Any]) -> str:
 
 
 def _indicator_line(basics: dict[str, Any]) -> str:
-    """关键指标一行：股息率（与分位同源）、不良率、拨备覆盖率、核心一级。"""
+    """关键指标一行：股息率（与分位同源，写分红截至月）、不良率、拨备覆盖率、核心一级。"""
     indicator = basics["indicator"]
+    cutoff = (
+        f"（分红截至 {basics['dividend_as_of']}）" if basics.get("dividend_as_of") else ""
+    )
     return (
-        f"关键指标：股息率 {pct(basics['dividend_yield'])}｜"
+        f"关键指标：股息率 {pct(basics['dividend_yield'])}{cutoff}｜"
         f"不良率 {indicator.get('npl_ratio') or '—'}%｜拨备覆盖率 {indicator.get('provision_coverage') or '—'}%｜"
         f"核心一级 {indicator.get('core_tier1_ratio') or '—'}%"
     )

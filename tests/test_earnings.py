@@ -676,7 +676,9 @@ def test_append_refused_when_ledger_chain_broken(tmp_path, monkeypatch):
     answers["600519"] = "avoid"
     result = refresh(2)
     assert ledger_path.read_text(encoding="utf-8") == before, "链坏了还写入了新行"
+    assert result["status"] == "failed"
     assert any("链校验失败" in str(item.get("error")) for item in result["errors"]), result
+    assert result["changed"] == 0 and result["baseline_changed"] == 0, "账本没写成却记了变动"
 
 
 # --- §1 最近 12 个月：抓本期同时抓去年同期（一季报、半年报） -----------------
