@@ -502,7 +502,7 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
             ignored = subprocess.run(["git", "check-ignore", "-q", str(path)], cwd=project_root)
             assert ignored.returncode == 1, f"{path} 被 git 忽略"
 
-# --- §2 送转除权识别与股本日期 -----------------------------------------------
+# --- §1 除权只认交易所名称标记（T19-补） --------------------------------------
 def _write_live_snapshot(live: Path, price_date: str, rows: list[dict]) -> None:
     from engine.data.quote_payload import live_payload
 
@@ -517,56 +517,83 @@ def _write_live_snapshot(live: Path, price_date: str, rows: list[dict]) -> None:
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
-def test_ex_rights_detection_uses_recorded_close_and_appends(tmp_path, monkeypatch):
-    """10 转 2：昨收 ÷ 系统上一交易日收盘 − 1 超过容差 → 记一笔除权。"""
+def test_ex_rights_detection_uses_name_mark_and_appends(tmp_path):
+    """名称 XR / DR 开头才记除权；XD 只分红不记，按价差猜也会误记（T19-补 第 1 条）。"""
     from engine.data import ex_rights
 
-    live = tmp_path / "live"
-    _write_live_snapshot(live, "2026-11-16", [
-        {"code": "600519", "name": "贵州茅台", "price": 12.0, "price_date": "2026-11-16",
-         "previous_close": 12.0},
-    ])
-    monkeypatch.setattr(ex_rights, "LIVE_DIR", live)
     path = tmp_path / "ex-rights.jsonl"
-    rows = [{"code": "600519", "name": "贵州茅台", "price": 10.0,
-             "price_date": "2026-11-17", "previous_close": 10.0}]
+    rows = [
+        {"code": "600519", "name": "XR贵州茅台", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 12.0},
+        {"code": "000001", "name": "DR平安银行", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
+        {"code": "601398", "name": "XD工商银行", "price": 9.0,
+         "price_date": "2026-11-17", "previous_close": 9.5},
+        {"code": "600036", "name": "招商银行", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
+    ]
     count = ex_rights.detect_and_append(
-        rows, price_date="2026-11-17", tolerance=0.01, path=path,
+        rows, price_date="2026-11-17", path=path,
         now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ),
     )
-    assert count == 1
-    record = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
-    assert record["code"] == "600519" and record["date"] == "2026-11-17"
-    assert record["difference"] == pytest.approx(-1.0 / 6.0, abs=1e-6)
-    # 同一股票同一日期重复识别不重复记。
-    assert ex_rights.detect_and_append(
-        rows, price_date="2026-11-17", tolerance=0.01, path=path) == 0
+    assert count == 2
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert {(row["code"], row["date"]) for row in records} == {
+        ("600519", "2026-11-17"), ("000001", "2026-11-17")}
+    assert records[0]["name"] == "XR贵州茅台"
+    assert "tolerance" not in records[0] and "difference" not in records[0]
+    # 同一股票同一日期重复识别不重复记；XD 不记。
+    assert ex_rights.detect_and_append(rows, price_date="2026-11-17", path=path) == 0
+    assert ex_rights.latest_date("601398", path=path) is None
     assert ex_rights.share_stale("600519", "2026-06-30", path=path) == "2026-11-17"
     assert ex_rights.share_stale("600519", "2026-12-31", path=path) is None
 
 
-def test_ex_rights_ignores_untrusted_1113_and_small_moves(tmp_path, monkeypatch):
-    """11-13 那份行情不是收盘价：跳过它；1% 以内的波动不算除权。"""
+def test_quotes_refresh_returns_ex_rights_records_for_shares_step(tmp_path, monkeypatch):
+    """行情刷新把识别到的除权记录带在结果里，供每日更新重抓股本（T19-补 第 2 条）。"""
     from engine.data import ex_rights
 
     live = tmp_path / "live"
-    _write_live_snapshot(live, "2026-11-13", [
-        {"code": "600519", "price": 12.0, "price_date": "2026-11-13", "previous_close": 12.0},
+    _write_live_snapshot(live, "2026-11-17", [
+        {"code": "600519", "name": "XR贵州茅台", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
     ])
-    monkeypatch.setattr(ex_rights, "LIVE_DIR", live)
     path = tmp_path / "ex-rights.jsonl"
-    skipped = ex_rights.detect(
-        [{"code": "600519", "name": "贵州茅台", "price": 10.0,
-          "price_date": "2026-11-16", "previous_close": 10.0}],
-        price_date="2026-11-16", tolerance=0.01,
+    monkeypatch.setattr(quotes, "LIVE_DIR", live)
+    monkeypatch.setattr(ex_rights, "EX_RIGHTS_PATH", path)
+    result = ex_rights.annotate_result(
+        {"status": "appended"}, now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ),
+        latest=quotes.latest_snapshot,
     )
-    assert skipped == [] and not path.exists()
-    _write_live_snapshot(live, "2026-11-16", [
-        {"code": "600519", "price": 10.0, "price_date": "2026-11-16", "previous_close": 10.0},
-    ])
-    small = ex_rights.detect(
-        [{"code": "600519", "name": "贵州茅台", "price": 10.05,
-          "price_date": "2026-11-17", "previous_close": 10.05}],
-        price_date="2026-11-17", tolerance=0.01,
+    assert result["ex_rights_detected"] == 1
+    assert result["ex_rights_records"][0]["code"] == "600519"
+    assert ex_rights.latest_date("600519", path=path) == "2026-11-17"
+
+
+def test_update_full_refetches_shares_for_new_ex_rights(tmp_path, monkeypatch):
+    """完整更新在行情之后跑「除权重抓股本」一步，轻量更新不跑（T19-补 第 2 条）。"""
+    from engine.monitor import shares_refresh
+
+    monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
+    monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
+    seen: dict = {}
+
+    def fake_refresh(records, **kwargs):
+        seen["records"] = list(records)
+        return {"status": "ok", "codes": ["600519"], "updated": 1, "bank_codes": []}
+
+    monkeypatch.setattr(shares_refresh, "refresh_ex_rights_shares", fake_refresh)
+    monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {
+        "status": "appended", "price_date": "2026-11-17", "rows": 10,
+        "ex_rights_records": [{"code": "600519", "date": "2026-11-17", "name": "XR贵州茅台"}],
+    })
+    payload = update.run(now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ), commit_data=False)
+    steps = {item["step"]: item for item in payload["steps"]}
+    assert steps["ex_rights_shares"]["status"] == "ok"
+    assert seen["records"][0]["code"] == "600519"
+
+    seen.clear()
+    light = update.run(
+        now=datetime(2026, 11, 17, 19, 0, tzinfo=TZ), light=True, commit_data=False,
     )
-    assert small == []
+    assert [item["step"] for item in light["steps"]] == ["quotes"] and seen == {}

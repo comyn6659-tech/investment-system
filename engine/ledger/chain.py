@@ -141,12 +141,28 @@ def chain_report(ledger: Any, *, include_anchor: bool = True) -> dict[str, Any]:
     return report
 
 
+def _check_anchor_prefix(anchor: dict[str, Any], lines: list[str]) -> None:
+    """锚点记的前 N 行必须与账本前 N 行一致；多出来的未上链旧行算正常增长。"""
+    sealed_lines = int(anchor.get("legacy_lines") or 0)
+    sealed_hash = str(anchor.get("legacy_hash") or "")
+    if not sealed_hash:
+        return
+    if len(lines) < sealed_lines:
+        raise ConclusionLedgerError(
+            f"账本 {len(lines)} 行少于锚点记录的旧段 {sealed_lines} 行：删行，拒绝重建"
+        )
+    if lines_digest(lines[:sealed_lines]) != sealed_hash:
+        raise ConclusionLedgerError(
+            f"旧段前 {sealed_lines} 行总哈希与链头锚点不一致：删行或改行，拒绝重建"
+        )
+
+
 def rebuild_anchor(ledger: Any) -> dict[str, Any] | None:
     """先按现有规则校验账本（旧段逐行、新段链），通过后按当前账本重写锚点。
 
-    账本比锚点少（删行）、行数相同但最后一行哈希不同（改写）时拒绝重建；
-    账本比锚点多（正常增长，例如合并后 179 行账本配 178 行锚点）才重建。
-    空账本已有锚点时也拒绝（整份删除）。
+    账本比锚点少（删行）、锚点所记前 N 行对不上（删行或改行）时拒绝重建；
+    锚点记的前 N 行一致、后面多出的未上链旧行算正常增长（合并时 179 行账本配
+    178 行锚点），重建成功。空账本已有锚点时也拒绝（整份删除）。
     """
     lines = ledger._line_texts()
     anchor = ledger.read_anchor()
@@ -168,8 +184,7 @@ def rebuild_anchor(ledger: Any) -> dict[str, Any] | None:
             )
         if len(lines) == previous and str(anchor["head_hash"]) != line_hash(lines[-1]):
             raise ConclusionLedgerError("账本行数与锚点相同但最后一行哈希不同：改写，拒绝重建")
-        if report["chained"] == 0 and str(anchor.get("legacy_hash") or "") != lines_digest(lines):
-            raise ConclusionLedgerError("旧段总哈希与链头锚点不一致：删行或改行，拒绝重建")
+        _check_anchor_prefix(anchor, lines)
     payload = ledger.write_anchor()
     return {
         "status": "rebuilt", "lines": len(lines), "previous_lines": previous,

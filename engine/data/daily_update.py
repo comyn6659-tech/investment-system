@@ -202,25 +202,37 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     return steps
 
 
-def _ex_rights_tolerance() -> float:
-    """除权识别容差只从个股规则文件读。"""
-    from engine.data.ex_rights import policy_tolerance
+def _shares_step(
+    clock: datetime, quotes_step: dict[str, Any], *, dry_run: bool
+) -> dict[str, Any]:
+    """除权当天重抓股本；行情没刷新或识别失败时如实跳过，不重抓。"""
+    records = quotes_step.get("ex_rights_records") or []
+    if quotes_step.get("status") == "failed":
+        return {"step": "ex_rights_shares", "status": "skipped", "reason": "行情刷新失败，未识别除权"}
+    if quotes_step.get("ex_rights_error"):
+        return {
+            "step": "ex_rights_shares", "status": "skipped",
+            "reason": f"除权识别失败：{quotes_step['ex_rights_error']}",
+        }
 
-    return policy_tolerance()
+    def run() -> dict[str, Any]:
+        from engine.monitor.shares_refresh import refresh_ex_rights_shares
+
+        return refresh_ex_rights_shares(records, now=clock, dry_run=dry_run)
+
+    return _step("ex_rights_shares", run)
 
 
 def _run_steps(
     clock: datetime, *, skip_network: bool, dry_run: bool, light: bool
 ) -> list[dict[str, Any]]:
-    """本次要跑的步骤：完整刷新含监测，轻量只做行情。"""
-    tolerance = _ex_rights_tolerance()
-    steps = [_step(
-        "quotes",
-        lambda: quotes.refresh(
-            now=clock, skip_network=skip_network, ex_rights_tolerance=tolerance,
-        ),
-    )]
+    """本次要跑的步骤：完整刷新含除权重抓股本与监测，轻量只做行情。"""
+    quotes_step = _step(
+        "quotes", lambda: quotes.refresh(now=clock, skip_network=skip_network),
+    )
+    steps = [quotes_step]
     if not light and not skip_network:
+        steps.append(_shares_step(clock, quotes_step, dry_run=dry_run))
         steps.extend(run_monitoring(clock, dry_run=dry_run))
     return steps
 
@@ -348,6 +360,20 @@ def _step_detail(item: dict[str, Any]) -> str:
             detail += f"；识别除权 {item['ex_rights_detected']} 笔"
     if item.get("gap_summary"):
         detail = item["gap_summary"] + (f"；{detail}" if detail else "")
+    if item["step"] == "ex_rights_shares" and item["status"] != "skipped":
+        if item["status"] == "failed":
+            detail = item.get("error") or ""
+        else:
+            detail = f"重抓 {len(item.get('codes') or [])} 家：" + "、".join(item.get("codes") or [])
+            if item.get("bank_codes"):
+                detail += f"（银行输入表 {len(item['bank_codes'])} 家）"
+            if item.get("failures"):
+                detail += "；取不到：" + "；".join(
+                    f"{entry.get('code') or '银行输入表'} {entry.get('reason')}"
+                    for entry in item["failures"][:3]
+                )
+            if item.get("updated") == 0 and item.get("codes"):
+                detail += "（重复识别，未再追加）"
     if item["step"] == "earnings_update":
         snaps = item.get("snapshots") or []
         detail = (
@@ -403,6 +429,7 @@ def _step_detail(item: dict[str, Any]) -> str:
 def summary_text(payload: dict[str, Any]) -> str:
     labels = {
         "quotes": "全市场行情",
+        "ex_rights_shares": "除权重抓股本",
         "earnings_update": "财报季批量快照",
         "monitoring_scan": "红线周度扫描",
         "conclusion_changes": "结论变化",

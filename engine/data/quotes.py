@@ -521,24 +521,21 @@ def _live_snapshot_result(
     }
 
 
-def refresh(
-    *, now: datetime | None = None, skip_network: bool = False,
-    ex_rights_tolerance: float | None = None,
-) -> dict[str, Any]:
+def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[str, Any]:
     """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。
 
-    `ex_rights_tolerance` 由调用方从规则文件读入；为空时不做除权识别（测试与只读调用）。
+    每次刷新后按行情名称的交易所标记识别送转除权（XR / DR），结果写进步骤结果。
     """
     clock = clock_now(default=now)
+
+    def finish(result: dict[str, Any]) -> dict[str, Any]:
+        return ex_rights.annotate_result(result, now=clock, latest=latest_snapshot)
+
     manifest = _load_manifest()
     missing = gap_dates(now=clock, manifest=manifest)
     base = _refresh_base(missing, latest_snapshot())
     if skip_network:
-        return ex_rights.annotate_result(
-            _skipped_result(base, [day.isoformat() for day in missing]),
-            tolerance=ex_rights_tolerance, now=clock,
-            latest=latest_snapshot, live_dir=LIVE_DIR,
-        )
+        return finish(_skipped_result(base, [day.isoformat() for day in missing]))
 
     filled: list[str] = []
     unfilled: list[dict[str, str]] = []
@@ -548,29 +545,15 @@ def refresh(
                 _backfill_env(), clock, missing, manifest
             )
         except Exception as exc:  # noqa: BLE001 - 核对失败等要如实记，不写任何文件
-            return ex_rights.annotate_result(
-                _backfill_failed(base, missing, exc), tolerance=ex_rights_tolerance,
-                now=clock, latest=latest_snapshot, live_dir=LIVE_DIR,
-            )
+            return finish(_backfill_failed(base, missing, exc))
         base = _backfill_base(base, filled=filled, unfilled=unfilled)
         if unfilled:
-            return ex_rights.annotate_result(
-                _unfilled_result(base, unfilled), tolerance=ex_rights_tolerance,
-                now=clock, latest=latest_snapshot, live_dir=LIVE_DIR,
-            )
+            return finish(_unfilled_result(base, unfilled))
 
     latest = latest_snapshot()
     if latest is not None and latest["price_date"] >= expected_price_date(clock):
-        return ex_rights.annotate_result(
-            _covered_result(base, latest, filled=filled, unfilled=unfilled),
-            tolerance=ex_rights_tolerance, now=clock,
-            latest=latest_snapshot, live_dir=LIVE_DIR,
-        )
-    return ex_rights.annotate_result(
-        _live_snapshot_result(clock, manifest, base, filled=filled, unfilled=unfilled),
-        tolerance=ex_rights_tolerance, now=clock,
-        latest=latest_snapshot, live_dir=LIVE_DIR,
-    )
+        return finish(_covered_result(base, latest, filled=filled, unfilled=unfilled))
+    return finish(_live_snapshot_result(clock, manifest, base, filled=filled, unfilled=unfilled))
 
 
 __all__ = [

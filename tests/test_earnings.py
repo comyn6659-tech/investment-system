@@ -848,3 +848,135 @@ def test_earnings_refreshes_shares_and_share_date(tmp_path):
     assert store.share_date_for("600519") == "2027-03-31"
     manifest = json.loads((build.directory / "manifest.json").read_text(encoding="utf-8"))
     assert sum(1 for entry in manifest["tables"] if entry["file"] == "shares.csv.gz") == 1
+
+
+# --- T19-补：XR / DR 当天重抓股本，估值照常；取不到才无法判断 ------------------
+def _ex_rights_rows(day: str = "2026-11-16") -> list[dict]:
+    return [{"code": "600519", "name": "XR贵州茅台", "price": 10.0,
+             "price_date": day, "previous_close": 10.0}]
+
+
+def _patch_batch_trace(monkeypatch):
+    import engine.valuation.equity as equity_module
+
+    monkeypatch.setattr(equity_module.policy_trace, "batch_reference", lambda batch: {
+        "kind": "batch_snapshot", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
+        "path": "data/pool-valuation/test", "manifest_sha256": "0" * 64})
+    monkeypatch.setattr(equity_module.policy_trace, "batch_price_reference", lambda batch: {
+        "kind": "batch_price", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
+        "price_date": "2026-11-13", "path": "data/pool-valuation/price.csv.gz",
+        "sha256": "0" * 64})
+
+
+def test_ex_rights_refetch_updates_shares_so_valuation_continues(tmp_path, monkeypatch):
+    """XR 开头 → 当天重抓股本 → 个股用新股本与股本日期正常估值（T19-补 第 2 条）。"""
+    from engine.data import ex_rights, live_shares
+    from engine.monitor.shares_refresh import refresh_ex_rights_shares
+    from engine.valuation.equity import evaluate_equity
+
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    path = tmp_path / "ex-rights.jsonl"
+    rows = _ex_rights_rows()
+    ex_rights.detect_and_append(
+        rows, price_date="2026-11-16", path=path,
+        now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ),
+    )
+    monkeypatch.setattr(ex_rights, "EX_RIGHTS_PATH", path)
+    monkeypatch.setattr(live_shares, "SHARES_UPDATES_PATH", pool / "live" / "shares-updates.jsonl")
+    result = refresh_ex_rights_shares(
+        ex_rights.detect(rows, price_date="2026-11-16"),
+        now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ), source=lambda code: 120.0,
+    )
+    assert result["status"] == "ok" and result["codes"] == ["600519"]
+    store = BatchStore(pool / str(json.loads((pool / "manifest.json").read_text(encoding="utf-8"))["current"]))
+    assert store.shares_for("600519") == pytest.approx(120.0)
+    assert store.share_date_for("600519") == "2026-11-16"
+
+    _patch_batch_trace(monkeypatch)
+    policy, macro = _policy_and_macro()
+    result = evaluate_equity(
+        "600519", batch=store, policy=policy, macro=macro,
+        analysis_date=date(2026, 11, 17), pools=("quality",),
+    )
+    record = result["record"]
+    assert record["shares"] == pytest.approx(120.0)
+    assert record.get("ex_rights_date") is None
+    assert "除权" not in str(record.get("status_reason") or "")
+
+
+def test_ex_rights_refetch_failure_keeps_undetermined(tmp_path, monkeypatch):
+    """XR 开头但重抓失败：不写股本更新，个股仍「无法判断（[日期] 除权，股本未更新）」。"""
+    from engine.data import ex_rights, live_shares
+    from engine.monitor.shares_refresh import refresh_ex_rights_shares
+    from engine.valuation.equity import evaluate_equity
+
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    path = tmp_path / "ex-rights.jsonl"
+    rows = _ex_rights_rows()
+    ex_rights.detect_and_append(
+        rows, price_date="2026-11-16", path=path,
+        now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ),
+    )
+    monkeypatch.setattr(ex_rights, "EX_RIGHTS_PATH", path)
+    live_path = pool / "live" / "shares-updates.jsonl"
+    monkeypatch.setattr(live_shares, "SHARES_UPDATES_PATH", live_path)
+
+    def broken(code: str) -> float:
+        raise RuntimeError("接口超时")
+
+    result = refresh_ex_rights_shares(
+        ex_rights.detect(rows, price_date="2026-11-16"),
+        now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ), source=broken,
+    )
+    assert result["status"] == "error" and result["codes"] == []
+    assert not live_path.exists()
+
+    store = BatchStore(pool / str(json.loads((pool / "manifest.json").read_text(encoding="utf-8"))["current"]))
+    assert store.share_date_for("600519") == "2025-12-31"
+    _patch_batch_trace(monkeypatch)
+    policy, macro = _policy_and_macro()
+    result = evaluate_equity(
+        "600519", batch=store, policy=policy, macro=macro,
+        analysis_date=date(2026, 11, 17), pools=("quality",),
+    )
+    record = result["record"]
+    assert record["status"] == "insufficient_data"
+    assert "2026-11-16 除权，股本未更新" in str(record.get("status_reason"))
+    assert result["block"]["conclusion"] == "undetermined"
+
+
+def test_ex_rights_xd_only_is_not_recorded_and_shares_stay_untouched(tmp_path, monkeypatch):
+    """XD 只现金分红：不记除权，也不重抓股本（T19-补 第 1 条）。"""
+    from engine.data import ex_rights, live_shares
+    from engine.monitor.shares_refresh import refresh_ex_rights_shares
+
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    rows = [{"code": "600519", "name": "XD贵州茅台", "price": 9.0,
+             "price_date": "2026-11-16", "previous_close": 10.0}]
+    records = ex_rights.detect(rows, price_date="2026-11-16")
+    assert records == []
+    live_path = pool / "live" / "shares-updates.jsonl"
+    monkeypatch.setattr(live_shares, "SHARES_UPDATES_PATH", live_path)
+    result = refresh_ex_rights_shares(records, now=datetime(2026, 11, 16, 18, 30, tzinfo=TZ))
+    assert result["status"] == "skipped"
+    assert not live_path.exists()
+
+
+def test_earnings_share_refresh_wins_over_older_live_update(tmp_path, monkeypatch):
+    """财报季刷新后的股本日期更晚：批量快照的股本优先于旧的除权重抓记录。"""
+    from engine.data import live_shares
+
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    monkeypatch.setattr(live_shares, "SHARES_UPDATES_PATH", pool / "live" / "shares-updates.jsonl")
+    live_shares.append([{
+        "code": "600519", "total_shares": 90.0, "shares_date": "2026-11-16",
+        "source": "test", "fetched_at": "2026-11-16T18:30:00+08:00",
+    }])
+    build = build_earnings_snapshot(
+        season="2027-annual", period="2026-12-31", kind="annual",
+        source=FakeSharesSource(["600519"]), pool_dir=pool,
+        cache_tables=tmp_path / "cache", now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
+    )
+    store = BatchStore(build.directory)
+    assert store.shares_for("600519") == pytest.approx(120.0)
+    assert store.share_date_for("600519") == "2027-03-31"

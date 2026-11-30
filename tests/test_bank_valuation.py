@@ -621,3 +621,41 @@ def test_append_month_history_fills_all_missing_months(tmp_path, monkeypatch):
     november = {row["code"]: row for row in written if row["month"] == "2026-11"}
     assert float(october["600036"]["pb"]) == pytest.approx(25.0 / 20.0)
     assert float(november["601398"]["pb"]) == pytest.approx(13.0 / 10.0)
+
+
+# --- T19-补：除权当天重抓股本后，银行输入表的股本与每股净资产一起重算 ------------
+def test_apply_share_updates_recomputes_bank_bvps(tmp_path):
+    """XR 重抓股本后，银行输入的股本、每股净资产、市净率与股本日期一起更新。"""
+    from engine.monitor import bank_share_updates
+    from engine.pools.tables import read_table, write_table
+
+    base = tmp_path / "valuation-v2"
+    base.mkdir()
+    columns = [
+        "code", "name", "in_scope", "report_date", "parent_equity", "other_equity_tool",
+        "bvps", "shares", "price", "price_date", "pb_current",
+    ]
+    write_table(
+        base / "inputs.csv.gz",
+        [{"code": "600036", "name": "招商银行", "in_scope": "True",
+          "report_date": "2026-09-30", "parent_equity": "500000000000",
+          "other_equity_tool": "0", "bvps": "50", "shares": "10000000000",
+          "price": "40", "price_date": "2026-11-16", "pb_current": "0.8"}],
+        columns,
+        metadata={"table_id": "inputs", "kind": "bank-valuation-inputs"},
+    )
+    (base / "manifest.json").write_text(json.dumps({
+        "current_inputs": "inputs.csv.gz", "current_history": "history.csv.gz",
+    }), encoding="utf-8")
+    result = bank_share_updates.apply_share_updates(
+        {"600036": {"total_shares": 12000000000.0, "shares_date": "2026-11-20"}},
+        bank_dir=tmp_path, now=datetime(2026, 11, 20, 18, 30),
+    )
+    assert result["updated"] == ["600036"] and result["failures"] == []
+    row = read_table(Path(result["file"]))[0]
+    assert float(row["shares"]) == pytest.approx(12000000000.0)
+    assert float(row["bvps"]) == pytest.approx(500000000000 / 12000000000)
+    assert row["shares_date"] == "2026-11-20"
+    assert float(row["pb_current"]) == pytest.approx(40 / (500000000000 / 12000000000))
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_inputs"] == Path(result["file"]).name

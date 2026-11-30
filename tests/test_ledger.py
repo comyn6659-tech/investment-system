@@ -648,6 +648,61 @@ def test_rebuild_anchor_refuses_deleted_line_or_rewrite(tmp_path):
         ledger.rebuild_anchor()
 
 
+def _legacy_ledger(tmp_path, count: int = 178) -> tuple[Path, ConclusionLedger]:
+    """全旧行（没有 prev_hash）的账本：每行一条正式记录，外加与行数一致的链头锚点。"""
+    path = tmp_path / "ledger.jsonl"
+    lines = [
+        json.dumps(
+            _formal(snapshot=f"snap-{index}").to_dict(), ensure_ascii=False, sort_keys=True,
+        )
+        for index in range(count)
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ledger = ConclusionLedger(path)
+    ledger.write_anchor()
+    return path, ledger
+
+
+def test_rebuild_anchor_accepts_legacy_growth(tmp_path):
+    """178 行锚点 + 179 行全旧行账本（合并场景）：前 178 行一致就算正常增长，重建成功。"""
+    path, ledger = _legacy_ledger(tmp_path)
+    growth = json.dumps(
+        _formal(snapshot="snap-growth", price=99.0).to_dict(), ensure_ascii=False, sort_keys=True,
+    )
+    path.write_text(path.read_text(encoding="utf-8") + growth + "\n", encoding="utf-8")
+    assert any("链头锚点记录 178 行，实际 179 行" in item for item in ledger.chain_report()["problems"])
+    payload = ledger.rebuild_anchor()
+    assert payload["status"] == "rebuilt"
+    assert payload["lines"] == 179 and payload["previous_lines"] == 178
+    assert ledger.read_anchor()["lines"] == 179
+    assert ledger.read_anchor()["legacy_lines"] == 179
+    assert ledger.chain_report()["problems"] == []
+
+
+def test_rebuild_anchor_refuses_legacy_prefix_change(tmp_path):
+    """删掉或改写锚点所记的前 178 行任意一行：拒绝重建，锚点不动。"""
+    path, ledger = _legacy_ledger(tmp_path)
+    growth = json.dumps(
+        _formal(snapshot="snap-growth", price=99.0).to_dict(), ensure_ascii=False, sort_keys=True,
+    )
+    original = path.read_text(encoding="utf-8") + growth + "\n"
+    anchor_before = ledger.anchor_path.read_text(encoding="utf-8")
+
+    lines = original.splitlines()
+    path.write_text("\n".join(lines[:99] + lines[100:]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="哈希|少于锚点"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+    changed = json.loads(lines[99])
+    changed["price"] = 1.0
+    lines[99] = json.dumps(changed, ensure_ascii=False, sort_keys=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="旧段前 178 行总哈希"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+
 def test_approval_fields_documented_are_enough(tmp_path):
     """照文档列全的批准字段改一份临时规则，能通过加载校验（审查 3-2）。"""
     from engine.valuation.policy import load_policy
