@@ -74,14 +74,16 @@ class Critical:
 def evaluate(
     *, base_conclusion: str, price: float | None, buy_line: float | None,
     optimistic_value: float | None, outcomes: list[dict[str, Any]], threshold: float,
+    extra_flips: tuple[str, ...] = (),
 ) -> Critical:
     """按敏感度重算后的结论与分界线距离判断是否临界。
 
     outcomes 每项：{"variable", "delta", "conclusion"}；顺序决定 flips 的书写顺序。
+    `extra_flips` 是敏感度以外的临界项（例如要偿还经营占用时结论变档），排在最前。
     """
     if base_conclusion not in ("candidate_buy_point", "wait", "avoid"):
         return Critical(threshold=threshold)
-    flips: list[str] = []
+    flips: list[str] = list(extra_flips)
     for outcome in outcomes:
         changed = outcome.get("conclusion")
         if changed and changed != base_conclusion and changed in CONCLUSION_LABELS:

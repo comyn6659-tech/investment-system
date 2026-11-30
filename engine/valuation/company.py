@@ -28,6 +28,8 @@ class CompanyInputs:
     interim_period: str | None = None
     ytd_ebit_yoy: float | None = None
     interim_prior_missing: bool = False
+    operating_occupation: float = 0.0
+    operating_occupation_items: dict[str, float] = field(default_factory=dict)
 
 
 __all__ = ["CompanyInputs"]

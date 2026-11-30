@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.app.formatting import pct, scale
+from engine.app.formatting import conclusion_label, pct, scale
 from engine.valuation.batch import period_label
 
 
@@ -103,11 +103,29 @@ def _growth_line(record: dict[str, Any]) -> str:
     )
 
 
+def _cash_sensitivity_lines(record: dict[str, Any]) -> list[str]:
+    """可用现金下面两行：现金按 0 时的结论；有经营占用时再列净占用。"""
+    cash = record.get("cash_sensitivity") or {}
+    zero = cash.get("zero_conclusion")
+    if not zero:
+        return []
+    lines = [f"现金按 0 时，结论是 {conclusion_label(zero)}"]
+    occupation = float(cash.get("operating_occupation") or 0.0)
+    if occupation > 0:
+        items = cash.get("items") or {}
+        lines.append(
+            f"应付 {scale(items.get('payables'))}、合同负债 "
+            f"{scale(items.get('contract_liability'))}，净经营占用 {scale(occupation)}"
+        )
+    return lines
+
+
 def input_lines(record: dict[str, Any]) -> list[str]:
     """卡片上的四个输入各一行：写出两个候选值和取了哪个。"""
-    return [
-        _nopat_line(record), _cash_line(record), _roic_line(record), _growth_line(record),
-    ]
+    lines = [_nopat_line(record), _cash_line(record)]
+    lines += _cash_sensitivity_lines(record)
+    lines += [_roic_line(record), _growth_line(record)]
+    return lines
 
 
 __all__ = ["input_lines"]

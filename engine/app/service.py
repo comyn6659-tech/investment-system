@@ -80,8 +80,9 @@ def _unrecognized_card(service, question: str, intent: Intent) -> dict[str, Any]
 
 
 # 默认卡片行数上限：排行卡要列候选与「离买点最近」，v1.2 候选变多后放宽到 45 行。
+# T19 §3 个股卡片加「现金按 0」与净经营占用两行，个股上限从 25 放宽到 27。
 DEFAULT_CARD_LINES = 25
-CARD_LINE_LIMITS = {"ranking": 45}
+CARD_LINE_LIMITS = {"ranking": 45, "stock": 27}
 
 # 意图 → 卡片处理函数：参数为（服务、原问题、意图、标的、是否要详情），返回卡片文字与数据。
 CARDS = {

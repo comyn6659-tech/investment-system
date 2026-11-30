@@ -127,6 +127,81 @@ def _sensitivity_rows(
     return rows
 
 
+def _values_at_cash(
+    values: dict[str, float], parent: Any, *, from_cash: float, to_cash: float,
+) -> dict[str, float] | None:
+    """可用现金变化对三档每股价值的线性影响（现金按母公司占比、按股本摊）。"""
+    shares = float(parent.bridge.shares or 0.0)
+    if shares <= 0:
+        return None
+    ratio = 1.0 if parent.profit_share is None else float(parent.profit_share)
+    shift = (float(to_cash) - float(from_cash)) * ratio / shares
+    return {key: float(value) + shift for key, value in values.items()}
+
+
+def _conclusion_at_cash(
+    policy: EquityPolicy, *, grade: str, status: str, price: float | None,
+    values: dict[str, float], parent: Any, from_cash: float, to_cash: float,
+) -> str | None:
+    adjusted = _values_at_cash(values, parent, from_cash=from_cash, to_cash=to_cash)
+    if adjusted is None:
+        return None
+    return grading.conclude(
+        policy, grade=grade, status=status, price=price, values=adjusted,
+    )["conclusion"]
+
+
+def _cash_sensitivity(
+    policy: EquityPolicy, inputs: CompanyInputs, two_layer: Any, *,
+    base_conclusion: str, grade: str, status: str, price: float | None,
+) -> dict[str, Any]:
+    """现金归属敏感度：现金按 0、要偿还净经营占用时的结论（只标注，不改正式结论）。"""
+    values = dict(two_layer.values)
+    parent = two_layer.parent
+    available = float(inputs.available_cash)
+    occupation = float(inputs.operating_occupation)
+    output: dict[str, Any] = {
+        "available_cash": available,
+        "zero_conclusion": _conclusion_at_cash(
+            policy, grade=grade, status=status, price=price, values=values,
+            parent=parent, from_cash=available, to_cash=0.0,
+        ),
+        "operating_occupation": occupation,
+        "items": dict(inputs.operating_occupation_items),
+    }
+    if occupation > 0:
+        cash_after = max(0.0, available - occupation)
+        output["occupation_cash"] = cash_after
+        output["occupation_conclusion"] = _conclusion_at_cash(
+            policy, grade=grade, status=status, price=price, values=values,
+            parent=parent, from_cash=available, to_cash=cash_after,
+        )
+    else:
+        output["occupation_cash"] = available
+        output["occupation_conclusion"] = base_conclusion
+    return output
+
+
+def _profit_drop_target(
+    record: dict[str, Any], inputs: CompanyInputs, two_layer: Any,
+    values: dict[str, float], price: float | None,
+) -> None:
+    """把「再降 X%」写成从卡片经营利润算起、翻过去是等待还是回避（审查 2-4）。"""
+    drop = record.get("candidate_profit_drop")
+    if drop is None:
+        return
+    record["candidate_profit_drop_ebit"] = (
+        float(inputs.ebit_fy) if inputs.ebit_ttm is None
+        else min(float(inputs.ebit_fy), float(inputs.ebit_ttm))
+    )
+    if price is None or float(drop) >= 1.0 or float(drop) < 0.0:
+        return
+    floor = two_layer.parent.per_share(0.0)
+    factor = 1.0 - float(drop)
+    optimistic_at = floor + (float(values["optimistic"]) - floor) * factor
+    record["candidate_drop_target"] = "avoid" if float(price) > optimistic_at else "wait"
+
+
 def _model_values(
     policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
 ) -> Any:
@@ -198,6 +273,7 @@ def _run_policy_model(
         price=price['value'], buy_line=two_layer.buy_line,
         nopat0=two_layer.normalized_nopat, parent=two_layer.parent,
     )
+    _profit_drop_target(record, inputs, two_layer, values, price['value'])
     record['dividend_warning'] = _dividend_warning(policy, inputs)
     grade = grading.evaluate_grade(policy, inputs=inputs)
     reason_codes: list[str] = []
@@ -215,10 +291,22 @@ def _run_policy_model(
         status=status, grade=grade.grade, price=price['value'],
     )
     base_conclusion = str((record.get('trial_conclusion') or {}).get('conclusion') or 'undetermined')
+    cash = _cash_sensitivity(
+        policy, inputs, two_layer, base_conclusion=base_conclusion,
+        grade=grade.grade, status=status, price=price['value'],
+    )
+    record['cash_sensitivity'] = cash
+    occupation_flip = ""
+    if cash.get("occupation_conclusion") and cash["occupation_conclusion"] != base_conclusion:
+        occupation_flip = (
+            f"要偿还经营占用 {float(cash['operating_occupation']) / 1e8:,.2f} 亿元时 → "
+            f"{critical.CONCLUSION_LABELS.get(cash['occupation_conclusion'], '无法判断')}"
+        )
     record['critical'] = critical.evaluate(
         base_conclusion=base_conclusion, price=price['value'],
         buy_line=buy_line_value(policy, values), optimistic_value=values.get('optimistic'),
         outcomes=record['sensitivity'], threshold=policy.value('critical.distance_threshold'),
+        extra_flips=(occupation_flip,) if occupation_flip else (),
     ).to_dict()
     record['status'] = status
     record['status_reason'] = status_reason

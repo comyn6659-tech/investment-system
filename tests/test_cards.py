@@ -166,7 +166,8 @@ def test_candidate_cards_carry_review_note(card):
     lines = card("国药股份怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
     assert lines[index + 1].startswith("今年累计（截至 ")
-    assert lines[index + 2] == "经营利润再降 40% 就不再是候选"
+    assert lines[index + 2].startswith("从卡片所用的经营利润 ")
+    assert lines[index + 2].endswith("再降 40% 就变成 等待")
     assert lines[index + 3] == CANDIDATE_REVIEW_NOTE
     for question in ("招商银行怎么样", "贵州茅台怎么样"):
         assert CANDIDATE_REVIEW_NOTE not in card(question).markdown, question
@@ -324,14 +325,25 @@ def test_market_bet_reports_rolling_12m_return_when_below_cost():
 
 
 def test_candidate_card_profit_drop_and_deep_discount_mark(card):
-    """§4.2/§4.4：候选写利润再降多少不再是候选；深折扣在卡片与 --detail 都标。"""
+    """§4.2/§4.4：候选写从卡片经营利润再降多少会翻成等待/回避；深折扣都标。"""
     text = card("国药股份怎么样").markdown
-    assert "经营利润再降 40% 就不再是候选" in text
+    assert "从卡片所用的经营利润 " in text and "再降 40% 就变成 等待" in text
     assert "折扣异常深，先查数据口径" in text
     assert "折扣异常深，先查数据口径" in card("国药股份怎么样", detail=True).markdown
-    assert "利润降到 0 也仍低于买点线" in card("中钢国际怎么样").markdown
+    assert "利润降到 0 时，买点线全部来自可用现金" in card("中钢国际怎么样").markdown
     avoid = card("贵州茅台怎么样").markdown
-    assert "就不再是候选" not in avoid and "利润降到 0 也仍低于买点线" not in avoid
+    assert "就变成" not in avoid and "利润降到 0 时" not in avoid
+
+
+def test_cash_attribution_lines_on_candidate_cards(card):
+    """§3：可用现金下写「现金按 0 时」；有经营占用时列出应付、合同负债与净占用。"""
+    zhonggang = card("中钢国际怎么样").markdown
+    assert "现金按 0 时，结论是 回避" in zhonggang
+    assert "应付 " in zhonggang and "净经营占用 86.01 亿元" in zhonggang
+    assert "临界：要偿还经营占用 86.01 亿元时 → 回避" in zhonggang
+    perlia = card("珀莱雅怎么样").markdown
+    assert "现金按 0 时，结论是 等待" in perlia
+    assert "净经营占用" in perlia
 
 
 def test_stock_card_bottom_dates_and_limitation(card):

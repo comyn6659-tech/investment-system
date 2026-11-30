@@ -193,7 +193,8 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
     # 临界里的结论变化原因按敏感度或距离书写。
     for line in critical:
         reason = line.split("｜临界：", 1)[1]
-        assert "资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason or "距乐观价值" in reason
+        assert ("资金成本" in reason or "竞争优势期" in reason or "距买点线" in reason
+                or "距乐观价值" in reason or "要偿还经营占用" in reason)
     assert "银行部分（市净率历史分位）" in text
     assert re.search(
         r"来源与日期：财务：\d{4} 年报(＋\d{4} 三季报)?（东方财富）｜"

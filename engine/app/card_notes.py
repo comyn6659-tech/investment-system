@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.app.formatting import pct_number
+from engine.app.formatting import conclusion_label, pct_number, scale
 
 
 def ytd_line(record: dict[str, Any], snapshot: Any = None) -> str:
@@ -34,15 +34,22 @@ def ytd_line(record: dict[str, Any], snapshot: Any = None) -> str:
 
 
 def profit_drop_line(record: dict[str, Any], conclusion: str) -> str | None:
-    """候选卡片：经营利润再降多少就不再是候选（盈亏平衡分析，不是新阈值）。"""
+    """候选卡片：从卡片用的经营利润算起，再降多少就翻成等待/回避（审查 2-4）。"""
     if conclusion != "candidate_buy_point":
         return None
     drop = record.get("candidate_profit_drop")
     if drop is None:
         return None
     if float(drop) >= 1.0:
-        return "利润降到 0 也仍低于买点线"
-    return f"经营利润再降 {float(drop):.0%} 就不再是候选"
+        return "利润降到 0 时，买点线全部来自可用现金（见上一行「现金按 0 时」）"
+    ebit = record.get("candidate_profit_drop_ebit")
+    target = record.get("candidate_drop_target")
+    if ebit is None or target is None:
+        return f"经营利润再降 {float(drop):.0%} 就不再是候选"
+    return (
+        f"从卡片所用的经营利润 {scale(ebit)}算起，再降 {float(drop):.0%} "
+        f"就变成 {conclusion_label(target)}"
+    )
 
 
 __all__ = ["profit_drop_line", "ytd_line"]

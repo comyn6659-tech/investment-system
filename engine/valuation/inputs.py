@@ -177,6 +177,44 @@ def _tax_rate(
     return statistics.fmean(values), tuple(years)
 
 
+def operating_occupation(
+    snapshot: Any, base_year: int,
+) -> tuple[float, dict[str, float]]:
+    """净经营占用：应付＋合同负债＋预收 − 应收、应收融资、预付、合同资产、存货，缺项按 0。
+
+    审查 1-4 的敏感度用：这些是报表上别人放在公司里的钱；要偿还时可用现金会少一截。
+    「应付票据及应付账款」「应收票据及应收账款」是合并科目，缺了才用应付账款/应收账款。
+    """
+    period = f"{base_year}-12-31"
+
+    def number(metric: str) -> float | None:
+        return _fact_number(snapshot, period, metric)
+
+    payables = number("notes_payable")
+    if payables is None:
+        payables = number("accounts_payable")
+    receivables = number("receivables_notes")
+    if receivables is None:
+        receivables = number("receivables")
+    items = {
+        "payables": float(payables or 0.0),
+        "contract_liability": float(number("contract_liability") or 0.0),
+        "advance_receipts": float(number("advance_receipts") or 0.0),
+        "receivables": float(receivables or 0.0),
+        "finance_receivables": float(number("finance_receivables") or 0.0),
+        "prepayment": float(number("prepayment") or 0.0),
+        "contract_asset": float(number("contract_asset") or 0.0),
+        "inventory": float(number("inventory") or 0.0),
+    }
+    occupation = (
+        items["payables"] + items["contract_liability"] + items["advance_receipts"]
+        - items["receivables"] - items["finance_receivables"] - items["prepayment"]
+        - items["contract_asset"] - items["inventory"]
+    )
+    items["net_occupation"] = max(0.0, occupation)
+    return items["net_occupation"], items
+
+
 def _available_cash(
     cash_equivalents: float | None, revenue_ttm: float, share_of_revenue: float,
 ) -> float:
@@ -381,6 +419,7 @@ def extract_inputs(
         rolling.revenue_ttm if rolling.revenue_ttm is not None else rolling.revenue_fy
     )
     available_cash = _available_cash(cash_equivalents, revenue_for_cash, cash_share)
+    occupation, occupation_items = operating_occupation(snapshot, base_year)
     roe_5y, roe_ttm = _roe_profile(history, base, base_year, policy, rolling.net_profit_ttm)
     cagr5 = _revenue_cagr5(history, base_year, rolling.revenue_fy, policy)
     debt, debt_components, missing_debt, average_debt, interest, interest_missing = _debt_profile(
@@ -434,9 +473,12 @@ def extract_inputs(
         cash_equivalents=cash_equivalents, cash_operating_share=cash_share,
         interim_period=rolling.period, ytd_ebit_yoy=rolling.ytd_ebit_yoy,
         interim_prior_missing=rolling.prior_missing,
+        operating_occupation=occupation,
+        operating_occupation_items=occupation_items,
     )
 
 
 __all__ = [
     "CompanyInputs", "PolicyModelError", "Rolling12M", "extract_inputs", "interim_change",
+    "operating_occupation",
 ]

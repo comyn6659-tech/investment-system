@@ -582,3 +582,58 @@ def test_two_stage_tax_is_noop_when_effective_rate_is_statutory(policy):
     nopat0 = min(inputs.ebit_fy, inputs.ebit_ttm) * (1 - inputs.tax_rate)
     expected = (nopat0 / result.wacc + inputs.available_cash - inputs.debt) / inputs.shares
     assert result.values["pessimistic"] == pytest.approx(expected, rel=1e-12)
+
+
+def test_cash_attribution_sensitivity_matches_review_four():
+    """审查 1-4：要偿还净经营占用时，中钢国际→回避、山东出版→回避、长江传媒→等待、宁德时代→等待。
+
+    正式结论不变；净经营占用按年报科目手算（中钢：应付 124.32 ＋ 合同负债 47.44 − 应收等 85.75
+    ＝ 86.01 亿元）。非临界候选相应从 9 家剩 8 家。
+    """
+    from pathlib import Path
+
+    from engine.monitor.pools import effective_sets
+    from engine.valuation.equity import evaluate_equity
+    from engine.valuation.macro import resolve_policy_series_file
+    from engine.valuation.market import MarketContext
+
+    root = Path(__file__).resolve().parent.parent
+    policy = load_policy(root / "data/policies/equity-policy-v2.0.json")
+    macro = load_macro_series(resolve_policy_series_file(
+        policy.node("discount_rate.risk_free")["series_file"], root=root))
+    market = MarketContext(use_live_quotes=True)
+    sets = effective_sets()
+
+    def evaluate(code: str):
+        quote = market.quote_for(code)
+        pools = tuple(name for name in ("quality", "income")
+                      if code in sets.get(name, set()))
+        return evaluate_equity(
+            code, batch=market.batch, policy=policy, macro=macro,
+            analysis_date=date(2026, 11, 27), price=quote.get("price"),
+            price_date=quote.get("price_date"), use_live_quotes=True, pools=pools,
+        )
+
+    expected = {
+        "000928": ("avoid", 86.01), "601019": ("avoid", 6.82),
+        "600757": ("wait", 2.62), "300750": ("wait", 826.67),
+    }
+    for code, (target, occupation_yi) in expected.items():
+        result = evaluate(code)
+        record = result["record"]
+        cash = record["cash_sensitivity"]
+        assert result["block"]["conclusion"] == "candidate_buy_point", code
+        assert cash["occupation_conclusion"] == target, code
+        assert cash["operating_occupation"] / 1e8 == pytest.approx(occupation_yi, abs=0.01)
+        assert any("要偿还经营占用" in item for item in record["critical"]["items"]), code
+
+    candidates = []
+    for code in sorted(sets["quality"] | sets["income"]):
+        result = evaluate(code)
+        if result["block"]["conclusion"] == "candidate_buy_point":
+            critical = bool((result["record"].get("critical") or {}).get("is_critical"))
+            candidates.append((code, critical))
+    assert len(candidates) == 17
+    non_critical = [code for code, critical in candidates if not critical]
+    assert len(non_critical) == 8
+    assert "000928" not in non_critical
