@@ -51,6 +51,7 @@ STATEMENT_KINDS = {
     "cashflow": ("cashflow_full", CASHFLOW_COLUMNS, "RPT_F10_FINANCE_GCASHFLOW"),
 }
 INTERIM_KIND = ("interim_income_full", INCOME_COLUMNS, "RPT_F10_FINANCE_GINCOME")
+SHARES_COLUMNS = ["code", "name", "end_date", "total_shares"]
 
 
 @dataclass(frozen=True)
@@ -236,6 +237,38 @@ def _write_new_statements(
     return new_paths, row_counts, primary_paths
 
 
+def _write_shares(rows: Iterable[Mapping[str, Any]], *, cache_tables: Path, stamp: str) -> Path:
+    """写最新股本表（文件名固定，生成新快照时替换旧股本表）。"""
+    data = []
+    for row in rows:
+        code = str(row.get("code") or row.get("SECURITY_CODE") or "").zfill(6)
+        if not code:
+            continue
+        data.append({
+            "code": code,
+            "name": row.get("name") or row.get("SECURITY_NAME_ABBR") or "",
+            "end_date": str(row.get("end_date") or row.get("END_DATE") or "")[:10],
+            "total_shares": row.get("total_shares") or row.get("TOTAL_SHARES"),
+        })
+    data.sort(key=lambda item: item["code"])
+    path = Path(cache_tables) / "shares.csv.gz"
+    write_table(
+        path,
+        data,
+        SHARES_COLUMNS,
+        metadata={
+            "kind": "shares",
+            "source_id": "eastmoney.f10.equity",
+            "publisher": "东方财富",
+            "interface": "RPT_F10_EH_EQUITY",
+            "url": "https://datacenter-web.eastmoney.com/api/data/v1/get",
+            "retrieved_at": stamp,
+            "definition_note": "最近一期股本变动（END_DATE ≤ 分析日）的总股本；用于每股价值换算。",
+        },
+    )
+    return path
+
+
 def _switch_pointer(
     pool_dir: Path,
     *,
@@ -295,6 +328,20 @@ def _updated_build_stats(
         }
     )
     return build_stats
+
+
+def _attach_shares(
+    source: Any, *, cache_tables: Path, stamp: str,
+    new_paths: list[Path], row_counts: dict[str, int],
+) -> None:
+    """有股本来源时抓一次最新股本表并替换快照里的旧股本表。"""
+    if not hasattr(source, "fetch_shares"):
+        return
+    shares = source.fetch_shares()
+    if not shares:
+        return
+    new_paths.append(_write_shares(shares, cache_tables=cache_tables, stamp=stamp))
+    row_counts["shares"] = len(shares)
 
 
 def _publish_earnings_snapshot(
@@ -362,6 +409,10 @@ def build_earnings_snapshot(
         source=source, cache_tables=cache_tables, stamp=stamp,
         existing_annual=_existing_periods(old_manifest, "balance_full"),
         existing_interim=_existing_periods(old_manifest, "interim_income_full"),
+    )
+    _attach_shares(
+        source, cache_tables=cache_tables, stamp=stamp,
+        new_paths=new_paths, row_counts=row_counts,
     )
     if dry_run:
         return SnapshotBuild(

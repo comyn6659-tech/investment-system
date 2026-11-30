@@ -29,6 +29,9 @@ STALE_PRICE = _register(
 STALE_FINANCIALS = _register(
     "STALE_FINANCIALS", "data",
     "已有更新的年报但快照未包含，不得用旧财务数据给正式结论")
+SHARES_STALE = _register(
+    "SHARES_STALE", "data",
+    "股本日期早于最近一次除权日，股本未更新，不得用来给正式结论")
 MISSING_POLICY_FIELD = _register(
     "MISSING_POLICY_FIELD", "data",
     "快照缺少政策计算所需字段，不得给正式结论")
@@ -81,6 +84,6 @@ __all__ = [
     "LEVERAGE_GUARDRAIL_EXCEEDED", "MISSING_BUSINESS_EVIDENCE", "MISSING_POLICY_FIELD",
     "MODEL_CROSS_CHECK_ONLY", "MODEL_FAMILY_NOT_IMPLEMENTED", "MODEL_NOT_APPLICABLE_TO_BANK",
     "NORMALIZED_PROFIT_NONPOSITIVE", "PESSIMISTIC_VALUE_NONPOSITIVE", "POLICY_GRADE_C",
-    "POLICY_STATUS_PARTIAL", "ReasonCode", "STALE_FINANCIALS", "STALE_PRICE", "describe",
-    "get",
+    "POLICY_STATUS_PARTIAL", "ReasonCode", "SHARES_STALE", "STALE_FINANCIALS", "STALE_PRICE",
+    "describe", "get",
 ]

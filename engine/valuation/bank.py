@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from engine.clock import today as clock_today
+from engine.data import ex_rights
 from engine.valuation import bank_history, critical
 from engine.valuation.bank_cycle_metrics import latest_reported_roe
 from engine.valuation.bank_table import (
@@ -66,6 +67,7 @@ class BankValuationInputs:
     price_date: str | None
     report_date: str | None
     in_bank_pool: bool
+    shares_date: str | None = None
 
     @classmethod
     def from_row(cls, row: dict[str, Any], *, in_bank_pool: bool) -> "BankValuationInputs":
@@ -78,6 +80,7 @@ class BankValuationInputs:
             price_date=str(row.get("price_date") or "") or None,
             report_date=str(row.get("report_date") or "") or None,
             in_bank_pool=in_bank_pool,
+            shares_date=str(row.get("shares_date") or "") or None,
         )
 
 
@@ -233,6 +236,8 @@ def _missing_reasons(
         reasons.append("缺普通股每股净资产")
     if book_value.get("status") in ("stale", "missing"):
         reasons.append(str(book_value.get("detail")))
+    if valuation.get("shares_stale"):
+        reasons.append(f"{valuation['shares_stale']} 除权，股本未更新")
     if valuation.get("price") is None:
         reasons.append("缺现价")
     if valuation.get("pb_percentile") is None and reasons == []:
@@ -297,6 +302,9 @@ def value_bank(
         policy, report_date=inputs.report_date, analysis_date=seen_on,
     )
     valuation["book_value_freshness"] = book_value
+    stale_shares = ex_rights.share_stale(inputs.code, inputs.shares_date)
+    valuation["shares_date"] = inputs.shares_date
+    valuation["shares_stale"] = stale_shares
     reasons = _missing_reasons(
         valuation, policy, freshness=freshness, book_value=book_value,
         min_months=min_months, stale_months=stale_months,

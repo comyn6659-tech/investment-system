@@ -776,3 +776,73 @@ def test_earnings_missing_prior_year_notes_it_on_card(tmp_path):
     text = "\n".join(input_lines(record))
     assert "今年还没有定期报告" not in text
     assert "有 2027 一季报，缺去年同期，最近 12 个月只用年报" in text
+
+
+# --- §2 送转股：除权后股本没更新就不给结论；财报季刷新股本后恢复 -------------
+def _policy_and_macro():
+    from engine.valuation.macro import load_macro_series, resolve_policy_series_file
+    from engine.valuation.policy import load_policy
+
+    policy = load_policy(ROOT / "data/policies" / "equity-policy-v2.0.json")
+    series = policy.node("discount_rate.risk_free")["series_file"]
+    return policy, load_macro_series(resolve_policy_series_file(series, root=ROOT))
+
+
+def test_stock_undetermined_when_shares_older_than_ex_rights(tmp_path, monkeypatch):
+    """10 转 2 后股本日期没更新：个股「无法判断（[日期] 除权，股本未更新）」（新 1-5）。"""
+    from engine.data import ex_rights
+    from engine.valuation.equity import evaluate_equity
+
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    build = _build_annual(pool, tmp_path / "cache", ["600519"])
+    path = tmp_path / "ex-rights.jsonl"
+    path.write_text(json.dumps({
+        "date": "2026-11-20", "code": "600519", "name": "贵州茅台",
+        "previous_close": 10.0, "recorded_close": 12.0, "difference": -0.166667,
+        "tolerance": 0.01,
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setattr(ex_rights, "EX_RIGHTS_PATH", path)
+    policy, macro = _policy_and_macro()
+    import engine.valuation.equity as equity_module
+
+    monkeypatch.setattr(equity_module.policy_trace, "batch_reference", lambda batch: {
+        "kind": "batch_snapshot", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
+        "path": "data/pool-valuation/test", "manifest_sha256": "0" * 64})
+    monkeypatch.setattr(equity_module.policy_trace, "batch_price_reference", lambda batch: {
+        "kind": "batch_price", "snapshot_id": str(batch.manifest.get("snapshot_id") or ""),
+        "price_date": "2026-11-13", "path": "data/pool-valuation/price.csv.gz",
+        "sha256": "0" * 64})
+    result = evaluate_equity(
+        "600519", batch=BatchStore(build.directory), policy=policy, macro=macro,
+        analysis_date=date(2026, 11, 21), pools=("quality",),
+    )
+    record = result["record"]
+    assert record["status"] == "insufficient_data"
+    assert "2026-11-20 除权，股本未更新" in str(record.get("status_reason"))
+    assert result["block"]["conclusion"] == "undetermined"
+
+
+class FakeSharesSource(FakeEarningsSource):
+    """在普通财报夹具上多给一份最新股本。"""
+
+    def fetch_shares(self) -> list[dict]:
+        return [{
+            "code": "600519", "name": "贵州茅台", "end_date": "2027-03-31",
+            "total_shares": 120.0,
+        }]
+
+
+def test_earnings_refreshes_shares_and_share_date(tmp_path):
+    """财报季刷新股本：总股本与股本日期一起更新，旧股本表不被留两份（新 1-5）。"""
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    build = build_earnings_snapshot(
+        season="2027-annual", period="2026-12-31", kind="annual",
+        source=FakeSharesSource(["600519"]), pool_dir=pool,
+        cache_tables=tmp_path / "cache", now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
+    )
+    assert build.rows["shares"] == 1
+    store = BatchStore(build.directory)
+    assert store.shares_for("600519") == pytest.approx(120.0)
+    assert store.share_date_for("600519") == "2027-03-31"
+    manifest = json.loads((build.directory / "manifest.json").read_text(encoding="utf-8"))
+    assert sum(1 for entry in manifest["tables"] if entry["file"] == "shares.csv.gz") == 1

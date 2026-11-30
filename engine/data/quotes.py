@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.clock import now as clock_now
-from engine.data import quote_backfill
+from engine.data import ex_rights, quote_backfill
 from engine.data.http import retry_call
 from engine.data.quote_common import HISTORY_URL, QUOTE_URL, QuoteBackfillError, QuoteError
 from engine.data.quote_payload import live_payload
@@ -521,14 +521,24 @@ def _live_snapshot_result(
     }
 
 
-def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[str, Any]:
-    """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。"""
+def refresh(
+    *, now: datetime | None = None, skip_network: bool = False,
+    ex_rights_tolerance: float | None = None,
+) -> dict[str, Any]:
+    """刷新全市场行情：先补最近 30 个交易日的缺口，再取最新。
+
+    `ex_rights_tolerance` 由调用方从规则文件读入；为空时不做除权识别（测试与只读调用）。
+    """
     clock = clock_now(default=now)
     manifest = _load_manifest()
     missing = gap_dates(now=clock, manifest=manifest)
     base = _refresh_base(missing, latest_snapshot())
     if skip_network:
-        return _skipped_result(base, [day.isoformat() for day in missing])
+        return ex_rights.annotate_result(
+            _skipped_result(base, [day.isoformat() for day in missing]),
+            tolerance=ex_rights_tolerance, now=clock,
+            latest=latest_snapshot, live_dir=LIVE_DIR,
+        )
 
     filled: list[str] = []
     unfilled: list[dict[str, str]] = []
@@ -538,15 +548,29 @@ def refresh(*, now: datetime | None = None, skip_network: bool = False) -> dict[
                 _backfill_env(), clock, missing, manifest
             )
         except Exception as exc:  # noqa: BLE001 - 核对失败等要如实记，不写任何文件
-            return _backfill_failed(base, missing, exc)
+            return ex_rights.annotate_result(
+                _backfill_failed(base, missing, exc), tolerance=ex_rights_tolerance,
+                now=clock, latest=latest_snapshot, live_dir=LIVE_DIR,
+            )
         base = _backfill_base(base, filled=filled, unfilled=unfilled)
         if unfilled:
-            return _unfilled_result(base, unfilled)
+            return ex_rights.annotate_result(
+                _unfilled_result(base, unfilled), tolerance=ex_rights_tolerance,
+                now=clock, latest=latest_snapshot, live_dir=LIVE_DIR,
+            )
 
     latest = latest_snapshot()
     if latest is not None and latest["price_date"] >= expected_price_date(clock):
-        return _covered_result(base, latest, filled=filled, unfilled=unfilled)
-    return _live_snapshot_result(clock, manifest, base, filled=filled, unfilled=unfilled)
+        return ex_rights.annotate_result(
+            _covered_result(base, latest, filled=filled, unfilled=unfilled),
+            tolerance=ex_rights_tolerance, now=clock,
+            latest=latest_snapshot, live_dir=LIVE_DIR,
+        )
+    return ex_rights.annotate_result(
+        _live_snapshot_result(clock, manifest, base, filled=filled, unfilled=unfilled),
+        tolerance=ex_rights_tolerance, now=clock,
+        latest=latest_snapshot, live_dir=LIVE_DIR,
+    )
 
 
 __all__ = [

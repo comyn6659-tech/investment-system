@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from engine.data import ex_rights
 from engine.data.financials_annual import FinancialHistory, load_annual_history, load_dividend_records
 from engine.data.financials_bridge import build_fcff_bridge
 from engine.data.financials_dividends import build_dividend_book
@@ -253,9 +254,12 @@ def _route_check(
 
 def evaluate_company(
     policy: EquityPolicy, *, snapshot: Snapshot | None, evidence: BusinessEvidence | None,
-    macro: dict[str, Any], code: str, pools: Iterable[str],
+    macro: dict[str, Any], code: str, pools: Iterable[str], share_date: str | None = None,
 ) -> dict[str, Any]:
-    """单只标的的政策结果（数据不足也返回如实状态）；pools 是该公司所在的池名。"""
+    """单只标的的政策结果（数据不足也返回如实状态）；pools 是该公司所在的池名。
+
+    `share_date` 是估值所用股本对应的报告期；早于最近一次除权日时不给结论。
+    """
     if snapshot is None:
         return _base_record(
             code=code, instrument_id=f'EQUITY:{code}',
@@ -271,6 +275,7 @@ def evaluate_company(
     shares = usable_number(snapshot, 'profile.total_shares')
     name = evidence.display_name if evidence is not None else None
     industry = evidence.industry_clue if evidence is not None else None
+    stale_shares = ex_rights.share_stale(code, share_date)
     record: dict[str, Any] = {
         'code': code, 'instrument_id': snapshot.instrument_id, 'name': name, 'industry': industry,
         'as_of': snapshot.as_of, 'snapshot_id': snapshot.snapshot_id,
@@ -286,6 +291,15 @@ def evaluate_company(
         'evidence_id': evidence.evidence_id if evidence is not None else None,
         'snapshot': _snapshot_summary(snapshot, history),
     }
+    if stale_shares is not None:
+        _refuse(
+            record, snapshot, name=name, industry=industry,
+            reason=f"{stale_shares} 除权，股本未更新", status="insufficient_data",
+            reason_codes=(rc.SHARES_STALE,),
+        )
+        record["share_date"] = share_date
+        record["ex_rights_date"] = stale_shares
+        return record
     base_year, refusal = _route_check(
         applicability, snapshot=snapshot, price=price, shares=shares, history=history,
     )

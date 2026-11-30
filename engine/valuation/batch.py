@@ -113,6 +113,7 @@ class BatchStore:
         self.industry = {}
         self.price = {}
         self.shares = {}
+        self.share_dates = {}
         def index(rows):
             return {str(row["SECURITY_CODE"]).zfill(6): row for row in rows}
 
@@ -147,6 +148,10 @@ class BatchStore:
                 self.price = {str(row["code"]).zfill(6): row for row in rows}
             elif kind == "shares":
                 self.shares = {str(row["code"]).zfill(6): row for row in rows}
+                self.share_dates = {
+                    str(row["code"]).zfill(6): _date(row.get("end_date"))
+                    for row in rows
+                }
 
     def annual_rows(self, code: str) -> dict[int, dict]:
         output: dict[int, dict] = {}
@@ -167,6 +172,10 @@ class BatchStore:
     def shares_for(self, code: str) -> float | None:
         row = self.shares.get(code) or {}
         return to_float(row.get("total_shares"))
+
+    def share_date_for(self, code: str) -> str | None:
+        """股本对应的报告期（ END_DATE ）；缺失返回 None。"""
+        return self.share_dates.get(str(code).zfill(6))
 
     def price_for(self, code: str) -> tuple[float | None, str | None]:
         row = self.price.get(code) or {}

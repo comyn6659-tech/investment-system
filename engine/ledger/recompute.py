@@ -252,7 +252,7 @@ def _evaluate_stock_batch(record: dict[str, Any], directory: Path, price: float 
     )
     result = evaluate_company(
         policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code,
-        pools=_pool_names(code),
+        pools=_pool_names(code), share_date=batch.share_date_for(code),
     )
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)

@@ -202,11 +202,24 @@ def run_monitoring(clock: datetime, *, dry_run: bool = False) -> list[dict[str, 
     return steps
 
 
+def _ex_rights_tolerance() -> float:
+    """除权识别容差只从个股规则文件读。"""
+    from engine.data.ex_rights import policy_tolerance
+
+    return policy_tolerance()
+
+
 def _run_steps(
     clock: datetime, *, skip_network: bool, dry_run: bool, light: bool
 ) -> list[dict[str, Any]]:
     """本次要跑的步骤：完整刷新含监测，轻量只做行情。"""
-    steps = [_step("quotes", lambda: quotes.refresh(now=clock, skip_network=skip_network))]
+    tolerance = _ex_rights_tolerance()
+    steps = [_step(
+        "quotes",
+        lambda: quotes.refresh(
+            now=clock, skip_network=skip_network, ex_rights_tolerance=tolerance,
+        ),
+    )]
     if not light and not skip_network:
         steps.extend(run_monitoring(clock, dry_run=dry_run))
     return steps
@@ -339,6 +352,10 @@ def summary_text(payload: dict[str, Any]) -> str:
         detail = item.get("reason") or item.get("error") or ""
         if item["step"] == "quotes" and item.get("price_date"):
             detail = f"价格日期 {item['price_date']}，{item.get('rows')} 行"
+            if item.get("ex_rights_error"):
+                detail += f"；除权识别失败：{item['ex_rights_error']}"
+            elif item.get("ex_rights_detected"):
+                detail += f"；识别除权 {item['ex_rights_detected']} 笔"
         if item.get("gap_summary"):
             detail = item["gap_summary"] + (f"；{detail}" if detail else "")
         if item["step"] == "earnings_update":

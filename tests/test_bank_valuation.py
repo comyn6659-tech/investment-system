@@ -97,7 +97,7 @@ def test_dividend_yield_and_percentile_share_the_same_series(monkeypatch):
 
 def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
              history_status="ok", months=106, price_date="2026-11-13", detail=None,
-             report_date="2026-09-30"):
+             report_date="2026-09-30", shares_date="2026-09-30"):
     """夹具：分位 10% → 候选；理论价照算（ROE 11%、B 9 元）但不参与结论。"""
     from engine.valuation.bank import BankValuationInputs
 
@@ -121,6 +121,7 @@ def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
     inputs = BankValuationInputs(
         code="600036", name="夹具银行", in_scope=True, bvps=bvps, price=price,
         price_date=price_date, report_date=report_date, in_bank_pool=True,
+        shares_date=shares_date,
     )
     return bank_module, policy, equity_policy, macro, inputs
 
@@ -224,6 +225,28 @@ def test_book_value_older_than_8_months_blocks_conclusion(monkeypatch):
     assert stale["conclusion"] == "undetermined"
     assert any("每股净资产过期" in reason and "2026-09-30" in reason
                for reason in stale["reasons"])
+
+
+def test_outdated_shares_block_bank_conclusion(monkeypatch):
+    """股本日期早于最近一次除权日：银行也无法判断，原因写清除权日（新 1-5）。"""
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, shares_date="2026-06-30",
+    )
+    monkeypatch.setattr(module.ex_rights, "latest_date", lambda code, **kwargs: "2026-10-20")
+    out = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14),
+    )
+    assert out["conclusion"] == "undetermined"
+    assert any("2026-10-20 除权，股本未更新" in reason for reason in out["reasons"])
+
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, shares_date="2026-12-31",
+    )
+    monkeypatch.setattr(module.ex_rights, "latest_date", lambda code, **kwargs: "2026-10-20")
+    out = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14),
+    )
+    assert out["conclusion"] == "candidate_buy_point"
 
 
 def test_series_expiry_ignores_empty_rows(monkeypatch):

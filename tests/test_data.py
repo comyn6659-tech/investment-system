@@ -501,3 +501,72 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
         if (project_root / ".git").exists():
             ignored = subprocess.run(["git", "check-ignore", "-q", str(path)], cwd=project_root)
             assert ignored.returncode == 1, f"{path} 被 git 忽略"
+
+# --- §2 送转除权识别与股本日期 -----------------------------------------------
+def _write_live_snapshot(live: Path, price_date: str, rows: list[dict]) -> None:
+    from engine.data.quote_payload import live_payload
+
+    live.mkdir(parents=True, exist_ok=True)
+    payload = live_payload(rows, now=datetime(2026, 11, 17, 16, 30, tzinfo=TZ))
+    (live / f"quotes-{price_date}.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    manifest_path = live / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {
+        "schema_version": "live-quotes-manifest/1", "snapshots": []}
+    manifest["snapshots"].append({"file": f"quotes-{price_date}.json", "price_date": price_date})
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_ex_rights_detection_uses_recorded_close_and_appends(tmp_path, monkeypatch):
+    """10 转 2：昨收 ÷ 系统上一交易日收盘 − 1 超过容差 → 记一笔除权。"""
+    from engine.data import ex_rights
+
+    live = tmp_path / "live"
+    _write_live_snapshot(live, "2026-11-16", [
+        {"code": "600519", "name": "贵州茅台", "price": 12.0, "price_date": "2026-11-16",
+         "previous_close": 12.0},
+    ])
+    monkeypatch.setattr(ex_rights, "LIVE_DIR", live)
+    path = tmp_path / "ex-rights.jsonl"
+    rows = [{"code": "600519", "name": "贵州茅台", "price": 10.0,
+             "price_date": "2026-11-17", "previous_close": 10.0}]
+    count = ex_rights.detect_and_append(
+        rows, price_date="2026-11-17", tolerance=0.01, path=path,
+        now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ),
+    )
+    assert count == 1
+    record = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert record["code"] == "600519" and record["date"] == "2026-11-17"
+    assert record["difference"] == pytest.approx(-1.0 / 6.0, abs=1e-6)
+    # 同一股票同一日期重复识别不重复记。
+    assert ex_rights.detect_and_append(
+        rows, price_date="2026-11-17", tolerance=0.01, path=path) == 0
+    assert ex_rights.share_stale("600519", "2026-06-30", path=path) == "2026-11-17"
+    assert ex_rights.share_stale("600519", "2026-12-31", path=path) is None
+
+
+def test_ex_rights_ignores_untrusted_1113_and_small_moves(tmp_path, monkeypatch):
+    """11-13 那份行情不是收盘价：跳过它；1% 以内的波动不算除权。"""
+    from engine.data import ex_rights
+
+    live = tmp_path / "live"
+    _write_live_snapshot(live, "2026-11-13", [
+        {"code": "600519", "price": 12.0, "price_date": "2026-11-13", "previous_close": 12.0},
+    ])
+    monkeypatch.setattr(ex_rights, "LIVE_DIR", live)
+    path = tmp_path / "ex-rights.jsonl"
+    skipped = ex_rights.detect(
+        [{"code": "600519", "name": "贵州茅台", "price": 10.0,
+          "price_date": "2026-11-16", "previous_close": 10.0}],
+        price_date="2026-11-16", tolerance=0.01,
+    )
+    assert skipped == [] and not path.exists()
+    _write_live_snapshot(live, "2026-11-16", [
+        {"code": "600519", "price": 10.0, "price_date": "2026-11-16", "previous_close": 10.0},
+    ])
+    small = ex_rights.detect(
+        [{"code": "600519", "name": "贵州茅台", "price": 10.05,
+          "price_date": "2026-11-17", "previous_close": 10.05}],
+        price_date="2026-11-17", tolerance=0.01,
+    )
+    assert small == []

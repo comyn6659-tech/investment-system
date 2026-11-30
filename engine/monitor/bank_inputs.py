@@ -32,7 +32,7 @@ from engine.valuation.batch import BatchStore
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LIVE_DIR = ROOT / "data" / "pool-valuation" / "live"
-EXTRA_COLUMNS = ("roe_latest", "financial_period", "balance_source")
+EXTRA_COLUMNS = ("roe_latest", "financial_period", "balance_source", "shares_date")
 HISTORY_SOURCE_EASTMONEY = "eastmoney"
 HISTORY_SOURCE_SYSTEM = "system"
 
@@ -159,6 +159,7 @@ def _refresh_row(
         item["price"] = price
     item["price_date"] = price_date or str(item.get("price_date") or "")
     item["bvps"] = (equity - other) / shares
+    item["shares_date"] = period
     if price is not None and item["bvps"]:
         item["pb_current"] = price / float(item["bvps"])
     _write_roe_fields(

@@ -46,6 +46,7 @@ REASON_PLAIN = {
     "CYCLICAL_INDUSTRY_LIST_MATCH": "行业属于明显周期行业，本版还没有实现周期位置判断，系统不给结论。",
     "MISSING_BUSINESS_EVIDENCE": "缺少判断所需的业务资料。",
     "MISSING_BANK_RISK_EVIDENCE": "银行的资本充足、不良率或拨备资料不足。",
+    "SHARES_STALE": "股本没有随除权更新，不能用来给结论。",
     "STALE_PRICE": "价格数据太旧，不能用来给结论。",
     "STALE_FINANCIALS": "财务数据太旧，不能用来给结论。",
     "MISSING_POLICY_FIELD": "缺少政策计算需要的字段。",
