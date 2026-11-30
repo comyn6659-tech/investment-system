@@ -10,6 +10,7 @@ PB-ROE 合理市净率仍算，但只用于 `--detail` 的参考倍数与 `--ban
 
 from __future__ import annotations
 
+import calendar
 import json
 from dataclasses import dataclass, replace
 from datetime import date
@@ -110,6 +111,32 @@ def price_freshness(
     }
 
 
+def _add_months(day: date, months: int) -> date:
+    """日历月加法：月末按目标月最后一天截断（用于净资产过期判断）。"""
+    total = day.year * 12 + (day.month - 1) + int(months)
+    year, month = divmod(total, 12)
+    month += 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def book_value_freshness(
+    policy: dict[str, Any], *, report_date: str | None, analysis_date: date,
+) -> dict[str, Any]:
+    """每股净资产报告期新鲜度：超过规则月数就写「每股净资产过期（报告期 X）」。"""
+    node = policy["parameters"]["book_value"]
+    limit = int(node["max_age_months"])
+    try:
+        day = date.fromisoformat(str(report_date or "")[:10])
+    except ValueError:
+        return {"status": "missing", "detail": "缺每股净资产报告期", "limit": limit}
+    stale = analysis_date > _add_months(day, limit)
+    return {
+        "status": "stale" if stale else "ok",
+        "detail": f"每股净资产过期（报告期 {day.isoformat()}）" if stale else None,
+        "limit": limit,
+    }
+
+
 def cost_of_equity(equity_policy: EquityPolicy, macro: dict[str, Any]) -> float:
     """r：与个股同一个函数、同一日期、同一溢价（公司溢价 0）。"""
     risk_free = normalized_risk_free(equity_policy, macro)["normalized"]
@@ -197,13 +224,15 @@ def _conclusion_reason(valuation: dict[str, Any], policy: dict[str, Any], conclu
 
 def _missing_reasons(
     valuation: dict[str, Any], policy: dict[str, Any], *, freshness: dict[str, Any],
-    min_months: int, stale_months: int,
+    book_value: dict[str, Any], min_months: int, stale_months: int,
 ) -> list[str]:
-    """算不出结论的原因：缺数、分位不足或过期、行情过期，逐项写清。"""
+    """算不出结论的原因：缺数、净资产或行情过期、分位不足或过期，逐项写清。"""
     reasons: list[str] = []
     history = valuation.get("history") or {}
     if valuation.get("bvps") is None:
         reasons.append("缺普通股每股净资产")
+    if book_value.get("status") in ("stale", "missing"):
+        reasons.append(str(book_value.get("detail")))
     if valuation.get("price") is None:
         reasons.append("缺现价")
     if valuation.get("pb_percentile") is None and reasons == []:
@@ -264,9 +293,13 @@ def value_bank(
         analysis_date=seen_on,
     )
     valuation["price_freshness"] = freshness
+    book_value = book_value_freshness(
+        policy, report_date=inputs.report_date, analysis_date=seen_on,
+    )
+    valuation["book_value_freshness"] = book_value
     reasons = _missing_reasons(
-        valuation, policy, freshness=freshness, min_months=min_months,
-        stale_months=stale_months,
+        valuation, policy, freshness=freshness, book_value=book_value,
+        min_months=min_months, stale_months=stale_months,
     )
     if not inputs.in_bank_pool:
         reasons.append(OUTSIDE_POOL_REASON)

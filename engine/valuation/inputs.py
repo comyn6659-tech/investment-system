@@ -35,6 +35,7 @@ class Rolling12M:
     net_profit_ttm: float | None
     ytd_revenue_yoy: float | None
     ytd_ebit_yoy: float | None
+    prior_missing: bool = False
 
     @property
     def has_interim(self) -> bool:
@@ -127,6 +128,10 @@ def _rolling_12m(history: FinancialHistory, snapshot: Any, base_year: int) -> Ro
     prior_ebit = _ebit_fact(snapshot, prior) if prior else None
     latest_profit = _fact_number(snapshot, period, "net_profit_parent") if period else None
     prior_profit = _fact_number(snapshot, prior, "net_profit_parent") if prior else None
+    prior_missing = bool(
+        period
+        and all(value is None for value in (prior_revenue, prior_ebit, prior_profit))
+    )
 
     def rolling(fiscal: float | None, current: float | None, previous: float | None) -> float | None:
         if fiscal is None or current is None or previous is None:
@@ -145,6 +150,7 @@ def _rolling_12m(history: FinancialHistory, snapshot: Any, base_year: int) -> Ro
         net_profit_ttm=rolling(profit_fy, latest_profit, prior_profit),
         ytd_revenue_yoy=yoy(latest_revenue, prior_revenue),
         ytd_ebit_yoy=yoy(latest_ebit, prior_ebit),
+        prior_missing=prior_missing,
     )
 
 
@@ -391,7 +397,16 @@ def extract_inputs(
     dividend_3y_total, ocf_capex_3y_total, dividend_missing = _dividend_totals(
         history, book, base, base_year, policy,
     )
-    interim_note = "" if rolling.has_interim else "今年还没有定期报告：最近 12 个月＝最近财年"
+    if rolling.has_interim:
+        interim_note = ""
+    elif rolling.period is not None and rolling.prior_missing:
+        from engine.valuation.batch import period_label
+
+        interim_note = (
+            f"有 {period_label(rolling.period)}，缺去年同期，最近 12 个月只用年报"
+        )
+    else:
+        interim_note = "今年还没有定期报告：最近 12 个月＝最近财年"
     notes = _extraction_notes(
         missing_debt=missing_debt, cagr5=cagr5, cash_equivalents=cash_equivalents,
         interest_missing=interest_missing, interim_note=interim_note,
@@ -418,6 +433,7 @@ def extract_inputs(
         dividend_missing_years=tuple(dividend_missing),
         cash_equivalents=cash_equivalents, cash_operating_share=cash_share,
         interim_period=rolling.period, ytd_ebit_yoy=rolling.ytd_ebit_yoy,
+        interim_prior_missing=rolling.prior_missing,
     )
 
 

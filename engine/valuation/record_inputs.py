@@ -26,7 +26,7 @@ def usable_number(snapshot: Snapshot | None, fact_id: str) -> float | None:
 
 def inputs_payload(inputs: CompanyInputs) -> dict[str, Any]:
     """写进记录的输入快照：每个数字都能与年报逐项核对。"""
-    return {
+    payload = {
         'revenue_fy': inputs.revenue_fy, 'revenue_ttm': inputs.revenue_ttm,
         'ytd_revenue_yoy': inputs.ytd_revenue_yoy,
         'ebit_fy': inputs.ebit_fy, 'ebit_ttm': inputs.ebit_ttm,
@@ -54,6 +54,9 @@ def inputs_payload(inputs: CompanyInputs) -> dict[str, Any]:
         'available_years': inputs.available_years, 'ebitda': inputs.ebitda,
         'notes': list(inputs.notes),
     }
+    if inputs.interim_prior_missing:
+        payload['interim_prior_missing'] = True
+    return payload
 
 
 def _payout_stats(

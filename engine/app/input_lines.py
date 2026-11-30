@@ -8,6 +8,15 @@ from __future__ import annotations
 from typing import Any
 
 from engine.app.formatting import pct, scale
+from engine.valuation.batch import period_label
+
+
+def _missing_interim_text(inputs: dict[str, Any]) -> str:
+    """缺最近 12 个月时的卡片说法：有本期、缺去年同期时如实写，不说「今年还没有定期报告」。"""
+    period = inputs.get("interim_period")
+    if period and inputs.get("interim_prior_missing"):
+        return f"有 {period_label(period)}，缺去年同期，最近 12 个月只用年报"
+    return "今年还没有定期报告"
 
 
 def _nopat_line(record: dict[str, Any]) -> str:
@@ -21,7 +30,7 @@ def _nopat_line(record: dict[str, Any]) -> str:
     if ebit_ttm is None:
         value = (ebit_fy or 0.0) * (1.0 - tax)
         head = (
-            f"正常经营利润：{label} {scale(ebit_fy)}（今年还没有定期报告） "
+            f"正常经营利润：{label} {scale(ebit_fy)}（{_missing_interim_text(inputs)}） "
             f"×（1 − 实际税率 {pct(tax)}）＝ {scale(value)}"
         )
     else:
@@ -63,7 +72,10 @@ def _roic_line(record: dict[str, Any]) -> str:
     if roe_5y is None and roe_ttm is None:
         return "起始回报：缺 ROE，按 0（增长不创造价值）"
     if roe_ttm is None:
-        return f"起始回报：近 5 年平均 ROE {pct(roe_5y, 2)}（今年还没有定期报告，只用 5 年平均）"
+        return (
+            f"起始回报：近 5 年平均 ROE {pct(roe_5y, 2)}"
+            f"（{_missing_interim_text(inputs)}，只用 5 年平均）"
+        )
     if roe_5y is None:
         return f"起始回报：最近 12 个月 ROE {pct(roe_ttm, 2)}（缺 5 年平均）"
     return (
@@ -80,7 +92,10 @@ def _growth_line(record: dict[str, Any]) -> str:
         return "增长起点：缺近 5 年营业收入，按 0"
     if ytd is None:
         used = min(0.10, max(0.0, float(cagr)))
-        return f"增长起点：5 年复合 {pct(cagr)}（今年还没有累计数，只用 5 年复合增速）→ {pct(used)}"
+        return (
+            f"增长起点：5 年复合 {pct(cagr)}"
+            f"（{_missing_interim_text(inputs)}，只用 5 年复合增速）→ {pct(used)}"
+        )
     used = min(0.10, max(0.0, float(cagr)), max(0.0, float(ytd)))
     return (
         f"增长起点：min（5 年复合 {pct(cagr)}，今年累计营收同比 {pct(ytd)}）"

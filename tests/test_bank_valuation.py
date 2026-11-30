@@ -96,7 +96,8 @@ def test_dividend_yield_and_percentile_share_the_same_series(monkeypatch):
 
 
 def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
-             history_status="ok", months=106, price_date="2026-11-13", detail=None):
+             history_status="ok", months=106, price_date="2026-11-13", detail=None,
+             report_date="2026-09-30"):
     """夹具：分位 10% → 候选；理论价照算（ROE 11%、B 9 元）但不参与结论。"""
     from engine.valuation.bank import BankValuationInputs
 
@@ -119,7 +120,7 @@ def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
     )
     inputs = BankValuationInputs(
         code="600036", name="夹具银行", in_scope=True, bvps=bvps, price=price,
-        price_date=price_date, report_date="2026-09-30", in_bank_pool=True,
+        price_date=price_date, report_date=report_date, in_bank_pool=True,
     )
     return bank_module, policy, equity_policy, macro, inputs
 
@@ -200,6 +201,41 @@ def test_missing_inputs_short_history_and_stale_sequence(monkeypatch):
     assert out["price_freshness"]["status"] == "stale"
     assert any("行情过期" in reason for reason in out["reasons"])
     assert out["conclusion"] == "undetermined"
+
+
+def test_book_value_older_than_8_months_blocks_conclusion(monkeypatch):
+    """每股净资产报告期超过 8 个月：无法判断，原因写清报告期（新 1-1）。
+
+    手算：2026-09-30 + 8 个月 = 2027-05-30；2027-05-29 还没过期，2027-06-01 过期。
+    """
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, price_date="2027-05-29", report_date="2026-09-30",
+    )
+    fresh = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2027, 5, 29),
+    )
+    assert fresh["book_value_freshness"]["status"] == "ok"
+    assert fresh["conclusion"] == "candidate_buy_point"
+
+    stale = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2027, 6, 1),
+    )
+    assert stale["book_value_freshness"]["status"] == "stale"
+    assert stale["conclusion"] == "undetermined"
+    assert any("每股净资产过期" in reason and "2026-09-30" in reason
+               for reason in stale["reasons"])
+
+
+def test_series_expiry_ignores_empty_rows(monkeypatch):
+    """序列过期按最后一个有市净率的月份算；后面的空行不能把过期保护弄失效（新 2-1）。"""
+    rows = _series_rows(100, start=(2018, 1))  # 最后一个有数月份 2026-04
+    rows += [
+        {"code": "600036", "month": "2026-06", "date": "2026-06-30", "close": "",
+         "pb": "", "trailing_dps": "0.20", "dividend_yield": "", "source": "system"},
+    ]
+    item = _position(monkeypatch, rows, today="2026-07")
+    assert item["status"] == "stale"
+    assert "2026-04" in item["detail"]
 
 
 def test_outside_pool_bank_keeps_numbers_but_no_formal_conclusion(monkeypatch):
@@ -410,18 +446,25 @@ def _make_bank_dir(tmp_path: Path, *, november_date: str | None = None) -> Path:
     return base
 
 
-def _make_live_dir(tmp_path: Path) -> Path:
-    """系统行情快照：2026-11 只给招商银行一条收盘价，工商银行取不到。"""
-    live = tmp_path / "live"
-    live.mkdir()
-    payload = {"schema_version": "live-quotes/1", "price_date": "2026-11-27",
-               "rows": [{"code": "600036", "price": 30.0, "price_date": "2026-11-27"}]}
-    (live / "quotes-2026-11-27.json").write_text(json.dumps(payload), encoding="utf-8")
+def _write_live(live: Path, snapshots: list[tuple[str, list[dict]]]) -> Path:
+    live.mkdir(exist_ok=True)
+    entries = []
+    for price_date, rows in snapshots:
+        name = f"quotes-{price_date}.json"
+        payload = {"schema_version": "live-quotes/1", "price_date": price_date, "rows": rows}
+        (live / name).write_text(json.dumps(payload), encoding="utf-8")
+        entries.append({"file": name, "price_date": price_date})
     (live / "manifest.json").write_text(json.dumps({
-        "schema_version": "live-quotes-manifest/1",
-        "snapshots": [{"file": "quotes-2026-11-27.json", "price_date": "2026-11-27"}],
+        "schema_version": "live-quotes-manifest/1", "snapshots": entries,
     }), encoding="utf-8")
     return live
+
+
+def _make_live_dir(tmp_path: Path) -> Path:
+    """系统行情快照：2026-11 只给招商银行一条收盘价，工商银行取不到。"""
+    return _write_live(tmp_path / "live", [(
+        "2026-11-27", [{"code": "600036", "price": 30.0, "price_date": "2026-11-27"}],
+    )])
 
 
 def test_append_month_history_writes_month_end_row_once(tmp_path, monkeypatch):
@@ -435,7 +478,7 @@ def test_append_month_history_writes_month_end_row_once(tmp_path, monkeypatch):
     result = bank_inputs.append_month_history(
         bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
     )
-    assert result.month == "2026-11" and result.rows_written == 2
+    assert result.month == "2026-11" and result.rows_written == 1
     assert result.rows_without_price == 1
     manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["current_history"] == "history-2026-11.csv.gz"
@@ -448,14 +491,14 @@ def test_append_month_history_writes_month_end_row_once(tmp_path, monkeypatch):
     assert float(new["600036"]["pb"]) == pytest.approx(1.50)
     assert new["600036"]["trailing_dps"] == "0.20"
     assert float(new["600036"]["dividend_yield"]) == pytest.approx(0.20 / 30.0)
-    # 工商银行取不到收盘价：留空，不估算。
-    assert new["601398"]["close"] == "" and new["601398"]["pb"] == ""
+    # 工商银行取不到收盘价：不写空行，这一月没有它的新行。
+    assert "601398" not in new
     again = bank_inputs.append_month_history(bank_dir=base.parent, now=datetime(2026, 12, 2, 9, 0))
     assert again.rows_written == 0 and again.file == base / "history-2026-11.csv.gz"
 
 
 def test_append_month_history_replaces_unfinished_month_row(tmp_path, monkeypatch):
-    """该月已有月中行（东方财富 11-13 那种）→ 下月初用系统月末行整月替换，不留两份。"""
+    """该月已有月中行（东方财富 11-13 那种）→ 有收盘价的换成月末行；没新价的旧行保留。"""
     from engine.monitor import bank_inputs
     from engine.pools.tables import read_table
 
@@ -464,18 +507,22 @@ def test_append_month_history_replaces_unfinished_month_row(tmp_path, monkeypatc
     result = bank_inputs.append_month_history(
         bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
     )
-    assert result.month == "2026-11" and result.rows_written == 2
+    assert result.month == "2026-11" and result.rows_written == 1
     assert result.rows_without_price == 1
     manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["current_history"] == "history-2026-11.csv.gz"
     rows = read_table(base / "history-2026-11.csv.gz")
     november = {row["code"]: row for row in rows if row["month"] == "2026-11"}
-    assert len(november) == 2, "月中行要被月末行替换，不能两份并存"
+    assert len(november) == 2, "月中行不能被空行替换，也不能两份并存"
     # 招商银行：月末收盘价 30 ÷ 每股净资产 20 ＝ 1.50 倍；日期换成系统最后一个行情日。
-    assert all(row["source"] == "system" for row in november.values())
-    assert all(row["date"] == "2026-11-27" for row in november.values())
+    assert november["600036"]["source"] == "system"
+    assert november["600036"]["date"] == "2026-11-27"
     assert float(november["600036"]["close"]) == 30.0
     assert float(november["600036"]["pb"]) == pytest.approx(1.50)
+    # 工商银行没有新收盘价：11-13 的旧行（有市净率）原样保留，不用空行替换。
+    assert november["601398"]["source"] == "eastmoney"
+    assert november["601398"]["date"] == "2026-11-13"
+    assert float(november["601398"]["pb"]) == pytest.approx(0.50)
     # 其他月份的东方财富旧行原样保留。
     assert sum(1 for row in rows if row["month"] == "2026-10") == 2
     assert all(row["source"] == "eastmoney" for row in rows if row["month"] != "2026-11")
@@ -514,3 +561,40 @@ def test_history_digest_only_covers_months_before_cutoff(tmp_path, monkeypatch):
     )
     assert bank_history.history_digest(before_month="2026-11") == before
     assert bank_history.history_digest(before_month=None) != before
+
+
+def test_append_month_history_fills_all_missing_months(tmp_path, monkeypatch):
+    """补齐最后一个有市净率的月份到上个月之间缺的所有月份（不只上一个月）（新 2-1）。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path)
+    # 把 2026-10、2026-11 的行删掉，模拟连续两个月没运行。
+    rows = read_table(base / "history.csv.gz")
+    rows = [row for row in rows if row["month"] != "2026-10"]
+    from engine.pools.tables import write_table
+    write_table(
+        base / "history.csv.gz", rows,
+        ["code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield"],
+        metadata={"table_id": "history", "kind": "bank-valuation-history"},
+    )
+    live = _write_live(tmp_path / "live", [
+        ("2026-10-30", [
+            {"code": "600036", "price": 25.0, "price_date": "2026-10-30"},
+            {"code": "601398", "price": 12.0, "price_date": "2026-10-30"},
+        ]),
+        ("2026-11-27", [
+            {"code": "600036", "price": 30.0, "price_date": "2026-11-27"},
+            {"code": "601398", "price": 13.0, "price_date": "2026-11-27"},
+        ]),
+    ])
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", live)
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.month == "2026-11" and result.rows_written == 4
+    written = read_table(base.parent / "valuation-v2" / "history-2026-11.csv.gz")
+    october = {row["code"]: row for row in written if row["month"] == "2026-10"}
+    november = {row["code"]: row for row in written if row["month"] == "2026-11"}
+    assert float(october["600036"]["pb"]) == pytest.approx(25.0 / 20.0)
+    assert float(november["601398"]["pb"]) == pytest.approx(13.0 / 10.0)

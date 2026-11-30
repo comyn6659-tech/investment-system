@@ -27,6 +27,7 @@ class CompanyInputs:
     cash_operating_share: float = 0.02
     interim_period: str | None = None
     ytd_ebit_yoy: float | None = None
+    interim_prior_missing: bool = False
 
 
 __all__ = ["CompanyInputs"]

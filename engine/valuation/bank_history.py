@@ -80,7 +80,11 @@ def _percentile(values: list[float], current: float) -> float:
 
 
 def _latest_series_month(items: list[dict[str, Any]]) -> str | None:
-    months = [str(row.get("month") or "") for row in items if row.get("month")]
+    """最后一个有市净率的月份；没有数的空行不算，过期判断看它。"""
+    months = [
+        str(row.get("month") or "") for row in items
+        if row.get("month") and to_float(row.get("pb")) is not None
+    ]
     return max(months) if months else None
 
 

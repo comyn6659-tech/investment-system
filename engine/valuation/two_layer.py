@@ -200,6 +200,16 @@ def competitive_years(policy: EquityPolicy, pools: Iterable[str]) -> tuple[int, 
     return years, f"{label}：竞争优势期 {years} 年"
 
 
+def _missing_interim_note(inputs: CompanyInputs, tail: str) -> str:
+    """缺最近 12 个月时的说明：有本期、缺去年同期时不能再说「今年还没有定期报告」。"""
+    if inputs.interim_period and inputs.interim_prior_missing:
+        from engine.valuation.batch import period_label
+
+        return f"有 {period_label(inputs.interim_period)}，缺去年同期：{tail}"
+    prefix = "今年还没有累计营业收入" if "增速" in tail else "今年还没有定期报告"
+    return f"{prefix}：{tail}"
+
+
 def growth_inputs(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, float, list[str]]:
     """起始回报 ROIC₀（近 5 年平均与最近 12 个月 ROE 取低）与起始增速 g₀（两个候选取低）。"""
     notes: list[str] = []
@@ -210,7 +220,7 @@ def growth_inputs(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, f
     else:
         roic0 = min(float(value) for value in roe_candidates)
         if inputs.roe_ttm is None:
-            notes.append("今年还没有定期报告：起始回报只用近 5 年平均 ROE")
+            notes.append(_missing_interim_note(inputs, "起始回报只用近 5 年平均 ROE"))
     floor = policy.value("competitive_advantage.growth_floor")
     cap = policy.value("forecast.growth_cap")
     if inputs.revenue_cagr5 is None:
@@ -219,7 +229,7 @@ def growth_inputs(policy: EquityPolicy, inputs: CompanyInputs) -> tuple[float, f
     else:
         growth0 = min(cap, max(floor, float(inputs.revenue_cagr5)))
         if inputs.ytd_revenue_yoy is None:
-            notes.append("今年还没有累计营业收入：起始增速只用 5 年复合增速")
+            notes.append(_missing_interim_note(inputs, "起始增速只用 5 年复合增速"))
         else:
             growth0 = min(growth0, max(floor, float(inputs.ytd_revenue_yoy)))
     return roic0, growth0, notes

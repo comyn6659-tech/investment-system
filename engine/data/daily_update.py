@@ -348,6 +348,9 @@ def summary_text(payload: dict[str, Any]) -> str:
                 or item.get("reason")
                 or ""
             )
+            if item["status"] == "failed":
+                errors = [str(text) for text in item.get("errors") or [] if text]
+                detail = "；".join(errors) or item.get("error") or detail
         if item["step"] == "monitoring_scan":
             counts = item.get("counts") or {}
             if counts:

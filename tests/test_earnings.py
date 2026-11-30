@@ -17,7 +17,7 @@ import pytest
 from engine.app.service import AskService
 from engine.app.stock_cards import stock_card
 from engine.ledger.conclusions import ConclusionLedger, ConclusionRecord
-from engine.monitor.bank_inputs import refresh_inputs
+from engine.monitor.bank_inputs import BankInputsRefreshError, refresh_inputs
 from engine.monitor.batch import (
     BALANCE_COLUMNS,
     CASHFLOW_COLUMNS,
@@ -32,7 +32,10 @@ from engine.monitor.ledger import MonitoringStore
 from engine.pools.snapshot import build_snapshot_dir
 from engine.pools.tables import read_table, write_table
 from engine.valuation.bank import BankValuationInputs, current_inputs
+from engine.data.financials_annual import load_annual_history, load_dividend_records
+from engine.data.financials_dividends import build_dividend_book
 from engine.valuation.batch import BatchStore, build_snapshot
+from engine.valuation.inputs import extract_inputs
 from engine.valuation.market import MarketContext
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,6 +51,19 @@ class FakeEarningsSource:
         field = {"balance": ("TOTAL_PARENT_EQUITY", 1100), "income": ("PARENT_NETPROFIT", 110)}
         key, value = field.get(statement, ("NETCASH_OPERATE", 150))
         return [{"SECURITY_CODE": code, key: value, "REPORT_DATE": period} for code in self.codes]
+
+
+class FakeBankBalanceSource:
+    """银行资产负债表夹具：按代码给出归母净资产、其他权益工具、股本与报告期。"""
+
+    def __init__(self, records: dict[str, dict]):
+        self.records = records
+        self.calls: list[tuple[str, str]] = []
+
+    def fetch_balance(self, code: str, period: str) -> dict | None:
+        self.calls.append((code, period))
+        record = self.records.get(code)
+        return dict(record) if record else None
 
 
 class FakeBalanceSource:
@@ -225,9 +241,8 @@ def test_conclusion_change_appends_formal_then_reversal(tmp_path, monkeypatch):
     assert any("无法判断（改判）" in item["detail"] for item in store.changes())
 
 
-def test_bank_inputs_refresh_uses_new_report(tmp_path):
-    pool, _previous = _make_pool(tmp_path, ["600519", "000333", "600036"])
-    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
+def _bank_input_fixture(tmp_path):
+    """最小的银行估值输入表：一家银行、一份旧输入与清单。"""
     valuation = tmp_path / "bank-pool" / "valuation-v2"
     valuation.mkdir(parents=True)
     columns = [
@@ -247,20 +262,49 @@ def test_bank_inputs_refresh_uses_new_report(tmp_path):
         "npl_change_5y": "0", "provision_coverage": "300", "loss_years_7": "0",
         "data_complete": "True", "pb_current": "0.9",
     }], columns, metadata={"table_id": "inputs", "kind": "bank_valuation_inputs"})
-    old_bytes = old_path.read_bytes()
     (valuation / "manifest.json").write_text(
         json.dumps({"current_inputs": "inputs.csv.gz", "current_history": "history.csv.gz"}) + "\n", encoding="utf-8")
-    result = refresh_inputs(batch=BatchStore(build.directory), bank_dir=valuation.parent,
-                            now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ))
-    assert (result.period, result.rows_updated) == ("2026-12-31", 1)
+    return valuation, old_path
+
+
+def test_bank_inputs_refresh_uses_bank_balance_and_new_quarter(tmp_path):
+    """财报季从银行资产负债表刷新净资产：报告期更新到一季报，不沿用旧值。"""
+    pool, _previous = _make_pool(tmp_path, ["600519", "600036"])
+    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
+    valuation, old_path = _bank_input_fixture(tmp_path)
+    old_bytes = old_path.read_bytes()
+    source = FakeBankBalanceSource({"600036": {
+        "code": "600036", "report_date": "2027-03-31", "parent_equity": 1200.0,
+        "other_equity_tool": 0.0, "share_capital": 100.0,
+    }})
+    result = refresh_inputs(
+        batch=BatchStore(build.directory), bank_dir=valuation.parent,
+        now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ), period="2027-03-31", source=source,
+    )
+    assert (result.period, result.rows_updated) == ("2027-03-31", 1)
+    assert source.calls == [("600036", "2027-03-31")]
     assert old_path.read_bytes() == old_bytes
     new_path = current_inputs(valuation)
-    assert new_path.name == "inputs-2026-12-31.csv.gz"
+    assert new_path.name == "inputs-2027-03-31.csv.gz"
     row = read_table(new_path)[0]
-    assert row["report_date"] == "2026-12-31" and float(row["parent_equity"]) == 1100.0
-    expected_roe = 110 / ((1000 + 1100) / 2)
-    assert float(row["roe_latest"]) == pytest.approx(expected_roe)
-    assert BankValuationInputs.from_row(row, in_bank_pool=True).bvps == pytest.approx(11.0)
+    assert row["report_date"] == "2027-03-31"
+    assert float(row["parent_equity"]) == 1200.0
+    assert row["balance_source"] == "eastmoney.f10.balance"
+    assert BankValuationInputs.from_row(row, in_bank_pool=True).bvps == pytest.approx(12.0)
+
+
+def test_bank_inputs_refresh_fails_and_lists_missing_banks(tmp_path):
+    """更新家数少于应更新家数：这一步报 failed，并列出缺哪几家，不写半成品。"""
+    pool, _previous = _make_pool(tmp_path, ["600519", "600036"])
+    build = _build_annual(pool, tmp_path / "cache", ["600519", "600036"])
+    valuation, old_path = _bank_input_fixture(tmp_path)
+    with pytest.raises(BankInputsRefreshError, match="应更新 1 家，实际 0 家.*600036"):
+        refresh_inputs(
+            batch=BatchStore(build.directory), bank_dir=valuation.parent,
+            now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ), period="2027-03-31",
+            source=FakeBankBalanceSource({}),
+        )
+    assert current_inputs(valuation) == old_path
 
 
 def test_applied_seasons_reads_current_snapshot_manifest(tmp_path):
@@ -633,3 +677,102 @@ def test_append_refused_when_ledger_chain_broken(tmp_path, monkeypatch):
     result = refresh(2)
     assert ledger_path.read_text(encoding="utf-8") == before, "链坏了还写入了新行"
     assert any("链校验失败" in str(item.get("error")) for item in result["errors"]), result
+
+
+# --- §1 最近 12 个月：抓本期同时抓去年同期（一季报、半年报） -----------------
+class FakeRollingSource:
+    """按报告期给营收、利润总额与归母净利润的财报夹具。"""
+
+    def __init__(self, revenue: dict[str, float], pretax: dict[str, float]):
+        self.revenue = revenue
+        self.pretax = pretax
+
+    def fetch_statement(self, statement: str, period: str) -> list[dict]:
+        if statement == "income":
+            row = {
+                "SECURITY_CODE": "600519", "REPORT_DATE": period,
+                "TOTAL_OPERATE_INCOME": self.revenue.get(period, 0.0),
+                "TOTAL_PROFIT": self.pretax.get(period, 0.0),
+                "INCOME_TAX": self.pretax.get(period, 0.0) * 0.25,
+                "FINANCE_EXPENSE": 0.0,
+                "PARENT_NETPROFIT": self.pretax.get(period, 0.0) * 0.75,
+                "NETPROFIT": self.pretax.get(period, 0.0) * 0.75,
+            }
+            return [row]
+        if statement == "balance":
+            return [{"SECURITY_CODE": "600519", "TOTAL_PARENT_EQUITY": 1200.0,
+                     "REPORT_DATE": period}]
+        return [{"SECURITY_CODE": "600519", "NETCASH_OPERATE": 200.0,
+                 "REPORT_DATE": period}]
+
+
+def _rolling_inputs(tmp_path, *, interim_periods, revenues, pretax):
+    pool, _old = _make_pool(tmp_path, ["600519"])
+    source = FakeRollingSource(revenues, pretax)
+    build = build_earnings_snapshot(
+        season="2027-annual" if "2026-12-31" in revenues else "2027-interim",
+        period="2026-12-31" if "2026-12-31" in revenues else "2027-06-30",
+        kind="annual" if "2026-12-31" in revenues else "interim",
+        interim_periods=interim_periods, source=source, pool_dir=pool,
+        cache_tables=tmp_path / "cache", now=datetime(2027, 5, 6, 18, 30, tzinfo=TZ),
+    )
+    store = BatchStore(build.directory)
+    snapshot = build_snapshot(store, "600519")
+    policy = __import__("engine.valuation.policy", fromlist=["load_policy"]).load_policy(
+        ROOT / "data/policies" / "equity-policy-v2.0.json")
+    history = load_annual_history(snapshot)
+    book = build_dividend_book(load_dividend_records(snapshot), as_of=snapshot.as_of)
+    inputs = extract_inputs(
+        instrument_id=snapshot.instrument_id, snapshot=snapshot, history=history, book=book,
+        shares=100.0, price=10.0, base_year=2026, policy=policy,
+    )
+    return store, inputs
+
+
+def test_earnings_fetch_prior_year_q1_for_rolling_12m(tmp_path):
+    """5/5 同时抓今年一季报与去年一季报：最近 12 个月 ＝ 2026 年报 ＋ 2027Q1 − 2026Q1。"""
+    revenues = {"2026-12-31": 1000.0, "2027-03-31": 300.0, "2026-03-31": 250.0}
+    pretax = {"2026-12-31": 200.0, "2027-03-31": 60.0, "2026-03-31": 50.0}
+    store, inputs = _rolling_inputs(
+        tmp_path, interim_periods=("2027-03-31", "2026-03-31"),
+        revenues=revenues, pretax=pretax,
+    )
+    assert store.has_period("600519", "2027-03-31")
+    assert store.has_period("600519", "2026-03-31")
+    assert inputs.revenue_ttm == pytest.approx(1000.0 + 300.0 - 250.0)
+    assert inputs.ebit_ttm == pytest.approx(200.0 + 60.0 - 50.0)
+    assert inputs.interim_period == "2027-03-31" and inputs.interim_prior_missing is False
+
+
+def test_earnings_fetch_prior_year_half_for_rolling_12m(tmp_path):
+    """9/5 抓今年半年报与去年半年报（不复用一季报）。"""
+    revenues = {"2026-12-31": 1000.0, "2027-06-30": 520.0, "2026-06-30": 480.0}
+    pretax = {"2026-12-31": 200.0, "2027-06-30": 100.0, "2026-06-30": 90.0}
+    store, inputs = _rolling_inputs(
+        tmp_path, interim_periods=("2027-06-30", "2026-06-30"),
+        revenues=revenues, pretax=pretax,
+    )
+    assert store.has_period("600519", "2027-06-30")
+    assert inputs.revenue_ttm == pytest.approx(1000.0 + 520.0 - 480.0)
+    assert inputs.interim_period == "2027-06-30" and inputs.interim_prior_missing is False
+
+
+def test_earnings_missing_prior_year_notes_it_on_card(tmp_path):
+    """有本期、缺去年同期：卡片写「有 [本期]，缺去年同期，最近 12 个月只用年报」。"""
+    from engine.app.input_lines import input_lines
+
+    record = {
+        "base_year": 2026,
+        "inputs": {
+            "ebit_fy": 200.0, "ebit_ttm": None, "tax_rate": 0.25,
+            "cash_equivalents": 100.0, "cash_operating_share": 0.02,
+            "revenue_ttm": 1000.0, "available_cash": 80.0,
+            "roe_5y": 0.12, "roe_ttm": None, "revenue_cagr5": 0.06,
+            "ytd_revenue_yoy": None, "interim_period": "2027-03-31",
+            "interim_prior_missing": True,
+        },
+        "two_layer": {"tax": {"statutory": 0.25, "explicit_years": 5}},
+    }
+    text = "\n".join(input_lines(record))
+    assert "今年还没有定期报告" not in text
+    assert "有 2027 一季报，缺去年同期，最近 12 个月只用年报" in text

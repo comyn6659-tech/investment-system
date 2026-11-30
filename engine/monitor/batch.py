@@ -180,36 +180,60 @@ def _write_statement(
     return path
 
 
+def _existing_periods(manifest: Mapping[str, Any], kind: str) -> set[str]:
+    """快照里已有的某类报表报告期：已有的期间不重抓。"""
+    return {
+        str(entry.get("report_date"))
+        for entry in _table_entries(manifest)
+        if str(entry.get("kind")) == kind and entry.get("report_date")
+    }
+
+
 def _write_new_statements(
     *,
     kind: str,
     period: str,
+    interim_periods: Iterable[str],
     source: Any,
     cache_tables: Path,
     stamp: str,
-) -> tuple[list[Path], dict[str, int]]:
-    """抓一个报告期的报表并写成表文件；返回（新表路径, 各表行数）。"""
-    statements = ("balance", "income", "cashflow") if kind == "annual" else ("income",)
+    existing_annual: set[str],
+    existing_interim: set[str],
+) -> tuple[list[Path], dict[str, int], list[Path]]:
+    """抓本次财报季的报表并写成表文件；返回（新表路径, 各表行数, 本期主表路径）。
+
+    年报季抓三张年报表；季报只抓利润表。`interim_periods` 里已有的期间不重抓，
+    去年同期因此不会在每次运行时重复下载。
+    """
     new_paths: list[Path] = []
     row_counts: dict[str, int] = {}
-    for statement in statements:
-        table_kind, columns, interface = (
-            STATEMENT_KINDS[statement] if kind == "annual" else INTERIM_KIND
-        )
-        rows = source.fetch_statement(statement, period)
-        row_counts[table_kind] = len(rows)
-        new_paths.append(
-            _write_statement(
-                rows,
-                kind=table_kind,
-                period=period,
-                columns=columns,
-                interface=interface,
-                cache_tables=cache_tables,
-                stamp=stamp,
+    primary_paths: list[Path] = []
+    if kind == "annual" and period not in existing_annual:
+        for statement in ("balance", "income", "cashflow"):
+            table_kind, columns, interface = STATEMENT_KINDS[statement]
+            rows = source.fetch_statement(statement, period)
+            row_counts[table_kind] = len(rows)
+            path = _write_statement(
+                rows, kind=table_kind, period=period, columns=columns,
+                interface=interface, cache_tables=cache_tables, stamp=stamp,
             )
+            new_paths.append(path)
+            primary_paths.append(path)
+    targets = interim_periods if kind == "annual" else (period, *interim_periods)
+    for target in dict.fromkeys(str(item) for item in targets):
+        if target in existing_interim:
+            continue
+        rows = source.fetch_statement("income", target)
+        table_kind, columns, interface = INTERIM_KIND
+        path = _write_statement(
+            rows, kind=table_kind, period=target, columns=columns,
+            interface=interface, cache_tables=cache_tables, stamp=stamp,
         )
-    return new_paths, row_counts
+        row_counts[f"{table_kind}:{target}"] = len(rows)
+        new_paths.append(path)
+        if target == period:
+            primary_paths.append(path)
+    return new_paths, row_counts, primary_paths
 
 
 def _switch_pointer(
@@ -273,45 +297,18 @@ def _updated_build_stats(
     return build_stats
 
 
-def build_earnings_snapshot(
-    *,
-    season: str,
-    period: str,
-    kind: str,
-    source: Any,
-    pool_dir: Path | None = None,
-    cache_tables: Path | None = None,
-    now: datetime | None = None,
-    dry_run: bool = False,
+def _publish_earnings_snapshot(
+    *, pool_dir: Path, old_dir: Path, old_manifest: Mapping[str, Any], old_id: str,
+    new_paths: list[Path], primary_paths: list[Path], row_counts: dict[str, int],
+    season: str, period: str, kind: str, stamp: str, clock: datetime,
 ) -> SnapshotBuild:
-    """抓取一个报告期的新财报，生成新快照并切换 `current`；旧快照保留。"""
-    clock = clock_now(default=now)
-    pool_dir = Path(pool_dir or POOL_DIR)
-    temporary_cache = None
-    if cache_tables is None:
-        temporary_cache = tempfile.TemporaryDirectory(prefix="earnings-tables-")
-        cache_tables = Path(temporary_cache.name)
-    cache_tables = Path(cache_tables)
-    old_dir, old_manifest = current_snapshot_dir(pool_dir)
-    old_id = str(old_manifest.get("snapshot_id") or "")
-    stamp = clock.isoformat(timespec="seconds")
-
-    new_paths, row_counts = _write_new_statements(
-        kind=kind, period=period, source=source, cache_tables=cache_tables, stamp=stamp
-    )
-    if dry_run:
-        return SnapshotBuild(
-            snapshot_id="(dry-run)",
-            directory=old_dir,
-            previous_snapshot_id=old_id,
-            period=period,
-            season=season,
-            kind=kind,
-            rows=row_counts,
-            missing_companies=0,
-        )
-
-    old_paths = [old_dir / str(entry["file"]) for entry in old_manifest.get("tables") or []]
+    """把新表与旧表合成新快照并切换指针；返回本次财报季的结果。"""
+    new_names = {path.name for path in new_paths}
+    old_paths = [
+        old_dir / str(entry["file"])
+        for entry in old_manifest.get("tables") or []
+        if str(entry["file"]) not in new_names
+    ]
     directory, manifest = build_snapshot_dir(
         old_paths + new_paths,
         parent=pool_dir,
@@ -325,28 +322,56 @@ def build_earnings_snapshot(
         ),
     )
     new_id = _switch_pointer(
-        pool_dir,
-        directory=directory,
-        manifest=manifest,
-        season=season,
-        period=period,
-        kind=kind,
-        previous_id=old_id,
-        stamp=stamp,
-        as_of=clock.date().isoformat(),
+        pool_dir, directory=directory, manifest=manifest, season=season, kind=kind,
+        period=period, previous_id=old_id, stamp=stamp, as_of=clock.date().isoformat(),
     )
     universe_codes = _universe_codes(old_dir / "universe.csv.gz")
-    new_codes = _statement_codes(new_paths)
-    missing = len(universe_codes - new_codes) if universe_codes else 0
+    new_codes = _statement_codes(primary_paths)
     return SnapshotBuild(
-        snapshot_id=new_id,
-        directory=directory,
-        previous_snapshot_id=old_id,
-        period=period,
-        season=season,
-        kind=kind,
-        rows=row_counts,
-        missing_companies=missing,
+        snapshot_id=new_id, directory=directory, previous_snapshot_id=old_id,
+        period=period, season=season, kind=kind, rows=row_counts,
+        missing_companies=len(universe_codes - new_codes) if universe_codes and primary_paths else 0,
+    )
+
+
+def build_earnings_snapshot(
+    *,
+    season: str,
+    period: str,
+    kind: str,
+    source: Any,
+    interim_periods: Iterable[str] = (),
+    pool_dir: Path | None = None,
+    cache_tables: Path | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> SnapshotBuild:
+    """抓取一个财报季的报表（年报表＋本期与去年同期季报），生成新快照并切换 `current`。"""
+    clock = clock_now(default=now)
+    pool_dir = Path(pool_dir or POOL_DIR)
+    temporary_cache = None
+    if cache_tables is None:
+        temporary_cache = tempfile.TemporaryDirectory(prefix="earnings-tables-")
+        cache_tables = Path(temporary_cache.name)
+    cache_tables = Path(cache_tables)
+    old_dir, old_manifest = current_snapshot_dir(pool_dir)
+    old_id = str(old_manifest.get("snapshot_id") or "")
+    stamp = clock.isoformat(timespec="seconds")
+    new_paths, row_counts, primary_paths = _write_new_statements(
+        kind=kind, period=period, interim_periods=tuple(interim_periods),
+        source=source, cache_tables=cache_tables, stamp=stamp,
+        existing_annual=_existing_periods(old_manifest, "balance_full"),
+        existing_interim=_existing_periods(old_manifest, "interim_income_full"),
+    )
+    if dry_run:
+        return SnapshotBuild(
+            snapshot_id="(dry-run)", directory=old_dir, previous_snapshot_id=old_id,
+            period=period, season=season, kind=kind, rows=row_counts, missing_companies=0,
+        )
+    return _publish_earnings_snapshot(
+        pool_dir=pool_dir, old_dir=old_dir, old_manifest=old_manifest, old_id=old_id,
+        new_paths=new_paths, primary_paths=primary_paths, row_counts=row_counts,
+        season=season, period=period, kind=kind, stamp=stamp, clock=clock,
     )
 
 
