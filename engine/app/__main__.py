@@ -21,7 +21,7 @@ from engine.app.service import AskService
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ask", description="投资分析系统的中文对话入口")
     parser.add_argument("question", nargs="?", help="中文问题，例如「茅台怎么样」「好公司池有哪些」")
-    parser.add_argument("--detail", action="store_true", help="展开全部细节（默认卡片不超过 25 行）")
+    parser.add_argument("--detail", action="store_true", help="展开全部细节（默认卡片不超过 25 行（个股 27 行））")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON 而不是 Markdown")
     parser.add_argument("--no-update", action="store_true", help="不尝试自动 update（离线/测试）")
     parser.add_argument("--analysis-date", default=None, help="分析日 YYYY-MM-DD（复现用）")

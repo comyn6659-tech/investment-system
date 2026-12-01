@@ -12,7 +12,7 @@ from engine.data import quotes
 from engine.valuation.batch import BatchStore
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-POLICY_PATH = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
+POLICY_PATH = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
 MACRO_PATH = ROOT / "data" / "macro" / "cn-10y-yield.json"
 
 

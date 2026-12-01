@@ -80,8 +80,9 @@ def _unrecognized_card(service, question: str, intent: Intent) -> dict[str, Any]
 
 
 # 默认卡片行数上限：排行卡要列候选与「离买点最近」，v1.2 候选变多后放宽到 45 行。
+# T19 §3 个股卡片加「现金按 0」与净经营占用两行，个股上限从 25 放宽到 27。
 DEFAULT_CARD_LINES = 25
-CARD_LINE_LIMITS = {"ranking": 45}
+CARD_LINE_LIMITS = {"ranking": 45, "stock": 27}
 
 # 意图 → 卡片处理函数：参数为（服务、原问题、意图、标的、是否要详情），返回卡片文字与数据。
 CARDS = {
@@ -118,7 +119,6 @@ class AskService:
         allow_update: bool = True,
         analysis_date: date | None = None,
         now: datetime | None = None,
-        write_ledger: bool = True,
         ledger_path: Path | None = None,
         use_live_quotes: bool = True,
         update_timeout: float = 10.0,
@@ -129,12 +129,8 @@ class AskService:
         self.allow_update = allow_update
         self.clock = clock_now(default=now)
         self.analysis_date = analysis_date or self.clock.date()
-        self.write_ledger = write_ledger
-        # 读账本用仓库内已提交文件；写账本在测试环境变量下重定向到临时目录。
+        # 账本只读：正式结论只由每日更新写入，./ask 与页面都不写。
         self.ledger_path = ledger_paths.read_path("equity-conclusions.jsonl", explicit=ledger_path)
-        self.write_ledger_path = ledger_paths.write_path(
-            "equity-conclusions.jsonl", explicit=ledger_path
-        )
         self.market = MarketContext(use_live_quotes=use_live_quotes, batch=batch)
         self.update_timeout = float(update_timeout)
         self.monitoring = monitoring or MonitoringStore(ledger_paths.ledger_dir())

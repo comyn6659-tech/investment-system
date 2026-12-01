@@ -63,12 +63,10 @@ class WebApp:
         service: AskService | None = None,
         allow_update: bool = True,
         analysis_date: date | None = None,
-        write_ledger: bool = True,
     ) -> None:
         self.service = service or AskService(
             allow_update=allow_update,
             analysis_date=analysis_date,
-            write_ledger=write_ledger,
         )
         self._lock = threading.RLock()
         self._stock_cache: dict[str, dict[str, Any]] = {}
@@ -120,7 +118,7 @@ class WebApp:
         self._refresh_if_stale()
         key = str(code).zfill(6)
         if key not in self._stock_cache:
-            self._stock_cache[key] = stock_cards.evaluate_stock(self.service, key, write_ledger=False)
+            self._stock_cache[key] = stock_cards.evaluate_stock(self.service, key)
         return self._stock_cache[key]
 
     def name_for(self, code: str) -> str:
@@ -189,6 +187,7 @@ class WebApp:
             "fair_value": fair_value,
             "price_over_fair_value": _price_over_fair_value(row.get("price"), fair_value),
             "distance": row.get("distance"),
+            "pb_percentile": row.get("pb_percentile"),
             "conclusion": row.get("conclusion"),
             "conclusion_label": _label(row.get("conclusion")),
             "grade": row.get("grade"),
@@ -207,11 +206,9 @@ class WebApp:
                     self._overview_row(row, fair_value=bases.get(row["code"]))
                     for row in data.get("ranking") or []
                 ]
-                # 银行行：合理价（基准）来自同一次 v2.2 估值，与终端排行同一份数。
+                # 银行行：v3.0 修订 1 只看市净率分位，理论价退出排行，不再填合理价列。
                 rows += [
-                    self._overview_row(
-                        row, bank=True, fair_value=(row.get("values") or {}).get("base")
-                    )
+                    self._overview_row(row, bank=True, fair_value=None)
                     for row in data.get("bank_ranking") or []
                 ]
                 self._overview_cache = {
@@ -231,7 +228,8 @@ class WebApp:
                     "card_markdown": result["markdown"],
                     "note": (
                         "与终端「现在有哪些候选买点」同一次评估；按类型分组，组内按距买点线排序。"
-                        "距买点线为负表示现价低于买点线。排序不代表公司质量或收益预期。"
+                        "距买点线为负表示现价低于买点线。银行行按市净率分位从低到高，"
+                        "分位只说明比自己过去便宜；排序不代表公司质量或收益预期。"
                     ),
                 }
         return self._overview_cache
@@ -462,7 +460,7 @@ class WebApp:
         pools = data["pool_rules"]
         for name, value in (
             (f"个股政策 {equity['policy_id']}", equity.get("review_date")),
-            ("银行专用估值 v2.2", bank.get("review_date")),
+            ("银行专用估值 v3.0（待独立审查）", bank.get("review_date")),
             ("三池规则", pools.get("next_review_date")),
         ):
             if value:

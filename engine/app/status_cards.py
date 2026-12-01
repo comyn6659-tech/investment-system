@@ -44,22 +44,30 @@ def _policy_state(service) -> dict[str, Any]:
     policy = service.policy
     approval = policy.data.get("approval") or {}
     q_policy = json.loads(QUALITY_POLICY.read_text(encoding="utf-8")).get("approval") or {}
-    bank_policy = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8")).get("approval") or {}
+    bank_payload = json.loads(BANK_VALUATION_POLICY.read_text(encoding="utf-8"))
+    bank_policy = bank_payload.get("approval") or {}
     return {
         "equity_policy": {
             "policy_id": policy.policy_id,
             "status": policy.status,
+            "status_label": policy.approval_label,
+            "approved": policy.approved,
             "approved_at": approval.get("approved_at"),
-            "review_date": approval.get("review_date"),
+            "review_date": approval.get("review_date") or (
+                None if policy.approved else "待审查通过后确定"
+            ),
         },
         "pool_rules": {
             "approved_at": q_policy.get("approved_at"),
             "next_review_date": q_policy.get("next_review_date"),
         },
         "bank_valuation": {
+            "policy_id": bank_payload.get("policy_id"),
+            "status": bank_payload.get("status"),
             "approved_at": bank_policy.get("approved_at"),
             "review_date": bank_policy.get("review_date")
-            or bank_policy.get("next_review"),
+            or bank_policy.get("next_review")
+            or ("待审查通过后确定" if bank_payload.get("status") == "pending_review" else None),
         },
     }
 
@@ -157,8 +165,8 @@ def status_card(service, *, detail: bool = False) -> str:
         f"- 财务：{data['financial']}",
     ]
     lines += [
-        f"- 个股政策：{policy['policy_id']}（{policy['status']}；批准 {policy['approved_at']}；"
-        f"复核 {policy['review_date']}）",
+        f"- 个股政策：{policy['policy_id']}（{policy['status_label']}；"
+        f"批准 {policy['approved_at'] or '—'}；复核 {policy['review_date'] or '—'}）",
         f"- 池规则：好公司池 quality-pool-v1.2 / 收息池 income-pool-v1 / 银行池 bank-pool-v1"
         f"（批准 {pool_rules['approved_at']}；下次复核 {pool_rules['next_review_date']}）",
         f"- 前向更新：{state['run_at'] or '尚未运行'}（{state['status'] or '—'}）；"

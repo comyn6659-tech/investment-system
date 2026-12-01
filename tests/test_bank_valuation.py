@@ -1,427 +1,661 @@
-"""银行专用估值 v2.2（修订 3＋4）测试：正常化、悲观/乐观、三档价值与政策口径，全部用夹具手算核对。
+"""银行 v3.0 修订 1 测试：分位按当天股价重算、结论只看分位、月度序列追加与报告口径。
 
-周期表的 `weighted_roe`（ROEJQ）与 `eps_basic`（EPSJB）两列由验收方重跑 `./update --bank-cycle`
-落到 data/；本文件的夹具按草案第 1–4 节与修订 4 造数，平安、交通两家按验收方原型的输入
-（B、现价、总股本取仓库真实输入；EPS、ROE、贷款等按原型打印值反推）核对三档价值。
+主体用手算夹具核对分位与判定；另有一组用仓库真实输入与已提交行情（2026-11-27）核对
+修订 1 原型数字（验收工具/银行v3修订1-原型结果.json）。全部离线，不写仓库数据。
 """
 
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
-from engine.app.bank_data import bank_indicator, bank_inputs, bank_ownership
-from engine.pools.tables import read_table
+from engine.app.bank_data import bank_indicator, bank_ownership
+from engine.valuation import bank as bank_module
+from engine.valuation import bank_history
 from engine.valuation.macro import load_macro_series, resolve_policy_series_file
 from engine.valuation.policy import load_policy as load_equity_policy
 
 ROOT = Path(__file__).resolve().parent.parent
-YEARS = tuple(range(2016, 2026))
-# 基准夹具：前 9 年损失率 1/3，最新一年 1/11 → 平均 17/55；正常化税前利润 76。
-BASE_LOSSES = (50.0,) * 9 + (10.0,)
 
 
-def _cycle_rows(
-    *, code="600036", losses, operate=100.0, gross=1000.0, provision=2.0, eps=0.9,
-    roe_2025=9.0, roe_2022=9.0,
-):
-    """10 个财年的周期夹具；加权 ROE 按接口口径存百分数（9.0 表示 9%），只有 2022、2025 两年有值。"""
+def _series_rows(count: int = 106, *, start: tuple[int, int] = (2018, 1)) -> list[dict]:
+    """合成月末序列：pb 从 0.50 起每月 +0.01（第 1 个月 0.50，第 106 个月 1.55）。"""
     rows = []
-    for year, loss in zip(YEARS, losses):
+    year, month = start
+    for index in range(count):
         rows.append({
-            "code": code, "fiscal_year": str(year),
-            "impairment_loss": str(loss), "operate_profit": str(operate),
-            "gross_loans": str(gross), "loan_provision_ratio": str(provision),
-            "eps_basic": str(eps),
-            "weighted_roe": str({2022: roe_2022, 2025: roe_2025}.get(year, "")),
+            "code": "600036", "month": f"{year:04d}-{month:02d}",
+            "date": f"{year:04d}-{month:02d}-28", "close": "10", "pb": f"{0.50 + 0.01 * index:.2f}",
+            "trailing_dps": "0.20", "dividend_yield": f"{0.20 / 10:.6f}",
+            "source": "eastmoney",
         })
+        month += 1
+        if month > 12:
+            year, month = year + 1, 1
     return rows
 
 
-def _inputs_row(**overrides):
-    row = {
-        "code": "600036", "name": "夹具银行", "in_scope": "True", "parent_equity": "1000",
-        "other_equity_tool": "100", "bvps": "9", "shares": "100", "price": "8",
-        "price_date": "2026-11-14", "roe_2025": "0.09", "loss_years_7": "0",
-        "data_complete": "True",
-    }
-    row.update(overrides)
-    return row
+def _position(monkeypatch, rows, *, price=5.0, bvps=10.0, today="2026-11",
+              min_months=60, max_months=120, stale_months=2):
+    monkeypatch.setattr(bank_history, "series", lambda code: rows)
+    return bank_history.position(
+        "600036", price=price, bvps=bvps, price_date=f"{today}-27", today_month=today,
+        min_months=min_months, max_months=max_months, stale_months=stale_months,
+    )
 
 
-def _fixture(monkeypatch, rows, *, row=None, in_pool=True):
-    from engine.valuation import bank as bank_module
+def test_percentile_uses_todays_pb_and_changes_with_price(monkeypatch):
+    """分位 ＝ 严格低于今天市净率的月数 ÷ 月数；只改股价，分位必须变（审查 1-1）。
 
-    monkeypatch.setattr(bank_module, "_cycle_rows", lambda: {rows[0]["code"]: rows})
-    policy = bank_module.load_policy()
-    equity_policy = load_equity_policy(ROOT / "data/policies/equity-policy-v1.2.json")
+    手算：序列 pb 0.50–1.55。现价 5.00、每股净资产 10 → pb 0.50，
+    严格低于 0.50 的月份 0 个 → 0%；现价 10.00 → pb 1.00，
+    0.50–0.99 共 50 个月 → 50/106 ＝ 47.17%；现价 16.00 → pb 1.60，全部月份低于它 → 100%。
+    """
+    rows = _series_rows()
+    first = _position(monkeypatch, rows, price=5.0)
+    assert first["status"] == "ok" and first["months"] == 106
+    assert first["pb"] == pytest.approx(0.50)
+    assert first["pb_percentile"] == pytest.approx(0.0)
+    middle = _position(monkeypatch, rows, price=10.0)
+    assert middle["pb_percentile"] == pytest.approx(100.0 * 50 / 106)
+    high = _position(monkeypatch, rows, price=16.0)
+    assert high["pb_percentile"] == pytest.approx(100.0)
+
+
+def test_window_uses_last_120_months_and_minimum_60(monkeypatch):
+    """窗口取已完成月份的最近 120 个月；少于 60 个月不给分位。"""
+    rows = _series_rows(130, start=(2016, 1))
+    item = _position(monkeypatch, rows, price=10.0, today="2026-11")
+    assert item["months"] == 120
+    assert (item["start"], item["end"]) == ("2016-11", "2026-10")
+    short = _position(monkeypatch, _series_rows(59), price=10.0)
+    assert short["status"] == "insufficient" and short["pb_percentile"] is None
+    assert "59 个月，不足 60 个月" in short["detail"]
+
+
+def test_series_expires_after_two_months(monkeypatch):
+    """序列最后一个月比今天早 2 个月以上：序列过期，无法判断。"""
+    rows = _series_rows(100, start=(2018, 1))  # 最后一个月 2026-04
+    fresh = _position(monkeypatch, rows, today="2026-06")
+    assert fresh["status"] == "ok"
+    stale = _position(monkeypatch, rows, today="2026-07")
+    assert stale["status"] == "stale" and stale["pb_percentile"] is None
+    assert "2026-04" in stale["detail"] and "上限 2 个月" in stale["detail"]
+
+
+def test_dividend_yield_and_percentile_share_the_same_series(monkeypatch):
+    """股息率 ＝ 序列最新 trailing_dps ÷ 今天股价；分位同源（只展示）。"""
+    rows = _series_rows()
+    rows[-1]["trailing_dps"] = "0.30"
+    item = _position(monkeypatch, rows, price=10.0)
+    assert item["dy"] == pytest.approx(0.03)
+    assert item["dy_percentile"] is not None and 0.0 <= item["dy_percentile"] <= 100.0
+
+
+def _fixture(monkeypatch, *, bvps=9.0, price=8.0, roe=0.11, percentile=10.0,
+             history_status="ok", months=106, price_date="2026-11-13", detail=None,
+             report_date="2026-09-30", shares_date="2026-09-30"):
+    """夹具：分位 10% → 候选；理论价照算（ROE 11%、B 9 元）但不参与结论。"""
+    from engine.valuation.bank import BankValuationInputs
+
+    equity_policy = load_equity_policy(ROOT / "data/policies/equity-policy-v2.0.json")
     series = equity_policy.node("discount_rate.risk_free")["series_file"]
     macro = load_macro_series(resolve_policy_series_file(series, root=ROOT))
-    inputs = bank_module.BankValuationInputs.from_row(row or _inputs_row(), in_bank_pool=in_pool)
+    policy = bank_module.load_policy()
+    monkeypatch.setattr(bank_module, "latest_reported_roe", lambda code: (roe, 2025))
+    monkeypatch.setattr(
+        bank_module.bank_history, "position",
+        lambda code, **kwargs: {
+            "status": history_status, "months": months, "start": "2018-01", "end": "2026-10",
+            "pb": price / bvps if bvps else None, "pb_percentile": percentile,
+            "dy": 0.05, "dy_percentile": 74.5,
+            "detail": detail or (
+                f"可用月末序列 {months} 个月，不足 60 个月"
+                if history_status == "insufficient" else None
+            ),
+        },
+    )
+    inputs = BankValuationInputs(
+        code="600036", name="夹具银行", in_scope=True, bvps=bvps, price=price,
+        price_date=price_date, report_date=report_date, in_bank_pool=True,
+        shares_date=shares_date,
+    )
     return bank_module, policy, equity_policy, macro, inputs
 
 
-def _value(book, roe, k, g=0.02, years=10):
-    """测试里独立写一遍第 4 节公式（ROE > k 线性回落；ROE ≤ k 用 B×ROE÷k；ROE ≤ 0 不给价）。"""
-    if book is None or roe is None or book <= 0 or roe <= 0:
-        return None
-    if roe <= k:
-        return book * roe / k
-    total = 0.0
-    current = book
-    for step in range(1, years + 1):
-        total += (roe - k) * (years - step) / (years - 1) * current / (1.0 + k) ** step
-        current *= 1.0 + g
-    return book + total
+def test_conclusion_uses_percentile_only(monkeypatch):
+    """结论只看分位：< 20% 候选、> 80% 回避、其余等待；现价高低不改变结论。
+
+    手算阈值来自规则文件：低位 20、高位 80。
+    """
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=10.0)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "candidate_buy_point"
+    assert "低于 20%" in out["reason"] and "理论价" not in out["reason"]
+
+    # 现价是理论价的两倍多，但分位低 → 仍是候选（理论价不参与结论）。
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, price=30.0, percentile=10.0)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["theory_price"] < out["price"]
+    assert out["conclusion"] == "candidate_buy_point"
+
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=45.0)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "wait"
+    assert "不低也不高" in out["reason"]
+
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=90.0)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "avoid" and "高于 80%" in out["reason"]
 
 
-def _expected_tiers(out, stress, book=9.0):
-    """三档期望值：悲观 ＝ 价值（B，悲观 ROE）− 冲击损失（全额扣），其余只按公式。"""
-    k, g = out["cost_of_equity"], out["growth"]
-    roes = out["roe"]
-    return {
-        "pessimistic": _value(book, roes["pessimistic"], k, g) - stress,
-        "base": _value(book, roes["base"], k, g),
-        "optimistic": _value(book, roes["optimistic"], k, g),
-    }
+def test_thresholds_come_from_policy_not_code(monkeypatch):
+    """改规则文件里的 20 / 80，结论跟着变：代码里没有第二份阈值。"""
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=15.0)
+    changed = json.loads(json.dumps(policy))
+    changed["parameters"]["percentile"]["low"] = 10.0
+    out = module.value_bank(inputs, changed, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "wait"
 
 
-def test_normalized_roe_stress_and_book_value_hand_calculation(monkeypatch):
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES)
+def test_critical_only_marks_percentile_near_20_or_80(monkeypatch):
+    """临界只看分位离 20 / 80 不到 5 个点；现价离理论价再近也不标临界。"""
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, percentile=21.5)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["critical"]["is_critical"] is True
+    assert any("距低位线 20% 不到 5 个点" in item for item in out["critical"]["items"])
+
+    theory = out["theory_price"]
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, price=theory * 0.99, percentile=50.0,
     )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["critical"]["is_critical"] is False
 
-    # 损失率：50/150（9 年）与 10/110（2025）→ 平均 17/55；PPOP=110，营业利润=100。
-    assert out["cycle"]["years"] == 10 and out["cycle"]["insufficient"] is False
-    assert out["cycle"]["average_loss_ratio"] == pytest.approx(17 / 55)
-    assert out["cycle"]["worst_loss_ratio"] == pytest.approx(1 / 3)
-    assert out["cycle"]["ppop"] == pytest.approx(110.0)
-    # 正常化税前利润 = min(110×(1−17/55), 100) = min(76, 100) = 76（只往下调）。
-    assert out["normalized"]["pretax"] == pytest.approx(76.0)
-    # 报告 ROE 取周期表加权 ROE 9%；基准 ROE = 9% × 76 ÷ 100 = 6.84%（修订 4）。
-    assert out["reported_roe"] == pytest.approx(0.09)
-    assert out["roe"]["base"] == pytest.approx(0.09 * 76.0 / 100.0)
-    assert out["roe"]["optimistic"] == pytest.approx(0.09)
-    assert out["roe"]["pessimistic"] == pytest.approx(out["roe"]["base"])  # 2022=2025，未下滑
-    # 压力损失 = max(0, 8.25%×1000×45% − 2%×1000) × 75% ÷ 100 = 0.1284375 元/股。
-    assert out["stress_loss_per_share"] == pytest.approx(0.1284375)
-    k, g = out["cost_of_equity"], out["growth"]
-    expected = _expected_tiers(out, 0.1284375)
-    for name in ("pessimistic", "base", "optimistic"):
-        assert out["values"][name] == pytest.approx(expected[name], abs=1e-9), name
-    # 冲击损失从价值全额扣，不是把 B 调低后再按公式算（修订 4 第 3 条）。
-    assert out["values"]["pessimistic"] != pytest.approx(
-        _value(9.0 - 0.1284375, out["roe"]["pessimistic"], k, g), abs=1e-6
+
+def test_missing_inputs_short_history_and_stale_sequence(monkeypatch):
+    """缺每股净资产、分位不足、序列过期、行情过期：写清原因，不硬给结论。"""
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, bvps=None)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "undetermined" and "缺普通股每股净资产" in out["reasons"]
+
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, history_status="insufficient", months=58, percentile=None,
     )
-    assert out["threshold_price"] == out["values"]["pessimistic"]
-    assert out["falloff_applicable"] is False  # 基准 ROE 低于 k，不假设回升
-    # 敏感度：溢价组照算；回落期组对 ROE ≤ k 没有意义，与基准价值相同。
-    assert out["sensitivities"]["falloff_short"] == pytest.approx(out["values"]["base"])
-    assert out["sensitivities"]["falloff_long"] == pytest.approx(out["values"]["base"])
-    assert out["conclusion"] == "wait"  # 8 元在 6.09 与 8.18 之间
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "undetermined"
+    assert any("不足 60 个月" in reason for reason in out["reasons"])
 
-
-def test_roe_above_k_falls_back_to_cost_of_equity(monkeypatch):
-    """三档 ROE 都高于 k：按超额回报线性回落算，价值高于 B，敏感度三档不同。"""
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=(0.0,) * 10, eps=1.2, roe_2022=13.0, roe_2025=13.0)
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, history_status="stale", percentile=None,
+        detail="序列最后一个月 2026-04，比今天早 7 个月（上限 2 个月）",
     )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-    k, g = out["cost_of_equity"], out["growth"]
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["conclusion"] == "undetermined"
+    assert any("序列过期" in reason for reason in out["reasons"])
 
-    assert out["cycle"]["average_loss_ratio"] == pytest.approx(0.0)
-    assert out["normalized"]["pretax"] == pytest.approx(100.0)
-    expected = _expected_tiers(out, 0.1284375)
-    for name in ("pessimistic", "base", "optimistic"):
-        assert out["roe"][name] == pytest.approx(0.13), name
-        assert out["roe"][name] > k, name
-        assert out["values"][name] == pytest.approx(expected[name], abs=1e-9), name
-        assert out["values"][name] > 9.0, name
-    assert out["values"]["base"] == pytest.approx(out["values"]["optimistic"])
-    assert out["falloff_applicable"] is True
-    assert out["sensitivities"]["falloff_short"] != out["sensitivities"]["falloff_long"]
-
-
-def test_pessimistic_roe_scales_proportionally(monkeypatch):
-    """近 3 年加权 ROE 下滑：悲观 ROE ＝ 基准 ROE ×（最新 ÷ 3 年前），不是直接相减。"""
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES, roe_2022=12.0, roe_2025=6.0)
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-
-    assert out["pessimistic_trend_applied"] is True
-    assert out["pessimistic_trend_missing"] is False
-    assert out["roe"]["base"] == pytest.approx(0.06 * 76.0 / 100.0)
-    assert out["roe"]["pessimistic"] == pytest.approx(out["roe"]["base"] * 6.0 / 12.0)
-    # 直接相减的老写法会得到 0.0456 − 0.06 < 0，这里必须仍为正且可算价值。
-    assert out["roe"]["pessimistic"] > 0
-    assert out["values"]["pessimistic"] == pytest.approx(
-        _expected_tiers(out, 0.1284375)["pessimistic"], abs=1e-9
-    )
-
-
-def test_roe_history_missing_skips_extrapolation_and_says_so(monkeypatch):
-    """ROE 三年历史缺失：不外推（悲观＝基准），卡片与报告写明「ROE 历史缺，悲观未外推」。"""
-    from engine.app import bank_cards
-    from engine.app.update_cli import _bank_report_line
-
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES, roe_2022="")
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-
-    assert out["pessimistic_trend_applied"] is False
-    assert out["pessimistic_trend_missing"] is True
-    assert out["roe"]["pessimistic"] == pytest.approx(out["roe"]["base"])
-    assert "ROE 历史缺，悲观未外推" in "\n".join(bank_cards._v22_number_lines(out))
-    assert "ROE 历史缺，悲观未外推" in _bank_report_line(out)
-    assert out["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-
-
-def test_negative_reported_roe_gives_no_price_and_undetermined_conclusion(monkeypatch):
-    """报告 ROE 为负（这里取 −2%），三档都不给价、买点线不存在、结论无法判断。"""
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES, roe_2022=3.0, roe_2025=-2.0)
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-
-    assert out["reported_roe"] == pytest.approx(-0.02)
-    assert out["roe"]["base"] < 0
-    assert all(out["values"][name] is None for name in ("pessimistic", "base", "optimistic"))
-    assert out["threshold_price"] is None
-    assert out["conclusion"] == "undetermined" and out["tier_conclusion"] == "undetermined"
-    assert any("不给价" in reason for reason in out["reasons"])
-    assert any("买点线不存在" in reason for reason in out["reasons"])
-
-
-def test_market_implied_metrics_are_inverse_of_value_formula(monkeypatch):
-    """市场隐含 ROE 与隐含资金成本都解自估值公式：代回去必须等于现价（修订 4 第 5 条）。"""
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES)
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-    book, price, k, g = 9.0, 8.0, out["cost_of_equity"], out["growth"]
-
-    assert out["implied_roe"] == pytest.approx((price / book) * k)  # ROE ≤ k 时即 市净率 × k
-    assert _value(book, out["implied_roe"], k, g) == pytest.approx(price, abs=1e-6)
-    assert _value(book, out["roe"]["base"], out["implied_cost_of_equity"], g) == pytest.approx(
-        price, abs=1e-6
-    )
-    assert out["implied_roe"] < k and out["implied_cost_of_equity"] < k
-
-
-def test_pingan_and_jiaotong_three_tiers_match_reviewer_prototype(monkeypatch):
-    """平安、交通按修订 4 原型的输入核对三档（B、现价、股本取真实值，数字与原型略有出入）。"""
-    pingan = {
-        "code": "000001", "losses": (136884890842.58762,) * 9 + (78352835875.90324,),
-        "operate": 1e11, "gross": 2734770759192.603, "eps": 2.07069639,
-        "roe_2025": 9.15, "roe_2022": 12.36,
-        "row": _inputs_row(code="000001", name="平安银行", bvps="24.564723",
-                           shares="19405918198.0", price="12.07",
-                           parent_equity="556701000000.0", other_equity_tool="80000000000.0"),
-        "tiers": (11.26, 17.66, 22.70),
-    }
-    jiaotong = {
-        "code": "601328", "losses": (53988472212.339005,) * 9 + (52577028837.3405,),
-        "operate": 1e11, "gross": 5572723326180.4375, "eps": 1.08040639,
-        "roe_2025": 8.38, "roe_2022": 10.34,
-        "row": _inputs_row(code="601328", name="交通银行", bvps="13.438515",
-                           shares="88363784223.0", price="8.58",
-                           parent_equity="1312430000000.0", other_equity_tool="124952000000.0"),
-        "tiers": (8.34, 11.28, 11.38),
-    }
-    for case in (pingan, jiaotong):
-        rows = _cycle_rows(**{key: value for key, value in case.items()
-                              if key not in ("row", "tiers")})
-        bank_module, policy, equity_policy, macro, inputs = _fixture(
-            monkeypatch, rows, row=case["row"], in_pool=False
-        )
-        out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-        book = out["bvps"]
-        assert book == pytest.approx(float(case["row"]["bvps"]), abs=0.5)
-        expected = _expected_tiers(out, out["stress_loss_per_share"], book)
-        for name, want in zip(("pessimistic", "base", "optimistic"), case["tiers"]):
-            assert out["values"][name] == pytest.approx(expected[name], abs=1e-9), name
-            assert out["values"][name] == pytest.approx(want, abs=0.02), (case["code"], name)
-        assert out["values"]["pessimistic"] <= out["values"]["base"] + 1e-9
-        assert out["values"]["base"] <= out["values"]["optimistic"] + 1e-9
-        assert out["tier_conclusion"] == "wait"
-        assert out["implied_roe"] is not None and out["implied_cost_of_equity"] is not None
-        assert _value(book, out["implied_roe"], out["cost_of_equity"], out["growth"]) == pytest.approx(
-            out["price"], abs=1e-6
-        )
-        # 池外只列数字、写未通过入池筛选，不给机械档位（修订 4 第 6 条）。
-        assert out["conclusion"] == "undetermined"
-        assert any("不在已批准银行池" in reason for reason in out["reasons"])
-        from engine.app import bank_cards
-        from engine.app.update_cli import _bank_report_conclusion, _bank_report_line
-
-        assert "机械档位" not in _bank_report_line(out)
-        assert "未通过入池筛选，数字不构成买点" in _bank_report_conclusion(out)
-        market_bet = bank_cards._market_bet_line(out)
-        assert "市场隐含的长期 ROE" in market_bet
-        assert "隐含减值" not in market_bet
-
-
-def test_all_tier_values_are_non_negative_and_ordered(monkeypatch):
-    """无负价值：所有能给出价值的档位都 ≥ 0，且悲观 ≤ 基准 ≤ 乐观（带 1e-9 容差）。"""
-    cases = (
-        _cycle_rows(losses=BASE_LOSSES),
-        _cycle_rows(losses=(0.0,) * 10, eps=1.2, roe_2022=13.0, roe_2025=13.0),
-        _cycle_rows(losses=(200.0,) * 10, eps=0.05, roe_2022=5.0, roe_2025=5.0),
-    )
-    for rows in cases:
-        bank_module, policy, equity_policy, macro, inputs = _fixture(monkeypatch, rows)
-        out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-        tiers = [out["values"][name] for name in ("pessimistic", "base", "optimistic")]
-        assert all(value is None or value >= 0 for value in tiers), tiers
-        if all(value is not None for value in tiers):
-            assert tiers[0] <= tiers[1] + 1e-9, tiers
-            assert tiers[1] <= tiers[2] + 1e-9, tiers
-
-
-def test_dormant_v22_card_lines_render_revision_four_numbers(monkeypatch):
-    """政策批准后才会显示的 v2.2 卡片行，按修订 3＋4 的字段排（当前只核函数不崩、数字对）。"""
-    from engine.app import bank_cards
-
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES)
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-    lines = bank_cards._v22_number_lines(out)
-    assert lines[0] == "普通股每股净资产 9.00 元（＝（归母净资产 − 优先股 − 永续债）÷ 股本）"
-    assert "基准净资产收益率（正常化）6.8%（10 年平均损失率 30.9%；最差一年 33.3%）" in lines[1]
-    assert "悲观 ROE 6.8%" in lines[2] and "压力损失 0.13 元/股，全额从悲观价值扣" in lines[2]
-    assert lines[3].startswith("买点线 6.09")
-    detail = "\n".join(bank_cards._valuation_detail_lines(out))
-    for word in ("正常化税前利润 76.00 元", "基准 ROE 6.84%", "逐年损失率", "一次性压力损失",
-                 "市场隐含 ROE", "市场隐含资金成本", "资金成本 k"):
-        assert word in detail, word
-
-    from engine.app.update_cli import _bank_report_line
-
-    report = _bank_report_line(out)
-    for word in ("（池内）", "现价 8.00 元", "B 9.00 元", "报告 ROE 9.0%",
-                 "基准 ROE 6.8%", "悲观 ROE 6.8%", "压力损失 0.13 元/股",
-                 "三档价值", "市场隐含 ROE", "市场隐含资金成本", "结论 等待"):
-        assert word in report, word
-
-
-def test_bank_cycle_insufficient_is_undetermined(monkeypatch):
-    bank_module, policy, equity_policy, macro, inputs = _fixture(
-        monkeypatch, _cycle_rows(losses=BASE_LOSSES)[-6:]
-    )
-    out = bank_module.value_bank(inputs, policy, equity_policy, macro)
-    assert out["cycle"]["insufficient"] is True
-    assert any("周期数据不足" in reason for reason in out["reasons"])
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch)
+    out = module.value_bank(inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 25))
+    assert out["price_freshness"]["status"] == "stale"
+    assert any("行情过期" in reason for reason in out["reasons"])
     assert out["conclusion"] == "undetermined"
 
 
-def test_bank_policy_v22_is_approved_revision_four():
-    policy = json.loads(
-        (ROOT / "data/policies/bank-valuation-v2.2.json").read_text(encoding="utf-8")
+def test_book_value_older_than_8_months_blocks_conclusion(monkeypatch):
+    """每股净资产报告期超过 8 个月：无法判断，原因写清报告期（新 1-1）。
+
+    手算：2026-09-30 + 8 个月 = 2027-05-30；2027-05-29 还没过期，2027-06-01 过期。
+    """
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, price_date="2027-05-29", report_date="2026-09-30",
     )
-    assert policy["status"] == "approved" and policy["approved"] is True
-    assert policy["supersedes"] == ["bank-valuation-v2.1"]
-    assert "修订 4" in policy["label"] and "修订 4" in policy["basis"]
-    approval = policy["approval"]
-    assert approval["approved_by"] == "股东" and approval["approved_at"] == "2026-11-27"
-    assert approval["decision"] == "股东 11-27 批准：修订 4 验收通过即生效"
-    assert "review_date" not in approval
-    parameters = policy["parameters"]
-    assert parameters["loss_ratio"]["window_years"] == 10
-    assert parameters["loss_ratio"]["min_years"] == 7
-    assert "2016–2019" in parameters["loss_ratio"]["basis"]
-    assert "基准 ROE ＝ 报告 ROE × 正常化税前利润 ÷ 最新实际营业利润" in parameters["base_roe"]["rule"]
-    assert "加权平均净资产收益率" in parameters["base_roe"]["reported_roe_definition"]
-    assert parameters["pessimistic"]["stress_npl_ratio"] == 0.0825
-    assert parameters["pessimistic"]["lgd"] == 0.45
-    assert parameters["pessimistic"]["corporate_tax_rate"] == 0.25
-    assert parameters["pessimistic"]["trend_years"] == 3
-    assert "悲观 ROE ＝ 基准 ROE ×" in parameters["pessimistic"]["trend_rule"]
-    assert "宏观情景" in parameters["pessimistic"]["stress_basis"]
-    assert "参试 23 家" in parameters["pessimistic"]["stress_basis"]
-    assert "2027 年末" in parameters["pessimistic"]["stress_basis"]
-    assert "1.22%" in parameters["pessimistic"]["stress_basis"]
-    assert "全额扣" in parameters["pessimistic"]["stress_rule"]
-    assert parameters["cost_of_equity"]["bank_premium"] == 0.02
-    assert parameters["cost_of_equity"]["premium_sensitivity"] == [0.01, 0.03]
-    assert parameters["excess_return_falloff"]["years"] == 10
-    assert parameters["excess_return_falloff"]["years_sensitivity"] == [5, 15]
-    implied = parameters["market_implied_metrics"]
-    assert "价值（B，ROE）＝ 现价" in implied["implied_roe_formula"]
-    assert "基准 ROE" in implied["implied_cost_formula"]
-    assert "provision_gap" not in parameters
-    assert "调整后" not in json.dumps(parameters, ensure_ascii=False)
-    for name, node in parameters.items():
-        assert "basis" in node, name
-    assert "不在人行参试的 23 家范围内" in json.dumps(policy["known_gaps"], ensure_ascii=False)
-    assert not (ROOT / "data/policies/bank-valuation-v2.1.json").exists()
+    fresh = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2027, 5, 29),
+    )
+    assert fresh["book_value_freshness"]["status"] == "ok"
+    assert fresh["conclusion"] == "candidate_buy_point"
+
+    stale = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2027, 6, 1),
+    )
+    assert stale["book_value_freshness"]["status"] == "stale"
+    assert stale["conclusion"] == "undetermined"
+    assert any("每股净资产过期" in reason and "2026-09-30" in reason
+               for reason in stale["reasons"])
+
+
+def test_outdated_shares_block_bank_conclusion(monkeypatch):
+    """股本日期早于最近一次除权日：银行也无法判断，原因写清除权日（新 1-5）。"""
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, shares_date="2026-06-30",
+    )
+    monkeypatch.setattr(module.ex_rights, "latest_date", lambda code, **kwargs: "2026-10-20")
+    out = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14),
+    )
+    assert out["conclusion"] == "undetermined"
+    assert any("2026-10-20 除权，股本未更新" in reason for reason in out["reasons"])
+
+    module, policy, equity_policy, macro, inputs = _fixture(
+        monkeypatch, shares_date="2026-12-31",
+    )
+    monkeypatch.setattr(module.ex_rights, "latest_date", lambda code, **kwargs: "2026-10-20")
+    out = module.value_bank(
+        inputs, policy, equity_policy, macro, analysis_date=date(2026, 11, 14),
+    )
+    assert out["conclusion"] == "candidate_buy_point"
+
+
+def test_series_expiry_ignores_empty_rows(monkeypatch):
+    """序列过期按最后一个有市净率的月份算；后面的空行不能把过期保护弄失效（新 2-1）。"""
+    rows = _series_rows(100, start=(2018, 1))  # 最后一个有数月份 2026-04
+    rows += [
+        {"code": "600036", "month": "2026-06", "date": "2026-06-30", "close": "",
+         "pb": "", "trailing_dps": "0.20", "dividend_yield": "", "source": "system"},
+    ]
+    item = _position(monkeypatch, rows, today="2026-07")
+    assert item["status"] == "stale"
+    assert "2026-04" in item["detail"]
+
+
+def test_outside_pool_bank_keeps_numbers_but_no_formal_conclusion(monkeypatch):
+    module, policy, equity_policy, macro, inputs = _fixture(monkeypatch)
+    outside = bank_module.BankValuationInputs(**{**inputs.__dict__, "in_bank_pool": False})
+    out = module.value_bank(outside, policy, equity_policy, macro, analysis_date=date(2026, 11, 14))
+    assert out["pb_percentile"] == 10.0 and out["theory_price"] is not None
+    assert out["conclusion"] == "undetermined"
+    assert module.OUTSIDE_POOL_REASON in out["reasons"]
+
+
+# --- 真实输入与修订 1 原型数字（行情 2026-11-27） -----------------------------
+def _committed_rows():
+    from engine.valuation.market import MarketContext
+
+    return bank_module.valuation_rows(MarketContext().quote_for)
+
+
+def test_pingan_numbers_match_revision_one_prototype():
+    """平安：今天市净率 0.50 倍、分位 18.9%（106 个月），池外不给结论；参考价照算不入结论。"""
+    row = next(item for item in _committed_rows() if item["code"] == "000001")
+    assert row["pb"] == pytest.approx(0.4979, abs=0.001)
+    assert row["pb_percentile"] == pytest.approx(18.87, abs=0.01)
+    assert row["history_months"] == 106 and row["history_end"] == "2026-10"
+    assert row["conclusion"] == "undetermined"
+    assert bank_module.OUTSIDE_POOL_REASON in row["reasons"]
+    assert row["theory_price"] == pytest.approx(29.75, abs=0.05)
+    assert row["critical"]["is_critical"] is True
+
+
+def test_bank_pool_conclusions_match_revision_one_distribution():
+    """银行池 11 家：候选 2（张家港行 3.8%、招商银行 19.8% 临界）/ 等待 5 / 回避 4；临界 5。"""
+    rows = [item for item in _committed_rows() if item["in_bank_pool"]]
+    counts = {"candidate_buy_point": 0, "wait": 0, "avoid": 0}
+    for row in rows:
+        counts[row["conclusion"]] += 1
+    assert counts == {"candidate_buy_point": 2, "wait": 5, "avoid": 4}
+    by_code = {row["code"]: row for row in rows}
+    assert by_code["002839"]["pb_percentile"] == pytest.approx(3.77, abs=0.01)
+    assert by_code["600036"]["conclusion"] == "candidate_buy_point"
+    assert by_code["600036"]["critical"]["is_critical"] is True
+    assert by_code["601288"]["conclusion"] == "avoid"
+    assert sum(1 for row in rows if row["critical"]["is_critical"]) == 5
+
+
+def test_bank_policy_v30_revision_one_is_pending_review():
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    assert payload["policy_id"] == "bank-valuation-v3.0"
+    assert payload["status"] == "pending_review" and payload["approved"] is False
+    assert "待独立审查" in payload["approval"]["status"]
+    node = payload["parameters"]["percentile"]
+    assert (node["low"], node["high"], node["min_months"], node["window_months"],
+            node["stale_months"]) == (20.0, 80.0, 60, 120, 2)
+    assert payload["parameters"]["critical"]["percentile_points"] == 5.0
+    assert "参考" in payload["parameters"]["fair_pb"]["usage"]
+    assert "不参与结论" in payload["parameters"]["fair_pb"]["usage"]
+    assert not (ROOT / "data/policies/bank-valuation-v2.3.json").exists()
+    assert not (ROOT / "data/bank-pool/k-anchor.json").exists()
 
 
 def test_bank_report_lists_all_banks_with_pingan_first(capsys):
-    """`./update --bank-report`：42 家逐家一行，平安单列最上面；只读。"""
-    from engine.app import update_cli
+    from engine.app.update_cli import bank_report_command
 
-    assert update_cli.main(["--bank-report"]) == 0
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    rows = [line for line in lines if line[:6].isdigit() and line[6] == " "]
-    assert len(rows) == 42, len(rows)
-    assert rows[0].startswith("000001 平安银行（池外）")
-    assert any("只读，不写账本" in line for line in lines)
-    assert any("银行池候选买点" in line for line in lines)
-    assert any("市场隐含资金成本" in line for line in lines)
-    for line in rows:
-        assert "结论" in line
-        assert "机械档位" not in line
+    assert bank_report_command(as_json=False) == 0
+    text = capsys.readouterr().out
+    lines = [line for line in text.splitlines() if line.strip()]
+    assert lines[0].startswith("银行估值 v3.0")
+    assert "r 7.90%" in text and "g 2.00%" in text
+    assert "中位数" not in text and "现价/理论价" not in text
+    assert "银行池候选买点：2 家" in text and "张家港行" in text
+    body = [line for line in lines if line[0:6].isdigit()]
+    assert len(body) == 42 and body[0].startswith("000001")
+    assert "今天市净率 0.50 倍｜序列 2018-01–2026-10，106 个月" in body[0]
+    assert "结论 无法判断（池外，不给正式结论）" in body[0]
+    assert "参考 1.21 倍／29.75 元（不参与结论）" in body[0]
 
-    assert update_cli.main(["--bank-report", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert len(payload) == 42 and payload[0]["code"] == "000001"
-    assert {"roe", "values", "threshold_price", "implied_roe",
-            "implied_cost_of_equity", "reasons"} <= set(payload[0])
-    assert update_cli._bank_report_conclusion({"in_bank_pool": False}) == (
-        "无法判断（池外，未通过入池筛选，数字不构成买点）"
+
+def test_bank_history_position_uses_committed_series():
+    from engine.valuation.market import MarketContext
+
+    rows = _committed_rows()
+    row = next(item for item in rows if item["code"] == "002839")
+    assert row["history"]["status"] == "ok" and row["history_months"] >= 60
+    assert "低于 20% 为低位" in bank_history.percentile_line(
+        row["history"], low=20.0, high=80.0
     )
-
-
-def test_bank_history_position_uses_same_source():
-    manifest = json.loads(
-        (ROOT / "data/bank-pool/valuation-v2/manifest.json").read_text(encoding="utf-8")
-    )
-    assert any("value_analysis" in source for source in manifest["sources"])
-    assert any("dividend" in source for source in manifest["sources"])
-    inputs = read_table(ROOT / "data/bank-pool/valuation-v2/inputs.csv.gz")
-    ok = [row for row in inputs if row["history_status"] == "ok"]
-    assert ok and all(int(float(row["history_months"])) >= 60 for row in ok)
-    # 银行卡片已不展示历史位置（只留报表事实），直接核数据层的同一取数。
-    from engine.valuation import bank_history
-
-    text = bank_history.one_line("600036")
-    for word in ("市净率处于近 10 年", "股息率处于", "东方财富市场市净率", "未做换算"):
-        assert word in text, word
-    assert "不足 5 年" in bank_history.one_line("001227")
 
 
 def test_all_in_scope_banks_have_indicator_and_ownership(service):
-    checked = 0
-    for code, row in bank_inputs(service).items():
-        if str(row.get("in_scope")) != "True":
-            continue
-        checked += 1
-        indicator = bank_indicator(service, code)
-        for key in ("npl_ratio", "provision_coverage", "core_tier1_ratio"):
-            assert indicator.get(key) not in (None, ""), (code, key)
-        assert bank_ownership(service, code), code
-    assert checked > 0
+    rows = [row for row in bank_module.valuation_rows(lambda code: {}) if row["in_scope"]]
+    assert len(rows) == 36
+    for row in rows:
+        assert bank_indicator(service, row["code"])
+        assert bank_ownership(service, row["code"])
 
 
-def test_bank_card_shows_v22_values_and_has_no_review_note(card):
-    """v2.2 生效：招商卡给三档价值与「市场在赌什么」；旧临时提示已删。"""
+def test_bank_card_wording_has_no_theory_price_on_first_screen(card):
+    text = card("张家港行怎么样").markdown
+    for label in ("候选＝市净率处在自己 2018 年以来的低位，不等于便宜",
+                  "市净率长期下行，分位只说明比自己过去便宜",
+                  "市净率 0.56 倍，处于 2018-01 以来（106 个月）5.7% 分位",
+                  "净资产收益率", "不良率", "拨备覆盖率", "核心一级"):
+        assert label in text, label
+    for banned in ("PB-ROE 理论价", "现价/理论价", "市场普遍只给理论价的一半左右",
+                   "买点线", "三档", "悲观", "乐观价值", "资金成本 k", "v2.3", "k 锚定"):
+        assert banned not in text, banned
+    assert "银行专用估值政策 v3.0" in text and "待审查" in text
+    detail = card("招商银行怎么样", detail=True).markdown
+    assert "按 ROE 推的参考倍数 1.94 倍（参考价 90.83 元，市场长期不认，不参与结论）" in detail
+    assert "结论规则：候选 = 市净率分位 < 20%；回避 = 分位 > 80%" in detail
+
+
+def test_outside_pool_bank_card_lists_numbers_without_conclusion(card):
+    text = card("平安银行怎么样").markdown
+    assert "**结论：无法判断**" in text and "池外，不给正式结论" in text
+    assert "市净率 0.49 倍，处于 2018-01 以来（106 个月）18.9% 分位" in text
+    for banned in ("PB-ROE 理论价", "买点线", "三档", "**结论：候选买点**",
+                   "**结论：等待**", "**结论：回避**"):
+        assert banned not in text, banned
+
+
+def test_bank_card_dates_are_separate_and_only_one_nav_number(card):
+    """底部日期各写各的；「局限」不再出现另一套每股净资产口径。"""
     text = card("招商银行怎么样").markdown
-    assert "银行专用估值政策 v2.2，已批准" in text
-    assert "市场在赌什么" in text and "三档价值" in text and "买点线" in text
-    assert "银行估值重做中" not in text and "银行估值复核中" not in text
+    assert "来源与日期：每股净资产 2026-09-30｜ROE 2025 年报｜行情 腾讯财经 2026-11-13｜" in text
+    assert "分位序列截至 2026-10；银行专用估值政策 v3.0（待审查）。" in text
+    assert "财务截至" not in text
+    assert "普通股每股净资产口径" not in text
+    assert "归母净利润 ÷ 加权净资产收益率推算" not in text
+    detail = card("招商银行怎么样", detail=True).markdown
+    assert "- 归母净资产：" not in detail and "2025 年报归母净资产" not in detail
+    assert "- 股本：" in detail
+
+
+def test_bank_history_window_uses_actual_start_and_months():
+    """分位窗口写实际起始年月与月数：苏州银行 2019-08 起 87 个月，不能写「近 10 年」。"""
+    from engine.valuation.market import MarketContext
+
+    row = next(item for item in _committed_rows() if item["code"] == "002966")
+    assert (row["history"]["start"], row["history_months"]) == ("2019-08", 87)
+    line = bank_history.percentile_line(row["history"], low=20.0, high=80.0)
+    assert "2019-08 以来（87 个月）" in line and "近 10 年" not in line
+
+
+def test_bank_report_and_ranking_write_percentile_window(capsys, card):
+    """--bank-report 与银行池排行也写实际分位窗口。"""
+    from engine.app.update_cli import bank_report_command
+
+    assert bank_report_command(as_json=False) == 0
+    text = capsys.readouterr().out
+    assert "2018-01 以来（106 个月）18.9% 分位" in text
+    ranking = card("银行池里谁离买点最近").markdown
+    assert "2018-01 以来（106 个月）5.7% 分位" in ranking
+    assert "来源与日期：每股净资产 2026-09-30｜ROE 2025 年报｜行情 腾讯财经 2026-11-13｜" in ranking
+
+
+def test_bank_card_label_follows_policy_status(monkeypatch):
+    """批准后只改政策 status 与 approved：卡片的结论标签与底部状态自动变「已批准」。"""
+    from engine.app.service import AskService
+
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    monkeypatch.setattr(bank_module, "load_policy", lambda path=None: payload)
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
+    text = service.ask("招商银行怎么样").markdown
+    assert "正式结论（银行专用估值政策 v3.0，已批准）" in text
+    assert "银行专用估值政策 v3.0（已批准）。" in text
+    assert "待审查" not in text
+
+
+# --- 月末序列追加（每日更新，每月第一次） -------------------------------------
+def _make_bank_dir(tmp_path: Path, *, november_date: str | None = None) -> Path:
+    """临时银行估值目录：两张表 + 清单；历史序列到 2026-10，可按需加一行 2026-11 旧行。"""
+    from engine.pools.tables import write_table
+
+    base = tmp_path / "valuation-v2"
+    base.mkdir()
+    history_rows = [
+        {"code": code, "month": month, "date": f"{month}-28", "close": "10",
+         "pb": "0.50", "trailing_dps": "0.20", "dividend_yield": "0.02"}
+        for code in ("600036", "601398") for month in ("2026-09", "2026-10")
+    ]
+    if november_date:
+        history_rows += [
+            {"code": code, "month": "2026-11", "date": november_date, "close": "10",
+             "pb": "0.50", "trailing_dps": "0.20", "dividend_yield": "0.02"}
+            for code in ("600036", "601398")
+        ]
+    write_table(
+        base / "history.csv.gz", history_rows,
+        ["code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield"],
+        metadata={"table_id": "history", "kind": "bank-valuation-history"},
+    )
+    inputs = [
+        {"code": "600036", "name": "招商银行", "bvps": "20", "report_date": "2026-09-30"},
+        {"code": "601398", "name": "工商银行", "bvps": "10", "report_date": "2026-09-30"},
+    ]
+    write_table(
+        base / "inputs.csv.gz", inputs, ["code", "name", "bvps", "report_date"],
+        metadata={"table_id": "inputs", "kind": "bank-valuation-inputs"},
+    )
+    (base / "manifest.json").write_text(json.dumps({
+        "current_inputs": "inputs.csv.gz", "current_history": "history.csv.gz",
+    }), encoding="utf-8")
+    return base
+
+
+def _write_live(live: Path, snapshots: list[tuple[str, list[dict]]]) -> Path:
+    live.mkdir(exist_ok=True)
+    entries = []
+    for price_date, rows in snapshots:
+        name = f"quotes-{price_date}.json"
+        payload = {"schema_version": "live-quotes/1", "price_date": price_date, "rows": rows}
+        (live / name).write_text(json.dumps(payload), encoding="utf-8")
+        entries.append({"file": name, "price_date": price_date})
+    (live / "manifest.json").write_text(json.dumps({
+        "schema_version": "live-quotes-manifest/1", "snapshots": entries,
+    }), encoding="utf-8")
+    return live
+
+
+def _make_live_dir(tmp_path: Path) -> Path:
+    """系统行情快照：2026-11 只给招商银行一条收盘价，工商银行取不到。"""
+    return _write_live(tmp_path / "live", [(
+        "2026-11-27", [{"code": "600036", "price": 30.0, "price_date": "2026-11-27"}],
+    )])
+
+
+def test_append_month_history_writes_month_end_row_once(tmp_path, monkeypatch):
+    """新月份第一次运行追加上个月月末一行：pb ＝ 收盘价 ÷ 每股净资产；缺价的留空；重复运行跳过。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path)
+    live = _make_live_dir(tmp_path)
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", live)
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.month == "2026-11" and result.rows_written == 1
+    assert result.rows_without_price == 1
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_history"] == "history-2026-11.csv.gz"
+    rows = read_table(base / "history-2026-11.csv.gz")
+    old = [row for row in rows if row["month"] != "2026-11"]
+    new = {row["code"]: row for row in rows if row["month"] == "2026-11"}
+    assert all(row["source"] == "eastmoney" for row in old)
+    # 招商银行：收盘价 30 ÷ 每股净资产 20 ＝ 1.50 倍；分红沿用上一行 0.20。
+    assert new["600036"]["source"] == "system"
+    assert float(new["600036"]["pb"]) == pytest.approx(1.50)
+    assert new["600036"]["trailing_dps"] == "0.20"
+    assert float(new["600036"]["dividend_yield"]) == pytest.approx(0.20 / 30.0)
+    # 工商银行取不到收盘价：不写空行，这一月没有它的新行。
+    assert "601398" not in new
+    again = bank_inputs.append_month_history(bank_dir=base.parent, now=datetime(2026, 12, 2, 9, 0))
+    assert again.rows_written == 0 and again.file == base / "history-2026-11.csv.gz"
+
+
+def test_append_month_history_replaces_unfinished_month_row(tmp_path, monkeypatch):
+    """该月已有月中行（东方财富 11-13 那种）→ 有收盘价的换成月末行；没新价的旧行保留。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path, november_date="2026-11-13")
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", _make_live_dir(tmp_path))
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.month == "2026-11" and result.rows_written == 1
+    assert result.rows_without_price == 1
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_history"] == "history-2026-11.csv.gz"
+    rows = read_table(base / "history-2026-11.csv.gz")
+    november = {row["code"]: row for row in rows if row["month"] == "2026-11"}
+    assert len(november) == 2, "月中行不能被空行替换，也不能两份并存"
+    # 招商银行：月末收盘价 30 ÷ 每股净资产 20 ＝ 1.50 倍；日期换成系统最后一个行情日。
+    assert november["600036"]["source"] == "system"
+    assert november["600036"]["date"] == "2026-11-27"
+    assert float(november["600036"]["close"]) == 30.0
+    assert float(november["600036"]["pb"]) == pytest.approx(1.50)
+    # 工商银行没有新收盘价：11-13 的旧行（有市净率）原样保留，不用空行替换。
+    assert november["601398"]["source"] == "eastmoney"
+    assert november["601398"]["date"] == "2026-11-13"
+    assert float(november["601398"]["pb"]) == pytest.approx(0.50)
+    # 其他月份的东方财富旧行原样保留。
+    assert sum(1 for row in rows if row["month"] == "2026-10") == 2
+    assert all(row["source"] == "eastmoney" for row in rows if row["month"] != "2026-11")
+
+
+def test_append_month_history_keeps_month_already_at_month_end(tmp_path, monkeypatch):
+    """该月已有的行已是月末（不早于系统该月最后一个行情日）→ 原样不动、不追加。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path, november_date="2026-11-30")
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", _make_live_dir(tmp_path))
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.rows_written == 0 and result.file == base / "history.csv.gz"
+    assert not (base / "history-2026-11.csv.gz").exists()
+    rows = read_table(base / "history.csv.gz")
+    assert len(rows) == 6
+    assert all(row["date"] == "2026-11-30" for row in rows if row["month"] == "2026-11")
+
+
+def test_history_digest_only_covers_months_before_cutoff(tmp_path, monkeypatch):
+    """月末追加新行后，旧记录引用的「价格月之前」哈希不变，--recompute 才复得出来。"""
+    from engine.monitor import bank_inputs
+
+    base = _make_bank_dir(tmp_path)
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", _make_live_dir(tmp_path))
+    monkeypatch.setattr(
+        bank_history, "current_history", lambda _base=None: base / "history.csv.gz"
+    )
+    before = bank_history.history_digest(before_month="2026-11")
+    bank_inputs.append_month_history(bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30))
+    monkeypatch.setattr(
+        bank_history, "current_history", lambda _base=None: base / "history-2026-11.csv.gz"
+    )
+    assert bank_history.history_digest(before_month="2026-11") == before
+    assert bank_history.history_digest(before_month=None) != before
+
+
+def test_append_month_history_fills_all_missing_months(tmp_path, monkeypatch):
+    """补齐最后一个有市净率的月份到上个月之间缺的所有月份（不只上一个月）（新 2-1）。"""
+    from engine.monitor import bank_inputs
+    from engine.pools.tables import read_table
+
+    base = _make_bank_dir(tmp_path)
+    # 把 2026-10、2026-11 的行删掉，模拟连续两个月没运行。
+    rows = read_table(base / "history.csv.gz")
+    rows = [row for row in rows if row["month"] != "2026-10"]
+    from engine.pools.tables import write_table
+    write_table(
+        base / "history.csv.gz", rows,
+        ["code", "month", "date", "close", "pb", "trailing_dps", "dividend_yield"],
+        metadata={"table_id": "history", "kind": "bank-valuation-history"},
+    )
+    live = _write_live(tmp_path / "live", [
+        ("2026-10-30", [
+            {"code": "600036", "price": 25.0, "price_date": "2026-10-30"},
+            {"code": "601398", "price": 12.0, "price_date": "2026-10-30"},
+        ]),
+        ("2026-11-27", [
+            {"code": "600036", "price": 30.0, "price_date": "2026-11-27"},
+            {"code": "601398", "price": 13.0, "price_date": "2026-11-27"},
+        ]),
+    ])
+    monkeypatch.setattr(bank_inputs, "LIVE_DIR", live)
+    result = bank_inputs.append_month_history(
+        bank_dir=base.parent, now=datetime(2026, 12, 1, 18, 30),
+    )
+    assert result.month == "2026-11" and result.rows_written == 4
+    written = read_table(base.parent / "valuation-v2" / "history-2026-11.csv.gz")
+    october = {row["code"]: row for row in written if row["month"] == "2026-10"}
+    november = {row["code"]: row for row in written if row["month"] == "2026-11"}
+    assert float(october["600036"]["pb"]) == pytest.approx(25.0 / 20.0)
+    assert float(november["601398"]["pb"]) == pytest.approx(13.0 / 10.0)
+
+
+# --- T19-补：除权当天重抓股本后，银行输入表的股本与每股净资产一起重算 ------------
+def test_apply_share_updates_recomputes_bank_bvps(tmp_path):
+    """XR 重抓股本后，银行输入的股本、每股净资产、市净率与股本日期一起更新。"""
+    from engine.monitor import bank_share_updates
+    from engine.pools.tables import read_table, write_table
+
+    base = tmp_path / "valuation-v2"
+    base.mkdir()
+    columns = [
+        "code", "name", "in_scope", "report_date", "parent_equity", "other_equity_tool",
+        "bvps", "shares", "price", "price_date", "pb_current",
+    ]
+    write_table(
+        base / "inputs.csv.gz",
+        [{"code": "600036", "name": "招商银行", "in_scope": "True",
+          "report_date": "2026-09-30", "parent_equity": "500000000000",
+          "other_equity_tool": "0", "bvps": "50", "shares": "10000000000",
+          "price": "40", "price_date": "2026-11-16", "pb_current": "0.8"}],
+        columns,
+        metadata={"table_id": "inputs", "kind": "bank-valuation-inputs"},
+    )
+    (base / "manifest.json").write_text(json.dumps({
+        "current_inputs": "inputs.csv.gz", "current_history": "history.csv.gz",
+    }), encoding="utf-8")
+    result = bank_share_updates.apply_share_updates(
+        {"600036": {"total_shares": 12000000000.0, "shares_date": "2026-11-20"}},
+        bank_dir=tmp_path, now=datetime(2026, 11, 20, 18, 30),
+    )
+    assert result["updated"] == ["600036"] and result["failures"] == []
+    row = read_table(Path(result["file"]))[0]
+    assert float(row["shares"]) == pytest.approx(12000000000.0)
+    assert float(row["bvps"]) == pytest.approx(500000000000 / 12000000000)
+    assert row["shares_date"] == "2026-11-20"
+    assert float(row["pb_current"]) == pytest.approx(40 / (500000000000 / 12000000000))
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_inputs"] == Path(result["file"]).name

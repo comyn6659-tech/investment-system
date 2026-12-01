@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any, Iterable
 
+from engine.data import ex_rights
 from engine.data.financials_annual import FinancialHistory, load_annual_history, load_dividend_records
 from engine.data.financials_bridge import build_fcff_bridge
 from engine.data.financials_dividends import build_dividend_book
 from engine.data.snapshot import Snapshot
-from engine.valuation import grading, guardrails
+from engine.valuation import critical, grading, guardrails
 from engine.valuation import reason_codes as rc
-from engine.valuation.approximations import approximations, deduct_from_values
 from engine.valuation.company import CompanyInputs
 from engine.valuation.discount import build_discount, leverage_guardrail, leverage_ratio
 from engine.valuation.errors import PolicyModelError
@@ -20,10 +19,11 @@ from engine.valuation.inputs import extract_inputs
 from engine.valuation.macro import normalized_risk_free
 from engine.valuation.policy import EquityPolicy
 from engine.valuation.record_inputs import (
-    base_year_change, compute_selection_metrics, inputs_payload, price_fact, usable_number,
+    compute_selection_metrics, inputs_payload, price_fact, usable_number,
 )
 from engine.valuation.two_layer import (
-    buy_line_value, normalized_nopat, sensitivities, two_layer_values,
+    buy_line_value, normalized_nopat, profit_drop_to_lose_candidate, sensitivities,
+    two_layer_values,
 )
 
 
@@ -109,26 +109,104 @@ def _dividend_warning(policy: EquityPolicy, inputs: CompanyInputs) -> dict[str, 
     }
 
 
-def _deduct_sensitivity(
-    rows: list[dict[str, Any]], deduction: float,
+def _sensitivity_rows(
+    policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
+    *, status: str, grade: str, price: float | None,
 ) -> list[dict[str, Any]]:
-    """敏感度也按同一扣减额调整：它展示的是三档价值里的基准价。"""
-    if deduction <= 0:
-        return rows
-    return [
-        {**row, 'value_per_share': (
-            None if row.get('value_per_share') is None
-            else float(row['value_per_share']) - deduction
-        )}
-        for row in rows
-    ]
+    """重算整套三档与买点线，并按敏感度档位重判结论（临界用）。"""
+    rows = sensitivities(policy, inputs, discount, pools)
+    for row in rows:
+        tier_values = row.get('values')
+        if not tier_values:
+            continue
+        row['buy_line'] = buy_line_value(policy, tier_values)
+        row['value_per_share'] = tier_values['base']
+        row['conclusion'] = grading.conclude(
+            policy, grade=grade, status=status, price=price, values=tier_values,
+        )['conclusion']
+    return rows
+
+
+def _values_at_cash(
+    values: dict[str, float], parent: Any, *, from_cash: float, to_cash: float,
+) -> dict[str, float] | None:
+    """可用现金变化对三档每股价值的线性影响（现金按母公司占比、按股本摊）。"""
+    shares = float(parent.bridge.shares or 0.0)
+    if shares <= 0:
+        return None
+    ratio = 1.0 if parent.profit_share is None else float(parent.profit_share)
+    shift = (float(to_cash) - float(from_cash)) * ratio / shares
+    return {key: float(value) + shift for key, value in values.items()}
+
+
+def _conclusion_at_cash(
+    policy: EquityPolicy, *, grade: str, status: str, price: float | None,
+    values: dict[str, float], parent: Any, from_cash: float, to_cash: float,
+) -> str | None:
+    adjusted = _values_at_cash(values, parent, from_cash=from_cash, to_cash=to_cash)
+    if adjusted is None:
+        return None
+    return grading.conclude(
+        policy, grade=grade, status=status, price=price, values=adjusted,
+    )["conclusion"]
+
+
+def _cash_sensitivity(
+    policy: EquityPolicy, inputs: CompanyInputs, two_layer: Any, *,
+    base_conclusion: str, grade: str, status: str, price: float | None,
+) -> dict[str, Any]:
+    """现金归属敏感度：现金按 0、要偿还净经营占用时的结论（只标注，不改正式结论）。"""
+    values = dict(two_layer.values)
+    parent = two_layer.parent
+    available = float(inputs.available_cash)
+    occupation = float(inputs.operating_occupation)
+    output: dict[str, Any] = {
+        "available_cash": available,
+        "zero_conclusion": _conclusion_at_cash(
+            policy, grade=grade, status=status, price=price, values=values,
+            parent=parent, from_cash=available, to_cash=0.0,
+        ),
+        "operating_occupation": occupation,
+        "items": dict(inputs.operating_occupation_items),
+    }
+    if occupation > 0:
+        cash_after = max(0.0, available - occupation)
+        output["occupation_cash"] = cash_after
+        output["occupation_conclusion"] = _conclusion_at_cash(
+            policy, grade=grade, status=status, price=price, values=values,
+            parent=parent, from_cash=available, to_cash=cash_after,
+        )
+    else:
+        output["occupation_cash"] = available
+        output["occupation_conclusion"] = base_conclusion
+    return output
+
+
+def _profit_drop_target(
+    record: dict[str, Any], inputs: CompanyInputs, two_layer: Any,
+    values: dict[str, float], price: float | None,
+) -> None:
+    """把「再降 X%」写成从卡片经营利润算起、翻过去是等待还是回避（审查 2-4）。"""
+    drop = record.get("candidate_profit_drop")
+    if drop is None:
+        return
+    record["candidate_profit_drop_ebit"] = (
+        float(inputs.ebit_fy) if inputs.ebit_ttm is None
+        else min(float(inputs.ebit_fy), float(inputs.ebit_ttm))
+    )
+    if price is None or float(drop) >= 1.0 or float(drop) < 0.0:
+        return
+    floor = two_layer.parent.per_share(0.0)
+    factor = 1.0 - float(drop)
+    optimistic_at = floor + (float(values["optimistic"]) - floor) * factor
+    record["candidate_drop_target"] = "avoid" if float(price) > optimistic_at else "wait"
 
 
 def _model_values(
     policy: EquityPolicy, inputs: CompanyInputs, discount: Any, pools: Iterable[str],
 ) -> Any:
     """两层价值；正常化经营利润不为正时按政策不给三档价值。"""
-    nopat0, source, _revenue_note = normalized_nopat(policy, inputs)
+    nopat0, source = normalized_nopat(policy, inputs)
     if nopat0 <= 0:
         raise _Refusal(
             reason=f'正常化经营利润 ≤ 0：{source}，两层价值不成立',
@@ -159,8 +237,12 @@ def _conclusion_record(
     conclusion = grading.conclude(
         policy, grade=grade.grade, status=status, price=price, values=values,
     )
-    conclusion['is_trial_only'] = False
-    conclusion['label'] = f'正式结论（政策 {policy.policy_id}，已批准）'
+    conclusion['is_trial_only'] = policy.approval_label != '已批准'
+    conclusion['label'] = (
+        f'正式结论（政策 {policy.policy_id}，{policy.approval_label}）'
+        if policy.approval_label == '已批准'
+        else f'待审查结论（政策 {policy.policy_id}，{policy.approval_label}）'
+    )
     record['trial_conclusion'] = conclusion
 
 
@@ -172,7 +254,6 @@ def _run_policy_model(
 ) -> dict[str, Any]:
     """折现、两层价值、勾稽、等级与结论；每一步都写回同一个 record。"""
     record['base_year'] = base_year
-    revenue_yoy, profit_yoy = base_year_change(record, inputs, history, base_year)
     record['inputs'] = inputs_payload(inputs)
     record['discount'] = discount.to_dict()
     leverage = _leverage_record(policy, inputs, discount)
@@ -184,34 +265,49 @@ def _run_policy_model(
             record, snapshot, name=name, industry=industry, reason=refusal.reason,
             status=refusal.status, reason_codes=refusal.reason_codes,
         )
-    bridge = _record_bridge(policy, record, history, base_year)
-    approx = approximations(policy, inputs=inputs, base_value=two_layer.values['base'], bridge=bridge)
-    record['approximations'] = approx
-    values = deduct_from_values(two_layer.values, approx)
-    if values != two_layer.values:
-        two_layer = replace(two_layer, values=values, buy_line=buy_line_value(policy, values))
+    _record_bridge(policy, record, history, base_year)
+    values = dict(two_layer.values)
     record['two_layer'] = two_layer.to_dict()
     record['values'] = values
-    record['dividend_warning'] = _dividend_warning(policy, inputs)
-    grade = grading.evaluate_grade(
-        policy, inputs=inputs, approximation_unquantified=tuple(approx['unquantified']),
+    record['candidate_profit_drop'] = profit_drop_to_lose_candidate(
+        price=price['value'], buy_line=two_layer.buy_line,
+        nopat0=two_layer.normalized_nopat, parent=two_layer.parent,
     )
+    _profit_drop_target(record, inputs, two_layer, values, price['value'])
+    record['dividend_warning'] = _dividend_warning(policy, inputs)
+    grade = grading.evaluate_grade(policy, inputs=inputs)
     reason_codes: list[str] = []
     grade, status, status_reason = guardrails.apply_guardrails(
-        policy, grade=grade, status='complete', status_reason='政策模型完整执行',
+        grade=grade, status='complete', status_reason='政策模型完整执行',
         reason_codes=reason_codes, leverage=leverage, values=values,
-        far_value_share=two_layer.far_value_share,
-        revenue_yoy=revenue_yoy, profit_yoy=profit_yoy,
     )
     record['reason_codes'] = reason_codes
     record['grade'] = grade.to_dict()
     _conclusion_record(
         policy, record, grade=grade, status=status, price=price['value'], values=values,
     )
-    record['sensitivity'] = _deduct_sensitivity(
-        sensitivities(policy, inputs, discount, pools),
-        float(approx['counted_total_per_share'] or 0.0),
+    record['sensitivity'] = _sensitivity_rows(
+        policy, inputs, discount, pools,
+        status=status, grade=grade.grade, price=price['value'],
     )
+    base_conclusion = str((record.get('trial_conclusion') or {}).get('conclusion') or 'undetermined')
+    cash = _cash_sensitivity(
+        policy, inputs, two_layer, base_conclusion=base_conclusion,
+        grade=grade.grade, status=status, price=price['value'],
+    )
+    record['cash_sensitivity'] = cash
+    occupation_flip = ""
+    if cash.get("occupation_conclusion") and cash["occupation_conclusion"] != base_conclusion:
+        occupation_flip = (
+            f"要偿还经营占用 {float(cash['operating_occupation']) / 1e8:,.2f} 亿元时 → "
+            f"{critical.CONCLUSION_LABELS.get(cash['occupation_conclusion'], '无法判断')}"
+        )
+    record['critical'] = critical.evaluate(
+        base_conclusion=base_conclusion, price=price['value'],
+        buy_line=buy_line_value(policy, values), optimistic_value=values.get('optimistic'),
+        outcomes=record['sensitivity'], threshold=policy.value('critical.distance_threshold'),
+        extra_flips=(occupation_flip,) if occupation_flip else (),
+    ).to_dict()
     record['status'] = status
     record['status_reason'] = status_reason
     return record
@@ -233,7 +329,7 @@ def _route_check(
         )
     if applicability.family == 'bank':
         return None, (
-            'unsupported', '银行走银行专用估值（v2.2），个股两层价值不适用于银行', '银行专用估值',
+            'unsupported', '银行走银行专用估值（v3.0），个股两层价值不适用于银行', '银行专用估值',
         )
     if price is None or price['value'] <= 0:
         return None, ('insufficient_data', '缺少已收盘价格，无法做现价比较', None)
@@ -246,9 +342,12 @@ def _route_check(
 
 def evaluate_company(
     policy: EquityPolicy, *, snapshot: Snapshot | None, evidence: BusinessEvidence | None,
-    macro: dict[str, Any], code: str, pools: Iterable[str],
+    macro: dict[str, Any], code: str, pools: Iterable[str], share_date: str | None = None,
 ) -> dict[str, Any]:
-    """单只标的的政策结果（数据不足也返回如实状态）；pools 是该公司所在的池名。"""
+    """单只标的的政策结果（数据不足也返回如实状态）；pools 是该公司所在的池名。
+
+    `share_date` 是估值所用股本对应的报告期；早于最近一次除权日时不给结论。
+    """
     if snapshot is None:
         return _base_record(
             code=code, instrument_id=f'EQUITY:{code}',
@@ -264,6 +363,7 @@ def evaluate_company(
     shares = usable_number(snapshot, 'profile.total_shares')
     name = evidence.display_name if evidence is not None else None
     industry = evidence.industry_clue if evidence is not None else None
+    stale_shares = ex_rights.share_stale(code, share_date)
     record: dict[str, Any] = {
         'code': code, 'instrument_id': snapshot.instrument_id, 'name': name, 'industry': industry,
         'as_of': snapshot.as_of, 'snapshot_id': snapshot.snapshot_id,
@@ -279,6 +379,15 @@ def evaluate_company(
         'evidence_id': evidence.evidence_id if evidence is not None else None,
         'snapshot': _snapshot_summary(snapshot, history),
     }
+    if stale_shares is not None:
+        _refuse(
+            record, snapshot, name=name, industry=industry,
+            reason=f"{stale_shares} 除权，股本未更新", status="insufficient_data",
+            reason_codes=(rc.SHARES_STALE,),
+        )
+        record["share_date"] = share_date
+        record["ex_rights_date"] = stale_shares
+        return record
     base_year, refusal = _route_check(
         applicability, snapshot=snapshot, price=price, shares=shares, history=history,
     )

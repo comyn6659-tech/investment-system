@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from engine.app import update_cli
+from engine.app.update_reports import review_command
 from engine.valuation.review import (
     HORIZON_DAYS, PRIMARY_BENCHMARK, RULE_BASELINE, SECONDARY_BENCHMARK, PriceSeries,
     approved_pool_ids, build_review, horizon_stats, ledger_events, pool_cohorts,
@@ -16,7 +17,7 @@ from engine.valuation.review import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _row(code, conclusion, date, *, policy="equity-policy-v1.2", grade="A", record_type=None):
+def _row(code, conclusion, date, *, policy="equity-policy-v1.3", grade="A", record_type=None):
     return {
         "code": code, "instrument_id": f"EQUITY:{code}.SH", "conclusion": conclusion,
         "analysis_date": date, "policy_version": policy, "grade": grade,
@@ -245,7 +246,7 @@ def test_render_marks_short_history_as_not_conclusive_and_lists_failures():
 # --- 命令 -------------------------------------------------------------------
 def test_review_dry_run_lists_six_steps_and_writes_nothing(capfd, tmp_path, monkeypatch):
     monkeypatch.setattr(update_cli, "ROOT", tmp_path)
-    assert update_cli.review_command(dry_run=True, as_json=False) == 0
+    assert review_command(dry_run=True, as_json=False) == 0
     out = capfd.readouterr().out
     for line in ("[1/6]", "[2/6]", "[3/6]", "[4/6]", "[5/6]", "[6/6]"):
         assert line in out

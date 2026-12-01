@@ -1,7 +1,12 @@
-"""个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。"""
+"""个股正式结论的只追加账本：同键同内容跳过，同键不同内容冲突。
+
+链式哈希把账本封起来：第一条带 prev_hash 的新记录同时写旧段总哈希与旧行数，链头锚点
+文件记总行数与最后一行哈希；删掉旧段、新段或最后一行都能查出来。写入前先校验整条链，
+链坏了拒绝写入。锚点只覆盖结论账本，变动/扫描/池账本不在链内。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,9 +15,15 @@ from typing import Any, Iterable
 from engine.data.snapshot import stable_digest
 
 LEDGER_SCHEMA_VERSION = "equity-conclusion-ledger/1"
+PREV_HASH_FIELD = "prev_hash"
+LEGACY_HASH_FIELD = "legacy_hash"
+LEGACY_LINES_FIELD = "legacy_lines"
+CHAIN_SCHEMA_VERSION = "equity-conclusion-chain/1"
+CHAIN_ANCHOR_SUFFIX = ".chain.json"
 FORMAL_CONCLUSIONS = ("candidate_buy_point", "wait", "avoid")
 REVERSAL_TYPE = "reversal"
 FORMAL_TYPE = "formal"
+START_TYPE = "start"
 _REQUIRED_COMMON = (
     "instrument_id", "code", "analysis_date", "policy_version", "policy_digest",
     "snapshot_id", "conclusion",
@@ -20,6 +31,22 @@ _REQUIRED_COMMON = (
 _FORMAL_FIELDS = (
     "price", "price_date", "values", "grade", "margin_of_safety", "binding_condition",
 )
+# 银行 v3.0 修订 1 正式记录在 `bank` 字段里存分位、市净率与结论；个股记录没有这个字段。
+_BANK_FIELDS = (
+    "bvps", "report_date", "pb", "pb_percentile", "history_months", "history_end", "critical",
+)
+
+
+def line_hash(line: str) -> str:
+    """一行账本原文的 SHA256（空行/空账本返回全零，作为链的起点）。"""
+    if not line:
+        return "0" * 64
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def lines_digest(lines: Iterable[str]) -> str:
+    """旧段总哈希：若干行原文按原顺序用换行连接后取 SHA256。"""
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 class ConclusionLedgerError(RuntimeError):
@@ -28,6 +55,25 @@ class ConclusionLedgerError(RuntimeError):
 
 class ConclusionConflict(ConclusionLedgerError):
     pass
+
+
+def _common_fields(data: dict[str, Any], record_type: str) -> dict[str, Any]:
+    """记录共有的字段：个股与银行记录都从这里取，避免两份构造代码。"""
+    return {
+        "instrument_id": str(data["instrument_id"]),
+        "code": str(data["code"]),
+        "analysis_date": str(data["analysis_date"]),
+        "policy_version": str(data["policy_version"]),
+        "policy_digest": str(data["policy_digest"]),
+        "snapshot_id": str(data["snapshot_id"]),
+        "conclusion": str(data["conclusion"]),
+        "recorded_at": str(data.get("recorded_at", "")),
+        "record_type": record_type,
+        "reason_codes": tuple(str(item) for item in (data.get("reason_codes") or ())),
+        "reason": str(data.get("reason") or ""),
+        "reversal_of": str(data.get("reversal_of") or ""),
+        "trace": data.get("trace") if isinstance(data.get("trace"), dict) else None,
+    }
 
 
 @dataclass(frozen=True)
@@ -51,6 +97,7 @@ class ConclusionRecord:
     reason: str = ""
     reversal_of: str = ""
     trace: dict[str, Any] | None = None
+    bank: dict[str, Any] | None = None
 
     def core(self) -> dict[str, Any]:
         payload = {
@@ -68,7 +115,7 @@ class ConclusionRecord:
             "conclusion": self.conclusion,
             "binding_condition": self.binding_condition,
         }
-        # 旧记录不带这些字段；只有改判记录才写入，保证既有 record_id 不变。
+        # 旧记录不带这些字段；只有改判/起点记录才写入，保证既有 record_id 不变。
         if self.record_type != FORMAL_TYPE or self.reason_codes or self.reason or self.reversal_of:
             payload.update(
                 {
@@ -80,6 +127,8 @@ class ConclusionRecord:
             )
         if self.trace:
             payload["trace"] = dict(self.trace)
+        if self.bank:
+            payload["bank"] = dict(self.bank)
         return payload
 
     @property
@@ -105,37 +154,50 @@ class ConclusionRecord:
         if missing:
             raise ConclusionLedgerError(f"账本记录缺少字段 {missing}")
         record_type = str(data.get("record_type") or FORMAL_TYPE)
-        if record_type not in (FORMAL_TYPE, REVERSAL_TYPE):
+        if record_type not in (FORMAL_TYPE, REVERSAL_TYPE, START_TYPE):
             raise ConclusionLedgerError(f"账本 record_type 非法：{record_type!r}")
         conclusion = str(data["conclusion"])
         values = data.get("values") or {}
-        if record_type == REVERSAL_TYPE:
+        if record_type in (REVERSAL_TYPE, START_TYPE):
             if conclusion != "undetermined":
-                raise ConclusionLedgerError("改判记录结论必须为 undetermined")
+                raise ConclusionLedgerError("改判/起点记录结论必须为 undetermined")
+            if record_type == START_TYPE and not (data.get("reason_codes") and data.get("reason")):
+                raise ConclusionLedgerError("起点记录必须带原因码与中文原因")
             if not isinstance(values, dict):
-                raise ConclusionLedgerError("改判记录 values 必须是对象")
+                raise ConclusionLedgerError("改判/起点记录 values 必须是对象")
             return cls(
-                instrument_id=str(data["instrument_id"]),
-                code=str(data["code"]),
-                analysis_date=str(data["analysis_date"]),
-                policy_version=str(data["policy_version"]),
-                policy_digest=str(data["policy_digest"]),
-                snapshot_id=str(data["snapshot_id"]),
-                price=None if data.get("price") is None else float(data["price"]),
+                **_common_fields(data, record_type),
+                price=None if record_type == START_TYPE or data.get("price") is None
+                else float(data["price"]),
                 price_date=str(data.get("price_date") or ""),
                 values={key: float(value) for key, value in values.items()},
                 grade=str(data.get("grade") or ""),
                 margin_of_safety=(
                     None if data.get("margin_of_safety") is None else float(data["margin_of_safety"])
                 ),
-                conclusion=conclusion,
                 binding_condition=str(data.get("binding_condition") or ""),
-                recorded_at=str(data.get("recorded_at", "")),
-                record_type=record_type,
-                reason_codes=tuple(str(item) for item in (data.get("reason_codes") or ())),
-                reason=str(data.get("reason") or ""),
-                reversal_of=str(data.get("reversal_of") or ""),
-                trace=data.get("trace") if isinstance(data.get("trace"), dict) else None,
+            )
+
+        bank = data.get("bank")
+        if bank is not None:
+            if record_type != FORMAL_TYPE:
+                raise ConclusionLedgerError("银行记录只能是正式结论记录")
+            if not isinstance(bank, dict):
+                raise ConclusionLedgerError("账本 bank 字段必须是对象")
+            missing_bank = [key for key in _BANK_FIELDS if key not in bank]
+            if missing_bank:
+                raise ConclusionLedgerError(f"银行账本记录缺少字段 {missing_bank}")
+            if data.get("price") is None:
+                raise ConclusionLedgerError("银行正式结论记录 price 不能为空")
+            return cls(
+                **_common_fields(data, record_type),
+                price=float(data["price"]),
+                price_date=str(data.get("price_date") or ""),
+                values={},
+                grade="",
+                margin_of_safety=None,
+                binding_condition=str(data.get("binding_condition") or ""),
+                bank=dict(bank),
             )
 
         missing_formal = [key for key in _FORMAL_FIELDS if key not in data]
@@ -146,12 +208,7 @@ class ConclusionRecord:
         if data.get("price") is None:
             raise ConclusionLedgerError("正式结论记录 price 不能为空")
         return cls(
-            instrument_id=str(data["instrument_id"]),
-            code=str(data["code"]),
-            analysis_date=str(data["analysis_date"]),
-            policy_version=str(data["policy_version"]),
-            policy_digest=str(data["policy_digest"]),
-            snapshot_id=str(data["snapshot_id"]),
+            **_common_fields(data, record_type),
             price=float(data["price"]),
             price_date=str(data["price_date"]),
             values={key: float(value) for key, value in values.items()},
@@ -159,14 +216,7 @@ class ConclusionRecord:
             margin_of_safety=(
                 None if data.get("margin_of_safety") is None else float(data["margin_of_safety"])
             ),
-            conclusion=conclusion,
             binding_condition=str(data["binding_condition"]),
-            recorded_at=str(data.get("recorded_at", "")),
-            record_type=record_type,
-            reason_codes=tuple(str(item) for item in (data.get("reason_codes") or ())),
-            reason=str(data.get("reason") or ""),
-            reversal_of=str(data.get("reversal_of") or ""),
-            trace=data.get("trace") if isinstance(data.get("trace"), dict) else None,
         )
 
 
@@ -209,8 +259,22 @@ class ConclusionLedger:
             records.append(data)
         return records
 
+    def _write_problems(self) -> list[str]:
+        """写入前校验整条链；旧段还没上链且没有锚点时只可能是第一次上链。"""
+        if not self._line_texts():
+            return []
+        report = self.chain_report()
+        if report["chained"] == 0 and self.read_anchor() is None:
+            return [item for item in report["problems"] if "缺链头锚点" not in item]
+        return report["problems"]
+
     def append(self, records: Iterable[ConclusionRecord]) -> dict[str, list[str]]:
         existing = self.load()
+        problems = self._write_problems()
+        if problems:
+            raise ConclusionLedgerError(
+                "账本链校验失败，拒绝写入：" + "；".join(problems)
+            )
         index = {
             (
                 r["instrument_id"],
@@ -242,8 +306,10 @@ class ConclusionLedger:
                     raise ConclusionLedgerError("只能改判正式结论（候选买点/等待/回避）")
                 if record.reversal_of in reversed_targets:
                     raise ConclusionConflict(f"记录 {record.reversal_of} 已有改判记录")
-            elif record.conclusion == "undetermined":
-                raise ConclusionLedgerError("undetermined 不得写入结论账本（除非是改判记录）")
+            elif record.conclusion == "undetermined" and record.record_type not in (
+                REVERSAL_TYPE, START_TYPE,
+            ):
+                raise ConclusionLedgerError("undetermined 不得写入结论账本（除非是改判或起点记录）")
             current = index.get(record.key())
             if current is not None:
                 if current["record_id"] == record.record_id:
@@ -260,10 +326,100 @@ class ConclusionLedger:
                 reversed_targets.add(record.reversal_of)
         if rows:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            previous_line = self._last_line_text()
+            seal = self._seal_fields()
             with self.path.open("a", encoding="utf-8") as handle:
-                for row in rows:
-                    handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+                for index, row in enumerate(rows):
+                    payload = dict(row)
+                    payload[PREV_HASH_FIELD] = line_hash(previous_line)
+                    if index == 0 and seal:
+                        payload.update(seal)
+                    line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+                    handle.write(line + "\n")
+                    previous_line = line
+            self.write_anchor()
         return {"added": added, "skipped": skipped}
+
+    @property
+    def anchor_path(self) -> Path:
+        """链头锚点：与账本同目录的 `<账本名>.chain.json`。"""
+        return self.path.with_name(self.path.stem + CHAIN_ANCHOR_SUFFIX)
+
+    def _line_texts(self) -> list[str]:
+        if not self.path.exists():
+            return []
+        return [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _sealed_lines(self) -> list[str]:
+        """老段（还没有 prev_hash 的行）：链是空的时就是全部行。"""
+        lines = self._line_texts()
+        for index, line in enumerate(lines):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and PREV_HASH_FIELD in data:
+                return lines[:index]
+        return lines
+
+    def _seal_fields(self) -> dict[str, Any]:
+        """第一条上链记录要带的旧段信息；已经上过链就不再写。"""
+        lines = self._line_texts()
+        if not lines:
+            return {}
+        for line in lines:
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and PREV_HASH_FIELD in data:
+                return {}
+        return {LEGACY_HASH_FIELD: lines_digest(lines), LEGACY_LINES_FIELD: len(lines)}
+
+    def write_anchor(self) -> dict[str, Any] | None:
+        """把账本当前行数、最后一行哈希与旧段总哈希写进链头锚点；空账本不写。"""
+        lines = self._line_texts()
+        if not lines:
+            return None
+        sealed = self._sealed_lines()
+        payload = {
+            "schema_version": CHAIN_SCHEMA_VERSION,
+            "lines": len(lines),
+            "head_hash": line_hash(lines[-1]),
+            "legacy_lines": len(sealed),
+            "legacy_hash": lines_digest(sealed),
+        }
+        self.anchor_path.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        return payload
+
+    def read_anchor(self) -> dict[str, Any] | None:
+        """读链头锚点；不存在返回 None，格式非法抛错。"""
+        if not self.anchor_path.exists():
+            return None
+        try:
+            payload = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConclusionLedgerError(f"链头锚点不是合法 JSON：{exc}") from exc
+        if not isinstance(payload, dict) or "lines" not in payload or "head_hash" not in payload:
+            raise ConclusionLedgerError("链头锚点缺 lines / head_hash")
+        return payload
+
+    def _last_line_text(self) -> str:
+        """账本最后一个非空行原文；空账本返回空串（链的起点）。"""
+        if not self.path.exists():
+            return ""
+        for line in reversed(self.path.read_text(encoding="utf-8").splitlines()):
+            if line.strip():
+                return line
+        return ""
+
+    def rebuild_anchor(self) -> dict[str, Any] | None:
+        """先校验账本内部，再按当前账本重写锚点；删行/改写时拒绝（实现见 chain.py）。"""
+        from engine.ledger.chain import rebuild_anchor
+
+        return rebuild_anchor(self)
 
     def check(self) -> list[str]:
         problems: list[str] = []
@@ -288,8 +444,14 @@ class ConclusionLedger:
             conclusion = record.get("conclusion")
             record_type = record.get("record_type", FORMAL_TYPE)
             if conclusion == "undetermined":
-                if record_type != REVERSAL_TYPE:
-                    problems.append(f"第 {number} 行是 undetermined，但不是改判记录")
+                if record_type not in (REVERSAL_TYPE, START_TYPE):
+                    problems.append(f"第 {number} 行是 undetermined，但不是改判或起点记录")
+                    continue
+                if record_type == START_TYPE:
+                    if not record.get("reason_codes") or not record.get("reason"):
+                        problems.append(f"第 {number} 行起点记录缺原因码或中文原因")
+                    if record.get("reversal_of"):
+                        problems.append(f"第 {number} 行起点记录不应带 reversal_of")
                     continue
                 if not record.get("reason_codes"):
                     problems.append(f"第 {number} 行改判记录缺原因码")
@@ -313,11 +475,22 @@ class ConclusionLedger:
                 problems.append(f"第 {number} 行标记为改判但结论不是 undetermined")
             elif conclusion not in FORMAL_CONCLUSIONS:
                 problems.append(f"第 {number} 行结论非法：{conclusion!r}")
+        problems.extend(self.check_chain())
         return problems
 
+    def chain_report(self, *, include_anchor: bool = True) -> dict[str, Any]:
+        """校验旧段总哈希、新段链与链头锚点（实现见 chain.py）。"""
+        from engine.ledger.chain import chain_report
+
+        return chain_report(self, include_anchor=include_anchor)
+
+    def check_chain(self) -> list[str]:
+        """兼容旧调用的链校验：返回同一份问题清单。"""
+        return self.chain_report()["problems"]
 
 __all__ = [
-    "ConclusionConflict", "ConclusionLedger", "ConclusionLedgerError", "ConclusionRecord",
-    "FORMAL_CONCLUSIONS", "FORMAL_TYPE", "LEDGER_SCHEMA_VERSION", "REVERSAL_TYPE",
-    "latest_for_instrument",
+    "CHAIN_ANCHOR_SUFFIX", "CHAIN_SCHEMA_VERSION", "ConclusionConflict", "ConclusionLedger",
+    "ConclusionLedgerError", "ConclusionRecord", "FORMAL_CONCLUSIONS", "FORMAL_TYPE",
+    "LEDGER_SCHEMA_VERSION", "LEGACY_HASH_FIELD", "LEGACY_LINES_FIELD", "PREV_HASH_FIELD",
+    "REVERSAL_TYPE", "START_TYPE", "latest_for_instrument", "line_hash", "lines_digest",
 ]

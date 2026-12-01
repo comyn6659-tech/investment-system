@@ -79,7 +79,8 @@ def evaluate_equity(
         as_of=batch.manifest["as_of"],
     )
     record = evaluate_company(
-        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code, pools=pools
+        policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code, pools=pools,
+        share_date=batch.share_date_for(code),
     )
     record = _apply_freshness(
         record, check_freshness(policy, snapshot, analysis_date=analysis_date)

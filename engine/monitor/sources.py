@@ -23,6 +23,7 @@ from engine.monitor.pledge import (
     pledge_baseline,
 )
 from engine.monitor.redline import audit_years
+from engine.monitor.shares_source import fetch_total_shares
 from engine.monitor.snapshots import (
     committed_governance,
     committed_penalties_loader,
@@ -41,7 +42,6 @@ AUDIT_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/
 SINA_MAX_PAGES = 6
 SINA_LIST = "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletin.php"
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
-TOTAL_SHARES_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/CapitalStockStructure/PageAjax"
 
 SINA_KEYWORDS = ("立案", "行政处罚", "公开谴责", "纪律处分")
 
@@ -577,11 +577,8 @@ class EastmoneySource:
             return self._total_shares_cache[code]
         value: float | None = None
         try:
-            payload = get_json(TOTAL_SHARES_URL, {"code": _symbol(code)})
-            rows = payload.get("gbjg") or []
-            if rows and rows[0].get("TOTAL_SHARES"):
-                value = float(rows[0]["TOTAL_SHARES"])
-        except Exception:  # noqa: BLE001
+            value = fetch_total_shares(code)
+        except Exception:  # noqa: BLE001 - 质押换算取不到股本时按原口径记缺失
             value = None
         self._total_shares_cache[code] = value
         return value

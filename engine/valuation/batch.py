@@ -6,6 +6,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from engine.data import live_shares
 from engine.data.facts import Fact, SourceRef
 from engine.data.snapshot import Snapshot
 from engine.pools.snapshot import manifest_hash
@@ -25,6 +26,10 @@ BALANCE_MAP = {
     "ACCOUNTS_RECE": "receivables", "SHARE_CAPITAL": "share_capital",
     "LOAN_ADVANCE": "loan_advance", "ACCEPT_DEPOSIT_INTERBANK": "accept_deposit_interbank",
     "TOTAL_ASSETS": "total_assets", "TOTAL_LIABILITIES": "total_liabilities",
+    "CONTRACT_LIAB": "contract_liability", "ADVANCE_RECEIVABLES": "advance_receipts",
+    "PREPAYMENT": "prepayment", "CONTRACT_ASSET": "contract_asset",
+    "FINANCE_RECE": "finance_receivables",
+    "NOTE_ACCOUNTS_PAYABLE": "notes_payable", "ACCOUNTS_PAYABLE": "accounts_payable",
 }
 INCOME_MAP = {
     "TOTAL_OPERATE_INCOME": "revenue", "OPERATE_INCOME": "operating_revenue",
@@ -99,6 +104,20 @@ class BatchStore:
         ) or None
         self._prepare()
 
+    def _current_live_shares(self) -> dict[str, dict]:
+        """当前快照才读 live 股本更新；旧快照（历史记录复算）不读。"""
+        root = self.directory.parent
+        manifest_path = root / "manifest.json"
+        if not manifest_path.exists():
+            return {}
+        try:
+            pointer = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+        if str(pointer.get("current") or "") != self.directory.name:
+            return {}
+        return live_shares.latest(base=root / "live")
+
     def _prepare(self):
         self.balance: dict[str, dict[str, dict]] = {}
         self.income: dict[str, dict[str, dict]] = {}
@@ -109,6 +128,10 @@ class BatchStore:
         self.industry = {}
         self.price = {}
         self.shares = {}
+        self.share_dates = {}
+        # 除权当天重抓的股本（只追加）只盖在当前快照上：历史记录复算仍用当时的股本。
+        self.live_shares = self._current_live_shares()
+
         def index(rows):
             return {str(row["SECURITY_CODE"]).zfill(6): row for row in rows}
 
@@ -143,6 +166,10 @@ class BatchStore:
                 self.price = {str(row["code"]).zfill(6): row for row in rows}
             elif kind == "shares":
                 self.shares = {str(row["code"]).zfill(6): row for row in rows}
+                self.share_dates = {
+                    str(row["code"]).zfill(6): _date(row.get("end_date"))
+                    for row in rows
+                }
 
     def annual_rows(self, code: str) -> dict[int, dict]:
         output: dict[int, dict] = {}
@@ -160,9 +187,30 @@ class BatchStore:
     def dividend_rows(self, code: str) -> list[dict]:
         return self.dividends.get(code, [])
 
+    def _live_share(self, code: str) -> dict | None:
+        """除权当天重抓的股本；批量快照里的股本日期更晚时以快照为准。"""
+        code = str(code).zfill(6)
+        live = self.live_shares.get(code)
+        if live is None:
+            return None
+        batch_day = self.share_dates.get(code)
+        if batch_day and str(batch_day) >= str(live["shares_date"]):
+            return None
+        return live
+
     def shares_for(self, code: str) -> float | None:
+        live = self._live_share(code)
+        if live is not None:
+            return float(live["total_shares"])
         row = self.shares.get(code) or {}
         return to_float(row.get("total_shares"))
+
+    def share_date_for(self, code: str) -> str | None:
+        """股本对应的报告期（ END_DATE ）；除权当天重抓过的用重抓日期。"""
+        live = self._live_share(code)
+        if live is not None:
+            return str(live["shares_date"])
+        return self.share_dates.get(str(code).zfill(6))
 
     def price_for(self, code: str) -> tuple[float | None, str | None]:
         row = self.price.get(code) or {}

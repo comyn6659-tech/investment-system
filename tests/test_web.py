@@ -68,7 +68,7 @@ def _api(base: str, path: str) -> str:
 
 @pytest.fixture(scope="module")
 def web():
-    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14), write_ledger=False)
+    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14))
     server, url, _thread = start_in_thread(app)
     try:
         yield {"app": app, "server": server, "url": url}
@@ -171,7 +171,7 @@ def test_overview_payload_groups_by_type_and_carries_filters(web):
     assert payload["data_date"] and payload["card_markdown"].splitlines()[0].startswith("**结论：")
 
 
-def test_overview_uses_ledger_for_stocks_and_hides_bank_v22_values(web):
+def test_overview_uses_ledger_for_stocks_and_bank_percentile(web):
     status, payload = get_json(_api(web["url"], "api/overview"))
     assert status == 200
     latest: dict[str, dict] = {}
@@ -179,10 +179,11 @@ def test_overview_uses_ledger_for_stocks_and_hides_bank_v22_values(web):
         latest[str(record.get("code")).zfill(6)] = record
     for row in payload["rows"]:
         if row["type"] == "银行池":
-            # 银行行：合理价（基准）、买点线与距离都来自同一次 v2.2 估值。
-            assert row["fair_value"] is not None, row["code"]
-            assert row["entry"] is not None and row["distance"] is not None
-            assert row["price_over_fair_value"] is not None
+            # 银行行：v3.0 修订 1 只看市净率分位，理论价退出排行，合理价与现价/合理价都留空。
+            assert row["fair_value"] is None, row["code"]
+            assert row["entry"] is None and row["distance"] is None
+            assert row["price_over_fair_value"] is None
+            assert row["pb_percentile"] is not None, row["code"]
             continue
         record = latest.get(row["code"])
         expected = None
@@ -269,13 +270,16 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     assert status == 200
     data = payload["status"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
-    assert data["equity_policy"]["policy_id"] == "equity-policy-v1.2"
-    assert data["equity_policy"]["approved_at"] == "2026-11-27"
+    assert data["equity_policy"]["policy_id"] == "equity-policy-v2.0"
+    assert data["equity_policy"]["status"] == "pending_review"
+    assert data["equity_policy"]["approved_at"] is None
+    assert data["equity_policy"]["review_date"] == "待审查通过后确定"
     assert data["pool_rules"]["next_review_date"] == "2027-11-13"
-    # 银行估值 v2.2 已于 2026-11-27 批准；按 T11b-补 不设复核日期。
-    assert data["bank_valuation"]["approved_at"] == "2026-11-27"
-    assert data["bank_valuation"]["review_date"] is None
-    assert payload["next_review_date"] == "2027-05-31"
+    # 银行估值 v2.3 待独立审查：未批准，复核日待审查通过后确定。
+    assert data["bank_valuation"]["status"] == "pending_review"
+    assert data["bank_valuation"]["approved_at"] is None
+    assert data["bank_valuation"]["review_date"] == "待审查通过后确定"
+    assert payload["next_review_date"] == "2027-11-13"
     assert data["update"]["run_at"]
 
 
@@ -304,30 +308,18 @@ def test_page_cards_match_cli_output(web, question):
     assert payload["markdown"] == run.stdout.rstrip("\n"), question
 
 
-def test_page_ask_writes_ledger_like_ask_and_skips_repeat():
-    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14), write_ledger=True)
+def test_page_ask_does_not_write_ledger():
+    """v1.3 §5：页面提问与终端一致，不再写正式账本（只有每日更新写）。"""
+    app = WebApp(allow_update=False, analysis_date=date(2026, 11, 14))
     server, url, _thread = start_in_thread(app)
     try:
         real_before = ledger_paths.ledger_hashes()
         status, first = post_json(_api(url, "api/ask"), {"question": "杰克科技怎么样"})
         status2, second = post_json(_api(url, "api/ask"), {"question": "杰克科技怎么样"})
         assert (status, status2) == (200, 200)
-        assert first["data"]["ledger"]["status"] in ("added", "skipped")
-        assert second["data"]["ledger"]["status"] == "skipped"
+        assert first["data"].get("ledger") is None and "ledger" not in first["data"]
+        assert second["data"].get("ledger") is None and "ledger" not in second["data"]
         assert ledger_paths.ledger_hashes() == real_before
-
-        ledger = ledger_paths.ledger_dir() / "equity-conclusions.jsonl"
-        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
-        matching = [row for row in rows
-                    if str(row.get("code")) == "603337" and row.get("analysis_date") == "2026-11-14"]
-        assert matching, "页面提问没有写账本"
-        assert len({row["snapshot_id"] for row in matching}) == len(matching)
-        record = matching[-1]
-        assert record["policy_version"] == "equity-policy-v1.2"
-        assert record["snapshot_id"] and record["values"]["base"]
-        trace = record.get("trace") or {}
-        assert trace.get("policy", {}).get("sha256")
-        assert trace.get("quote", {}).get("price_date") == record["price_date"]
     finally:
         server.shutdown()
         server.server_close()

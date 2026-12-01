@@ -8,10 +8,9 @@ from engine.valuation import reason_codes as rc
 
 
 def _policy_text(service) -> str:
-    """卡片来源行用的政策标识与批准日期：只读政策文件，不另写一份。"""
+    """卡片来源行用的政策标识与批准状态：只读政策文件，不另写一份。"""
     policy = service.policy
-    approval = policy.data.get("approval") or {}
-    return f"{policy.policy_id}（已批准 {approval.get('approved_at')}）"
+    return f"{policy.policy_id}（{policy.approval_label}）"
 
 
 def help_card(service, intent: Intent) -> str:

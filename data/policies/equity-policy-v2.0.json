@@ -1,0 +1,409 @@
+{
+  "schema_version": "equity-policy/2.0",
+  "policy_id": "equity-policy-v2.0",
+  "label": "个股政策 v2.0（待独立审查）",
+  "status": "pending_review",
+  "approved": false,
+  "version_date": "2026-11-29",
+  "supersedes": "equity-policy-v1.2（现行）；v1.3 草案不推进",
+  "source_document": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29 草案；2026-11-30 修订 1，待独立审查）",
+  "revision_note": "v2.0（决策⑨ 简化，2026-11-30 修订 1）：骨架不变，四个输入各一句话——正常经营利润取「最近财年」与「最近 12 个月」较低的一个；可用现金＝期末现金及现金等价物 − 2% × 最近 12 个月营收；起始回报取两个 ROE 中较低的一个；增长起点取 5 年复合增速与今年累计营收同比中较低的一个。修订 1：税率分两段（前 5 年实际税率、之后法定 25%）、删掉自定的经营性占用、最近 12 个月按今年最新一期（一季报/半年报/三季报）滚动。",
+  "scope": {
+    "applies_to": "equity",
+    "decision_use": "review_preview",
+    "note": "待独立审查（决策⑧）：个股在 complete + A/B 时照 v2.0 输出结论用于审查与验收（卡片标「待审查」），不写正式结论账本；批准前不标「已批准」。",
+    "approval": {
+      "approved": false,
+      "approver": null,
+      "status": "待独立审查（决策⑧）",
+      "preconditions": [
+        "原型与合理性检查（221 家，验收工具/个股v2.0-原型结果.json）",
+        "独立审查通过后由股东批准；批准前规则文件不标已批准"
+      ],
+      "after_approval": "股东批准后另出任务生效：替换生效政策、恢复正式账本写入；v1.2 旧记录只读。"
+    }
+  },
+  "parameters": {
+    "discount_rate": {
+      "risk_free": {
+        "kind": "derived_from_series",
+        "rule": "max(latest_10y_yield, mean_of_month_end_10y_yield_last_120_months)",
+        "series_file": "data/policy-trial/macro/cn-10y-yield.json",
+        "lookback_months": 120,
+        "drift_preview_months": {
+          "values": [6, 12, 24],
+          "basis": "R12：披露无风险利率的预期漂移（收益率不变时 6 / 12 / 24 个月后的规范化值）。规则只取较高者，随高值滚出，规范化值会下移；这是披露项，不改变折现率",
+          "source": "fable-review-judgement-and-batch4a-r.md R12；审查 F5a"
+        },
+        "basis": "简化方案一「骨架不变」：资金成本＝规范化无风险利率＋Damodaran 股权风险溢价，参数与 v1.2 相同。取「当日 10 年期国债收益率」与「近 10 年月末 10 年期国债收益率均值」中较高者。当前利率接近历史低点，价值判断不应依赖利率长期维持低位。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；个股政策-v1.2-草案.md 条目二"
+      },
+      "equity_risk_premium": {
+        "value": 0.0514,
+        "basis": "简化方案一「骨架不变」：沿用 Damodaran 最近一次公布的中国总股权风险溢价（2026 年 1 月为 5.14%），版本化保存，每半年随其更新。外部独立来源，不由本系统调整。",
+        "source": "Damodaran, Country Default Spreads and Risk Premiums（中国总股权风险溢价，2026-01 版）",
+        "as_of": "2026-01",
+        "update_cycle": "semiannual"
+      },
+      "company_specific_premium": {
+        "value": 0.0,
+        "basis": "简化方案一「骨架不变」：公司特定溢价为 0。主观加点使不同股票不可比，也最容易被用来倒推结果；公司差异改由确定性等级与安全边际体现。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）"
+      },
+      "cost_of_equity": {
+        "rule": "risk_free + equity_risk_premium + company_specific_premium",
+        "basis": "股权成本 = 规范化无风险利率 + 中国股权风险溢价；公司特定溢价为 0。银行 v3.0 的 r 用同一个函数、同一日期、同一溢价算（公司溢价 0）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一、二.1（一把尺子）"
+      },
+      "cost_of_debt": {
+        "rule": "interest_expense / average_interest_bearing_debt",
+        "floor": "risk_free",
+        "average_basis": "本期与上期期末有息负债的算术平均",
+        "interest_bearing_debt": ["short_loan", "long_loan", "bond_payable", "current_portion_lt_debt", "lease_liab"],
+        "display": {
+          "weight_threshold": 0.01,
+          "text_below_threshold": "不适用（债务可忽略）",
+          "basis": "R14：债务权重 < 1% 时，债务成本显示为「不适用（债务可忽略）」，计算仍取下限值；只是显示口径，不改变 WACC。",
+          "source": "fable-review-judgement-and-batch4a-r.md R14；审查 F13"
+        },
+        "basis": "骨架不变：债务成本 = 公司实际利息费用 ÷ 平均有息负债，不低于规范化无风险利率；观测值，不拍脑袋。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；阶段二 FCFF 桥接表科目口径"
+      },
+      "capital_weights": {
+        "equity": "current_price * total_shares",
+        "debt": "max(0, book_interest_bearing_debt - available_cash)",
+        "equity_total_rule": "market_cap + net_debt",
+        "net_cash_rule": "net_debt == 0 时 WACC = cost_of_equity（权益权重 1）",
+        "basis": "R9：债务权重用净有息负债（有息负债 − 可抵扣现金），与杠杆护栏同口径；净现金公司 WACC = 股权成本。",
+        "source": "fable-review-judgement-and-batch4a-r.md R9；审查 F5b"
+      },
+      "wacc": {
+        "rule": "E/(D_net+E)*cost_of_equity + D_net/(D_net+E)*cost_of_debt*(1-tax_rate)",
+        "basis": "两层价值统一用 WACC 折现企业价值：盈利能力价值＝正常经营利润 ÷ WACC，增长价值按同一条 WACC 折现（Greenwald 两层价值）。债务权重按净有息负债计算（R9）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；Greenwald《Value Investing: From Graham to Buffett and Beyond》"
+      }
+    },
+    "forecast": {
+      "growth_cap": {
+        "value": 0.1,
+        "basis": "R7：起始增速与稳态增速共用同一个 10% 上限。",
+        "source": "fable-review-judgement-and-batch4a-r.md R7；简化方案-个股v2.0-银行v3.0-草案.md 一.4（限在 0–10%）"
+      },
+      "growth_window": {
+        "value": 5,
+        "basis": "5 年营收复合增速 ＝ 最近财年营收对 5 年前财年营收的复合增速（简化方案一.4「5 年营收复合增速」）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.4"
+      },
+      "tax_window": {
+        "value": 3,
+        "basis": "近 3 年平均实际税率（简化方案一.1）；与原「3 年算术平均」一致。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.1"
+      },
+      "tax_rate": {
+        "rule": "3y_average_effective_tax_rate",
+        "floor": 0.0,
+        "cap": 0.25,
+        "basis": "实际税率 = 所得税费用 ÷ 利润总额，取最近 3 年平均；低于 0 记 0，高于法定 25% 记 25%（上限对应企业所得税法定税率，避免把一次性税收事项永续化）。修订 1：实际税率只用于前 tax_explicit_years 年，之后一律用法定税率（Damodaran：近期用实际税率、永续阶段用边际税率）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.1、修订 1 个股.1；审查 1-3"
+      },
+      "statutory_tax_rate": {
+        "value": 0.25,
+        "basis": "法定企业所得税税率 25%。整套价值先按 25% 算，再加回前 5 年实际税率与 25% 之差的现金流现值；对所有公司一样，不按行业打补丁。税率本来就是 25% 的公司数字不变。",
+        "source": "《中华人民共和国企业所得税法》第四条；Damodaran 税率口径（近期实际税率、永续法定税率）；审查 1-3"
+      },
+      "tax_explicit_years": {
+        "value": 5,
+        "basis": "显性期取 5 年：前 5 年用实际税率，第 6 年起用法定 25%。依据是修订 1 的写法（审查建议「显性期用近 3 年实际税率，之后法定 25%」）；5 年为本系统自定，不是哪家机构的标准年数。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 修订 1 个股.1；审查 1-3"
+      },
+      "ebit_definition": {
+        "rule": "pretax_profit + finance_expense",
+        "basis": "EBIT ＝ 利润总额 ＋ 财务费用，与阶段二 FCFF 桥接表一致（简化方案一.1 规则里的 EBIT 就是这一口径）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.1；阶段二模型规格 §2.2"
+      },
+      "rolling_12_months": {
+        "rule": "latest_fy + current_ytd - prior_ytd",
+        "basis": "最近 12 个月 ＝ 最近财年 ＋ 今年最新一期累计 − 去年同期累计（营业收入、EBIT、归母净利润同样滚动）。今年最新一期在快照里找：三季报、半年报、一季报，有哪期用哪期；今年还没有定期报告就等于最近财年，卡片写明。修订 1 修正了旧实现只认 9-30 的错误。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.1、修订 1 个股.3；审查 1-2"
+      },
+      "growth_start": {
+        "rule": "min(5y_revenue_cagr, ytd_revenue_yoy_clipped_at_zero, growth_cap)",
+        "basis": "增长起点 g₀ ＝ min（5 年营收复合增速，今年累计营收同比），再限在 0–10%；今年没有累计数就只用 5 年复合增速。5 年营收复合增速 ＝ 最近财年营收对 5 年前财年营收的复合增速，不用最近 12 个月营收做基数。今年下滑就是 0。取较低者是本系统自定的保守取法。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.4"
+      }
+    },
+    "normalized": {
+      "nopat": {
+        "rule": "min(latest_fy_ebit, rolling_12m_ebit) * (1 - tax_rate)",
+        "basis": "正常经营利润 NOPAT₀ ＝ min（最近财年 EBIT，最近 12 个月 EBIT）×（1 − 近 3 年平均实际税率）。只用真实发生过的数，取较低的一个——这是本系统自定的保守取法，不是 Greenwald 的正常化；取较低是为了挡住一次性收益（简化方案一.1 举例：朗迪集团最近 12 个月 EBIT 15.2 亿、财年 2.6 亿）。NOPAT₀ 按实际税率算，整套价值先按法定 25% 算，再加回前 5 年差额（修订 1）。经营利润不为正时两层价值不成立，不给结论。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.1、修订 1 个股.1、个股.4；审查 1-3"
+      },
+      "available_cash": {
+        "rule": "max(0, cash_equivalents_end - cash_operating_share * revenue_ttm)",
+        "basis": "可用现金 ＝ max（0，期末现金及现金等价物 − 2% × 最近 12 个月营收）。出处：McKinsey《Valuation》——经营所需现金约占营收 2%，超过部分是超额现金；「现金及现金等价物」取现金流量表期末数，本身已排除受限资金和 3 个月以上定期存款（偏保守）。修订 1 删掉本系统自定的「经营性占用」。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 修订 1 个股.2；McKinsey《Valuation》；审查 1-5"
+      },
+      "roe_start": {
+        "rule": "min(5y_average_roe_on_average_parent_equity, rolling_12m_roe_over_latest_fy_equity)",
+        "basis": "起始回报 ROIC₀ ＝ min（近 5 年平均 ROE，最近 12 个月 ROE）。近 5 年平均 ROE 每年用平均归母净资产；最近 12 个月 ROE ＝ 最近 12 个月归母净利润 ÷ 最近财年末归母净资产；算不出最近 12 个月 ROE 就只用 5 年平均。取较低者是本系统自定的保守取法，不是哪家机构的标准做法。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.3"
+      }
+    },
+    "competitive_advantage": {
+      "years_by_pool": {
+        "quality": 10,
+        "income": 5,
+        "outside": 0,
+        "basis": "竞争优势期 N 与入池证据挂钩——好公司池（连续多年 ROE ≥ 15%）10 年；只在稳定收息池 5 年；池外 0 年（只算盈利能力价值）。两个池都在时按好公司池的 10 年。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；原 v1.2 条目二"
+      },
+      "roic_start_window": {
+        "value": 5,
+        "basis": "近 5 年平均 ROE（每年用平均归母净资产，与三池同口径）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.3"
+      },
+      "roic_start": {
+        "rule": "min(average_roe_over_last_5_fiscal_years, rolling_12m_roe)",
+        "basis": "起始回报取两个真实数中较低的一个（本系统自定的保守取法），不按今年同比外推，也不做比例调整。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.3"
+      },
+      "growth_floor": {
+        "value": 0.0,
+        "basis": "起始增速下限 0——营收在收缩时不假设负增长永远持续，增长按 0 处理。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一.4（限在 0–10%）"
+      },
+      "terminal_growth": {
+        "value": 0.02,
+        "basis": "第 N 年后终值增长 2%；银行 v3.0 的 g 用同一个字段（2%）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）、二.1（g 与个股终值增长同）"
+      },
+      "optimistic_growth_delta": {
+        "value": 0.02,
+        "basis": "乐观情景的起始增速在 g₀ 上加 2pp（仍封顶 10%）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（三档不变）；原 v1.2 条目二"
+      },
+      "optimistic_years_add": {
+        "value": 5,
+        "basis": "乐观情景的竞争优势期在 N 上加 5 年（简化方案一「三档不变」）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（三档不变）"
+      }
+    },
+    "two_layer": {
+      "profitability_value": {
+        "rule": "(nopat0 / wacc + available_cash - debt) * net_profit_parent / net_profit / share",
+        "basis": "盈利能力价值＝（正常经营利润 ÷ WACC ＋ 可用现金 − 有息负债）为合并口径股权价值，再按利润占比分给母公司（Greenwald 两层价值）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；Greenwald《Value Investing》"
+      },
+      "growth_value": {
+        "rule": "linear_falloff_to_terminal_growth_and_wacc_then_growing_terminal",
+        "basis": "第 t 年（1..N）增长率从 g₀ 线性回落到 2%，新投资回报从 ROIC₀ 线性回落到 WACC；自由现金流＝NOPAT_t ×（1 − 增长率 ÷ 新投资回报），再折现（McKinsey 价值驱动公式）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（骨架不变）；McKinsey《Valuation》"
+      },
+      "buy_line_growth_weight": {
+        "value": 0.5,
+        "basis": "买点线＝盈利能力价值 ＋ 50% × 增长价值（为增长只付一半的钱），股东 2026-11-27 定。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（买点线不变）"
+      },
+      "growth_value_share": {
+        "rule": "0.5 * (base - pessimistic) / buy_line",
+        "basis": "只展示买点线里来自增长的部分，不设护栏（v1.3 已删「五年以后价值占比 ≥90%」，简化方案不再加新规则）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（删远期占比护栏）"
+      },
+      "outside_optimistic": {
+        "rule": "competitive_years == 0 → optimistic value = pessimistic value",
+        "basis": "池外公司（N＝0）乐观档也不计增长：没有连续高回报证据，不给增长假设。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（池外 0 年）"
+      }
+    },
+    "quality": {
+      "cash": {
+        "value": 0.02,
+        "rule": "available_cash = max(0, cash_equivalents_end - cash_operating_share * revenue_ttm)",
+        "basis": "经营所需现金占最近 12 个月营业收入的 2%，超过部分才是可加到股权价值上的超额现金（McKinsey《Valuation》）。现金取年报现金流量表的「期末现金及现金等价物」，已排除受限资金与 3 个月以上定期存款；缺这一项时可用现金按 0 并写明。修订 1 删掉本系统自定的经营性占用。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 修订 1 个股.2；McKinsey《Valuation》；审查 1-5"
+      },
+      "leverage_guardrail": {
+        "value": 0.5,
+        "rule": "net_interest_bearing_debt / (net_interest_bearing_debt + equity_market_cap)",
+        "net_debt_rule": "max(0, book_interest_bearing_debt - available_cash)",
+        "on_breach": "status partial, grade C, conclusion undetermined, research values shown with a warning",
+        "sensitivity_thresholds": {
+          "values": [0.3, 0.4, 0.5],
+          "basis": "R9：报告给出 30% / 40% / 50% 三档下触发的标的。",
+          "source": "fable-review-judgement-and-batch4a-r.md R9；审查 F5c"
+        },
+        "basis": "R9：杠杆护栏用净口径，初值 50%。净有息负债占比超过护栏时只给研究价值、不给正式结论。",
+        "source": "fable-review-judgement-and-batch4a-r.md R9；施工单 M4"
+      },
+      "bridge_tolerance": {
+        "value": 0.15,
+        "basis": "R6：现金流勾稽（FCFF 与经营现金流）只展示：差额超过 15% 在卡片与详情里说明，不降级状态、不影响等级。",
+        "source": "fable-review-judgement-and-batch4a-r.md R6；简化方案-个股v2.0-银行v3.0-草案.md 一（删近似项框架）"
+      }
+    },
+    "grade": {
+      "A": {
+        "min_available_fiscal_years": 7,
+        "lookback_fiscal_years": 10,
+        "max_loss_years": 0,
+        "ocf_to_profit_min": 0.8,
+        "ocf_window_years": 5,
+        "net_debt_to_ebitda_max": 2.0,
+        "basis": "设计方 §5（简化方案未改评级）：可得最近 10 个财年（至少 7 年）无亏损；近 5 年经营现金流合计 ≥ 归母净利润合计 × 0.8；非金融公司净负债/EBITDA < 2。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（评级 A/B/C 保留不动）；设计方 §5"
+      },
+      "B": {
+        "lookback_fiscal_years": 7,
+        "max_loss_years": 1,
+        "ocf_to_profit_min": 0.6,
+        "ocf_window_years": 5,
+        "net_debt_to_ebitda_max": 3.0,
+        "basis": "最近 7 个财年至多 1 年亏损；现金流比 ≥ 0.6；净负债/EBITDA < 3。近似项框架已删，等级条件只剩这四条。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（评级保留不动，删近似项框架）；设计方 §5"
+      },
+      "C": {
+        "conclusion": "undetermined",
+        "basis": "其余为 C 级，不给正式结论。",
+        "source": "设计方 §5"
+      },
+      "net_debt": {
+        "rule": "interest_bearing_debt - available_cash",
+        "ebitda_rule": "ebit + depreciation + amortization",
+        "floor": 0.0,
+        "basis": "净负债 = 有息负债 − 可用现金（与 §4 现金口径一致），下限 0；EBITDA = EBIT + 折旧摊销。",
+        "source": "实现规则，随报告披露"
+      },
+      "threshold_distance": {
+        "alert_below": 0.1,
+        "label": "临界",
+        "basis": "R12：主表增加「距等级门槛最近一项的距离（相对值，距离 < 10% 标临界）」。",
+        "source": "fable-review-judgement-and-batch4a-r.md R12"
+      }
+    },
+    "conclusion": {
+      "candidate_buy_point": {
+        "rule": "grade in (A,B) and status == complete and price <= buy_line",
+        "basis": "现价 ≤ 买点线（＝盈利能力价值 ＋ 50% 增长价值）即候选买点；不按 A/B 级安全边际打折，也不要求不高于悲观价值。临界只标注、不改结论。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（买点线不变）；股东 2026-11-27 选定"
+      },
+      "avoid": {
+        "rule": "grade in (A,B) and status == complete and price > optimistic_value",
+        "basis": "现价 > 乐观价值即回避。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（三档与结论不变）"
+      },
+      "wait": {
+        "rule": "grade in (A,B) and status == complete and not candidate and not avoid",
+        "basis": "不满足候选买点、也未高于乐观价值为等待。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（三档与结论不变）"
+      },
+      "undetermined": {
+        "rule": "grade == C or status in (partial, insufficient_data, unsupported, engine_error)",
+        "basis": "C 级、partial、资料不足、路线不支持、引擎错误为无法判断，并写明具体原因。",
+        "source": "设计方 §6；简化方案-个股v2.0-银行v3.0-草案.md 一"
+      }
+    },
+    "sensitivity": {
+      "discount_rate_delta": {
+        "value": 0.01,
+        "basis": "卡片对整套三档与买点线给资金成本 ±1pp 敏感度，并据重算结果判临界。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（临界照《项目总纲》第 6 节）；项目总纲第 6 节"
+      },
+      "competitive_years_delta": {
+        "value": 5,
+        "basis": "卡片对整套三档与买点线给竞争优势期 ±5 年敏感度；池外公司 N＝0 时「−5 年」不适用，收息池 −5 年变成 0 年时注明「＝按池外算」。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（临界照《项目总纲》第 6 节）；项目总纲第 6 节"
+      }
+    },
+    "critical": {
+      "rule": "任何一组敏感度使结论变一档，或现价距买点线/乐观价值不到 5% → 标「临界」并写出是哪一项",
+      "label": "临界",
+      "distance_threshold": {
+        "value": 0.05,
+        "basis": "现价离买点线或乐观价值不到 5% 时标临界（股价每天波动 1%–2%，临界会来回跳）。银行 v3.0 复用同一距离写法（分位离 20 / 80 不到 5 个点，或现价离理论价不到 5%）。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（临界）、二.3；项目总纲第 6 节"
+      },
+      "basis": "临界只标注、不改结论：资金成本 ±1pp、竞争优势期 ±5 年重算整套三档与买点线，任一使结论变档，或现价离分界线不到 5% 即标临界。",
+      "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（临界照《项目总纲》第 6 节）"
+    },
+    "reporting": {
+      "dividend_warning": {
+        "window_years": 3,
+        "rule": "近 3 个财年现金分红合计 > 近 3 个财年（经营现金流 − 资本开支）合计时，卡片写「近 3 年分红合计超过经营现金流减资本开支 X 亿，分红可能难以维持」",
+        "basis": "分红可持续性是公司质量问题，不是模型看不准；只做卡片警示，不参与等级。",
+        "source": "简化方案-个股v2.0-银行v3.0-草案.md 一（评级保留）"
+      }
+    }
+  },
+  "mechanical_implementation": {
+    "note": "政策未逐项规定、由实现方以机械规则补齐的输入（不是阈值调整）。全部登记在此，代码不得另设数字；报告逐项披露。",
+    "rules": [
+      "EBIT ＝ 利润总额 ＋ 财务费用；最近 12 个月 ＝ 最近年报 ＋ 今年最新一期累计 − 去年同期累计；最新一期在快照里找（三季报、半年报、一季报），今年没有定期报告时最近 12 个月＝最近财年",
+      "实际税率下限 0、上限 25%（法定税率）；取最近 3 个财年算术平均；前 5 年用实际税率，第 6 年起用法定 25%（差额按第 t 年现金流折现加回）",
+      "起始回报 ROIC₀ 取近 5 年平均 ROE（每年用平均归母净资产）与最近 12 个月 ROE（÷ 最近财年末归母净资产）的较低者——本系统自定的保守取法；算不出最近 12 个月就只用 5 年平均",
+      "增长起点 g₀ 取 5 年营业收入复合增速与今年累计营收同比（下限 0）的较低者，再按 0 下限与 10% 上限截断——本系统自定的保守取法；今年没有累计数就只用 5 年复合增速",
+      "5 年营业收入复合增速 ＝ 最近财年营业收入对 5 年前财年营业收入的复合增速（与增长起点同一口径）",
+      "可用现金 ＝ max(0, 期末现金及现金等价物 − 2% × 最近 12 个月营业收入)；缺期末现金及现金等价物时按 0，卡片写明",
+      "有息负债科目在报表中未列示时按 0 处理，并在数据说明中列出未列示科目",
+      "少数股东按利润占比分摊：每档母公司价值＝合并股权价值 × 归母净利润 ÷ 净利润；比例缺失或净利润 ≤ 0 时按账面扣少数股东权益（负值按 0），详情写明用的是哪种口径",
+      "现金流勾稽差额超过容差只在卡片与详情里说明，不降级状态、不进入等级",
+      "竞争优势期两个池都在时按好公司池的 10 年；池外 0 年，乐观情景的 N＋5 年从 0 起算为 5 年，但池外乐观档＝悲观档（不计增长）",
+      "资金成本 ±1pp 敏感度在改变 WACC 后重新判断「起始回报是否高于资金成本」，不沿用原判断；敏感度重算整套三档与买点线",
+      "竞争优势期 −5 年使收息池变成 0 年时，敏感度那行注明「＝按池外算」",
+      "库藏股未单列，股本按当前总股本处理"
+    ]
+  },
+  "sources": [
+    {"name": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md", "role": "v2.0 规则原文与参数出处", "reference": "设计文件/决策记录/简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29）"},
+    {"name": "设计文件/验收工具/个股v2.0修订1-原型结果.json", "role": "221 家修订 1 原型与合理性检查", "reference": "设计文件/验收工具/个股v2.0修订1-原型.py 变体 both 的结果"},
+    {"name": "Greenwald《Value Investing: From Graham to Buffett and Beyond》", "role": "盈利能力价值与增长价值的定义", "reference": "简化方案 一（骨架不变）"},
+    {"name": "McKinsey《Valuation》价值驱动公式", "role": "增长价值与超额现金（营收 2% 经营所需现金）口径", "reference": "简化方案 修订 1 个股.2、一（骨架不变）"},
+    {"name": "Damodaran", "role": "股权风险溢价与经营所需现金/超额现金", "reference": "简化方案 一（骨架不变）、一.2"},
+    {"name": "投资分析系统设计书 v1.1", "role": "政策结构、契约与口径约定的上位文件", "reference": "用户提供的设计书（2026-11-10）"}
+  ],
+  "open_questions_for_designer": [],
+  "designer_decisions_2026_11_27": [
+    {"item": "两层价值（骨架）", "decision": "盈利能力价值＝正常经营利润 ÷ WACC；增长价值只在 ROIC₀ > WACC 时才有，按竞争优势期 N 回落；三档＝盈利能力价值／合理价／乐观。v2.0 不改骨架。", "status": "确认"},
+    {"item": "安全边际只打一层", "decision": "买点线＝盈利能力价值＋50% 增长价值；结论只按现价与买点线、乐观价值比较。", "status": "确认（股东选定）"},
+    {"item": "四个输入简化（决策⑨）", "decision": "正常经营利润、可用现金、起始回报、增长起点各一句话；自造的护栏与近似项框架全删。", "status": "确认（简化方案，待独立审查）"}
+  ],
+  "approval": {
+    "decision": "未批准：v2.0 简化草案，待独立审查（决策⑧）",
+    "approved_by": null,
+    "approved_at": null,
+    "review_date": null,
+    "review_cycle": "独立审查通过后由股东批准；批准前不写正式账本、卡片标「待审查」",
+    "basis": [
+      "简化方案-个股v2.0-银行v3.0-草案.md（2026-11-29，决策⑨）",
+      "验收工具/个股v2.0-原型结果.json：221 家逐家三档、买点线、临界项与结论分布"
+    ],
+    "known_limitations": [
+      "同一资金成本适用所有公司，不区分风险高低；公司特有溢价为 0，权重按市值导致买点线随股价轻微移动，净负债高的公司受影响较大。",
+      "用 ROE 近似 ROIC，高负债公司两者差距较大。",
+      "增长价值已被 10% 增速上限、竞争优势期与回报回落三道封顶。",
+      "取真实发生过的较低值：今年确实在下滑的公司仍可能被算成候选（简化方案三：华特达因、老凤祥），规则不再替你判断「会不会继续下滑」。",
+      "年报和最近 12 个月都包含去年第四季度，一次性收益两边都挡不住。最近 12 个月 ROE 用年末净资产，偏保守。",
+      "可用现金按「期末现金及现金等价物 − 2% × 营收」估，快照分不开受限资金与定期存款；现金多的公司对这条假设敏感。",
+      "显性期 5 年（前 5 年用实际税率、之后法定 25%）是本系统自定的年数。",
+      "只能前向验证，不能历史回测。",
+      "银行、保险、券商、强周期、困境公司不给个股结论（银行走银行专用估值 v3.0）。"
+    ],
+    "status": "待独立审查（决策⑧）"
+  },
+  "runtime_parameters": {
+    "note": "运行参数：决定何时拒绝给结论，不改变任何投资规则；不属于 parameters，P1 只比较 parameters。",
+    "freshness": {
+      "price_max_trading_days": 3,
+      "annual_report_due": {"month": 4, "day": 30},
+      "required_fields": {
+        "price": ["price.close"],
+        "profile": ["profile.total_shares"],
+        "annual": ["revenue", "pretax_profit", "income_tax", "capex", "ocf", "cash", "net_profit", "net_profit_parent", "equity_parent", "eps_basic", "share_capital"]
+      },
+      "on_breach": "undetermined",
+      "basis": "价格日期距分析日超过 3 个交易日、已有更新年报但快照未包含、或快照缺政策所需字段时，不得用旧数据给正式结论。",
+      "source": "decision2-and-batch4b-instructions.md 第二节第 4 条"
+    },
+    "ex_rights_rule": "除权只按交易所标记识别：行情名称以「XR」（送转）或「DR」（送转并分红）开头记为除权；「XD」（只分红）不记，也不按昨收与上一交易日收盘价的价差判断（大额现金分红会被误记）。识别到除权当天重抓该股总股本，估值按重抓后的股本与股本日期计算；取不到股本时，个股与银行都「无法判断（[日期] 除权，股本未更新）」，直到取到或财报季刷新股本。",
+    "ex_rights_source": "审查材料/1.01-简化-复审报告.md 新 1-5；审查 1-5；T19-补 第 1、2 条"
+  }
+}

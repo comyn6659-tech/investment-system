@@ -1,6 +1,7 @@
 # 个股正式结论账本（决策②后）
 
-文件：`equity-conclusions.jsonl`（JSON Lines，一行一条记录，按追加顺序）。
+文件：`equity-conclusions.jsonl`（JSON Lines，一行一条记录，按追加顺序）；
+链头锚点 `equity-conclusions.chain.json`（总行数、最后一行哈希与旧段总哈希，每次追加自动更新）。
 
 ## 规则
 
@@ -10,7 +11,12 @@
   政策版本、快照 ID、分析日与 `reversal_of`（被改判的正式记录 id）；旧记录不改。
   从未有过正式结论的标的仍不写入无法判断。
 - 同一标的、同一分析日、同一快照的同类记录：内容一致 → 跳过；内容不同 → 报冲突，拒绝覆盖。
-- 每个 CLI / 对话入口的评估都会尝试写入；重复运行不会重复写。
+- **只有每日更新（监测的结论复核）写正式结论账本**；`./ask` 与 `./web` 不写。
+- 新记录带 `prev_hash`＝上一行原文的 SHA256（链式哈希，旧行不改）；第一条上链记录同时写
+  `legacy_hash` / `legacy_lines`（之前旧段的总哈希与行数）。`./update --check` 校验旧段总哈希、
+  新段链与链头锚点，打印「已链 N 行 / 共 M 行」；删掉旧段、新段或最后一行都会报错。
+- 链只覆盖本账本：`changes.jsonl`、`monitoring-scans.jsonl`、三池账本与 `update-log.jsonl` 不在链内。
+- 规则文件未批准（`pending_review`）时，对应正式结论不写。重复运行不会重复写。
 - 结构校验（只读，见 `docs/规则说明.md` §2.6）：`.venv/bin/python` 里调用
   `ConclusionLedger("data/ledger/equity-conclusions.jsonl").check()`；结果为空表示通过。
 
@@ -21,6 +27,8 @@
 | `analysis_date` | 分析日 |
 | `code` / `instrument_id` | 标的 |
 | `policy_version` / `policy_digest` | 已批准政策标识与内容哈希 |
+| `prev_hash` | 上一行原文的 SHA256（链） |
+| `legacy_hash` / `legacy_lines` | 第一条上链记录里的旧段总哈希与旧行数 |
 | `snapshot_id` | 所用快照 |
 | `price` / `price_date` | 现价与价格日期 |
 | `values` | 悲观 / 基准 / 乐观三档每股价值 |

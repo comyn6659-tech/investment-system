@@ -1,4 +1,4 @@
-"""个股政策（v1.2）的加载、校验与参数访问。"""
+"""个股政策（v2.0）的加载、校验与参数访问。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ from typing import Any, Iterator, Mapping
 
 from engine.data.snapshot import stable_digest
 
-POLICY_SCHEMA_VERSION = "equity-policy/1.2"
-SUPPORTED_SCHEMA_VERSIONS = ("equity-policy/1.2",)
-POLICY_ID = "equity-policy-v1.2"
+POLICY_SCHEMA_VERSION = "equity-policy/2.0"
+SUPPORTED_SCHEMA_VERSIONS = ("equity-policy/2.0",)
+POLICY_ID = "equity-policy-v2.0"
 SUPPORTED_POLICY_IDS = (POLICY_ID,)
 POLICY_STATUS_APPROVED = "approved"
-POLICY_STATUSES = (POLICY_STATUS_APPROVED,)
+POLICY_STATUS_PENDING_REVIEW = "pending_review"
+POLICY_STATUSES = (POLICY_STATUS_APPROVED, POLICY_STATUS_PENDING_REVIEW)
 _POOL_KEYS = ("quality", "income", "outside")
 
 _VALUE_KEYS = (
@@ -27,18 +28,21 @@ _META_KEYS = frozenset({"basis", "source", "note", "notes", "kind", "implementat
 _REQUIRED_PARAMETERS = (
     "discount_rate.risk_free", "discount_rate.equity_risk_premium",
     "discount_rate.company_specific_premium", "discount_rate.cost_of_equity",
-    "discount_rate.cost_of_debt", "forecast.growth_cap", "forecast.payout_path",
-    "forecast.statement_ratios_window", "normalized.revenue", "normalized.nopat",
+    "discount_rate.cost_of_debt", "forecast.growth_cap", "forecast.growth_window",
+    "forecast.tax_window", "forecast.tax_rate", "forecast.statutory_tax_rate",
+    "forecast.tax_explicit_years", "forecast.rolling_12_months",
+    "forecast.growth_start", "normalized.nopat",
     "competitive_advantage.years_by_pool", "competitive_advantage.roic_start_window",
     "competitive_advantage.growth_floor", "competitive_advantage.terminal_growth",
     "two_layer.profitability_value", "two_layer.growth_value",
-    "two_layer.buy_line_growth_weight", "two_layer.far_value_share_max",
-    "quality.cash", "quality.financial_subsidiary", "quality.leverage_guardrail",
-    "grade.A", "grade.B", "grade.C", "grade.approximation_impact", "grade.threshold_distance",
+    "two_layer.buy_line_growth_weight", "two_layer.growth_value_share",
+    "two_layer.outside_optimistic", "critical",
+    "competitive_advantage.roic_start",
+    "quality.cash", "quality.leverage_guardrail",
+    "grade.A", "grade.B", "grade.C", "grade.threshold_distance",
     "conclusion.candidate_buy_point", "conclusion.avoid", "conclusion.wait",
     "conclusion.undetermined", "sensitivity.discount_rate_delta",
-    "sensitivity.competitive_years_delta", "reporting.base_year_anomaly",
-    "reporting.dividend_warning",
+    "sensitivity.competitive_years_delta", "reporting.dividend_warning",
 )
 
 
@@ -70,6 +74,11 @@ class EquityPolicy:
     @property
     def approved(self) -> bool:
         return bool(self.data.get("approved", False))
+
+    @property
+    def approval_label(self) -> str:
+        """卡片/报告上的批准状态：已批准或待独立审查（v2.0 待审查期间）。"""
+        return "已批准" if self.status == POLICY_STATUS_APPROVED and self.approved else "待独立审查"
 
     def node(self, dotted: str) -> dict[str, Any]:
         """按点分路径取参数节点（路径相对 `parameters`，只能是对象节点）。"""
@@ -130,10 +139,10 @@ class EquityPolicy:
             problems.append(f"policy_id={self.data.get('policy_id')!r}，期望 {SUPPORTED_POLICY_IDS!r}")
         if self.data.get("status") not in POLICY_STATUSES:
             problems.append(f"status={self.data.get('status')!r}：只允许 {POLICY_STATUSES!r}")
+        approval = self.data.get("approval") or {}
         if self.data.get("status") == POLICY_STATUS_APPROVED:
             if self.data.get("approved") is not True:
                 problems.append("status=approved 时 approved 必须为 true")
-            approval = self.data.get("approval") or {}
             for key in ("approved_by", "approved_at", "decision", "review_date", "basis"):
                 if not approval.get(key):
                     problems.append(f"已批准政策缺少批准记录 approval.{key}")
@@ -141,6 +150,11 @@ class EquityPolicy:
                 approval.get("approved_at", "")
             ):
                 problems.append("approval.review_date 必须晚于 approved_at")
+        elif self.data.get("status") == POLICY_STATUS_PENDING_REVIEW:
+            if self.data.get("approved") is not False:
+                problems.append("status=pending_review 时 approved 必须为 false")
+            if not approval.get("status"):
+                problems.append("待审查政策缺少 approval.status 说明")
         return problems
 
     def _parameter_problems(self) -> list[str]:
@@ -162,10 +176,19 @@ class EquityPolicy:
         try:
             if not 0.0 < self.value("two_layer.buy_line_growth_weight") < 1.0:
                 problems.append("two_layer.buy_line_growth_weight 不在 (0,1) 内")
-            if not 0.0 < self.value("two_layer.far_value_share_max") < 1.0:
-                problems.append("two_layer.far_value_share_max 不在 (0,1) 内")
+            if not 0.0 < self.value("critical.distance_threshold") < 0.5:
+                problems.append("critical.distance_threshold 不在 (0,0.5) 内")
             if not 0.0 <= self.value("competitive_advantage.terminal_growth") < 1.0:
                 problems.append("competitive_advantage.terminal_growth 不在 [0,1) 内")
+            statutory = self.value("forecast.statutory_tax_rate")
+            if not 0.0 < statutory < 1.0:
+                problems.append("forecast.statutory_tax_rate 不在 (0,1) 内")
+            explicit = self.value("forecast.tax_explicit_years")
+            if explicit < 1 or explicit != int(explicit):
+                problems.append("forecast.tax_explicit_years 必须是正整数")
+            cash_share = self.value("quality.cash")
+            if not 0.0 <= cash_share < 1.0:
+                problems.append("quality.cash 不在 [0,1) 内")
             floor = self.value("competitive_advantage.growth_floor")
             cap = self.value("forecast.growth_cap")
             if not 0.0 <= floor < cap < 1.0:

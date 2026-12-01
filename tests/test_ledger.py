@@ -16,6 +16,7 @@ import pytest
 from engine import clock
 from engine.app.service import AskService
 from engine.ledger import paths as ledger_paths
+from engine.ledger import trace as policy_trace
 from engine.ledger.conclusions import (
     ConclusionConflict,
     ConclusionLedger,
@@ -23,6 +24,9 @@ from engine.ledger.conclusions import (
     ConclusionRecord,
 )
 from engine.ledger.recompute import recompute
+from engine.ledger.records import record_bank, record_equity
+from engine.app import stock_cards
+from engine.valuation import bank as bank_module
 from engine.valuation import reason_codes as rc
 from engine.valuation.batch import BatchStore, build_snapshot
 from engine.valuation.conclusion import append_evaluation
@@ -30,9 +34,9 @@ from engine.valuation.freshness import check_freshness
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
+APPROVED_POLICY = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
 BATCH = BatchStore()
-POLICY = SimpleNamespace(policy_id="equity-policy-v1.2", policy_digest="pol-test")
+POLICY = SimpleNamespace(policy_id="equity-policy-v2.0", policy_digest="pol-test")
 FORMAL = ("candidate_buy_point", "wait", "avoid")
 
 
@@ -45,7 +49,7 @@ def _formal(
         instrument_id=f"EQUITY:{code}.SH",
         code=code,
         analysis_date="2026-11-12",
-        policy_version="equity-policy-v1.2",
+        policy_version="equity-policy-v2.0",
         policy_digest="pol-test",
         snapshot_id=snapshot,
         price=price,
@@ -64,7 +68,7 @@ def _reversal(reversal_of: str, **overrides) -> ConclusionRecord:
         instrument_id="EQUITY:601216.SH",
         code="601216",
         analysis_date="2026-11-13",
-        policy_version="equity-policy-v1.2",
+        policy_version="equity-policy-v2.0",
         policy_digest="pol-test",
         snapshot_id="snap-b",
         price=None,
@@ -123,32 +127,18 @@ def _legacy(row: dict) -> dict:
 
 @pytest.fixture(scope="module")
 def new_records(tmp_path_factory) -> list[dict]:
-    """离线生成一条新个股结论（带完整追溯字段）；银行按 v2.2 写账本另有用例。"""
+    """离线生成一条新个股结论（带完整追溯字段）：正式账本只由「每日更新」写。"""
     ledger_path = tmp_path_factory.mktemp("new-conclusions") / "equity-conclusions.jsonl"
     service = AskService(
-        allow_update=False, write_ledger=True, ledger_path=ledger_path,
+        allow_update=False, ledger_path=ledger_path,
         use_live_quotes=True, analysis_date=date(2026, 11, 15),
     )
-    service.ask("杰克科技怎么样")
+    result = stock_cards.evaluate_stock(service, "603337")
+    record_equity(
+        result["record"], ledger_path=ledger_path, policy=service.policy,
+        analysis_date=date(2026, 11, 15).isoformat(),
+    )
     return ConclusionLedger(ledger_path).load()
-
-
-def test_bank_approved_policy_writes_a_v22_formal_record(tmp_path):
-    """银行估值 v2.2 已批准：问银行写账本时追加一条 v2.2 正式结论。"""
-    ledger_path = tmp_path / "equity-conclusions.jsonl"
-    service = AskService(
-        allow_update=False, write_ledger=True, ledger_path=ledger_path,
-        use_live_quotes=True, analysis_date=date(2026, 11, 15),
-    )
-    result = service.ask("招商银行怎么样")
-    assert result.data.get("conclusion") in ("candidate_buy_point", "wait", "avoid")
-    rows = ConclusionLedger(ledger_path).load()
-    assert len(rows) == 1
-    record = rows[0]
-    assert record["code"] == "600036"
-    assert record["policy_version"] == "bank-valuation-v2.2"
-    assert record["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-    assert set(record["values"]) == {"pessimistic", "base", "optimistic"}
 
 
 @pytest.fixture(scope="module")
@@ -181,6 +171,90 @@ def test_new_conclusions_carry_trace_and_recompute_consistently(new_records):
             assert item["ok"]
             if item["relative_difference"] is not None:
                 assert item["relative_difference"] <= 1e-9
+
+
+def _approved_bank_policy(tmp_path: Path):
+    """把仓库里的待审查银行政策复制成临时 approved 文件（只改状态，数字不动）。"""
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    path = tmp_path / "bank-valuation-v3.0-approved.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return path, bank_module.load_policy(path)
+
+
+def _bank_valuation(day: date = date(2026, 11, 16)) -> dict:
+    valuation = bank_module.valuation_for("600036", analysis_date=day)
+    assert valuation is not None
+    return valuation
+
+
+def test_bank_v30_formal_record_fields_chain_and_recompute(tmp_path):
+    """批准后一条银行记录：v3.0 字段齐全、上同一链、`--recompute` 逐项一致。"""
+    path, approved = _approved_bank_policy(tmp_path)
+    digest = ledger_paths.file_sha256(path)
+    valuation = _bank_valuation()
+    trace = policy_trace.bank_trace(
+        policy_path=bank_module.POLICY, price_date=valuation["price_date"],
+        use_live_quotes=False,
+    )
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    outcome = record_bank(
+        valuation, ledger_path=ledger_path, analysis_date="2026-11-16",
+        policy=approved, policy_digest=digest, trace=trace,
+    )
+    assert outcome["status"] == "added"
+    ledger = ConclusionLedger(ledger_path)
+    rows = ledger.load()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["instrument_id"] == "EQUITY:600036.SH"
+    assert row["policy_version"] == "bank-valuation-v3.0" and row["policy_digest"] == digest
+    assert row["price"] == valuation["price"] and row["price_date"] == valuation["price_date"]
+    assert row["conclusion"] == valuation["conclusion"] == "wait"
+    assert row["binding_condition"] == "市净率历史分位" and row["values"] == {}
+    bank_fields = row["bank"]
+    for key in ("bvps", "report_date", "pb", "pb_percentile", "history_months",
+                "history_end", "critical"):
+        assert key in bank_fields, key
+    assert bank_fields["pb_percentile"] == valuation["pb_percentile"]
+    assert bank_fields["pb"] == pytest.approx(valuation["pb"])
+    assert bank_fields["report_date"] == "2026-09-30"
+    assert bank_fields["history_end"] == "2026-10" and bank_fields["history_months"] == 106
+    assert bank_fields["critical"] == valuation["critical"]["items"]
+    assert row["prev_hash"] == "0" * 64
+    assert ledger.chain_report()["problems"] == []
+    assert ledger.read_anchor()["lines"] == 1
+
+    result = recompute(row)
+    assert result["status"] == "consistent" and result["mismatched_fields"] == []
+
+    tampered = json.loads(json.dumps(row))
+    tampered["bank"]["pb_percentile"] = float(tampered["bank"]["pb_percentile"]) + 1.0
+    tampered["record_id"] = ConclusionRecord.from_dict(tampered).record_id
+    bad = recompute(tampered)
+    assert bad["status"] == "inconsistent"
+    assert "bank.pb_percentile" in bad["mismatched_fields"]
+
+    run = subprocess.run(
+        [sys.executable, "-m", "engine.app", "--recompute", row["record_id"],
+         "--ledger", str(ledger_path)],
+        cwd=ROOT, capture_output=True, text=True, timeout=180,
+    )
+    assert run.returncode == 0, run.stderr[-500:]
+    assert json.loads(run.stdout)["status"] == "consistent"
+
+
+def test_bank_v30_pending_policy_does_not_write(tmp_path):
+    """待审查（现状）：record_bank 不写银行正式账本，只返回原因。"""
+    outcome = record_bank(
+        _bank_valuation(), ledger_path=tmp_path / "equity-conclusions.jsonl",
+        analysis_date="2026-11-16", policy=bank_module.load_policy(),
+        policy_digest="pending-digest",
+    )
+    assert outcome["status"] == "skipped" and "待独立审查" in outcome["reason"]
+    assert not (tmp_path / "equity-conclusions.jsonl").exists()
 
 
 def test_bank_v21_records_are_read_only(project_root):
@@ -296,7 +370,7 @@ def test_reversal_targets_latest_formal_and_is_not_duplicated(tmp_path):
     assert reversal["reversal_of"] == latest.record_id
     assert reversal["analysis_date"] == "2026-11-13"
     assert reversal["snapshot_id"] == "snap-b"
-    assert reversal["policy_version"] == "equity-policy-v1.2"
+    assert reversal["policy_version"] == "equity-policy-v2.0"
     assert reversal["reason_codes"] == [
         "MODEL_FAMILY_NOT_IMPLEMENTED", "CYCLICAL_INDUSTRY_LIST_MATCH",
     ]
@@ -338,7 +412,7 @@ def test_reversal_record_requires_reason_and_existing_target(tmp_path, overrides
 def test_history_question_renders_reversal_and_reason(question, code):
     assert code in {row["code"] for row in ConclusionLedger(REAL_LEDGER).load()}
     service = AskService(
-        allow_update=False, write_ledger=False, use_live_quotes=False,
+        allow_update=False, use_live_quotes=False,
         analysis_date=date(2026, 11, 14),
     )
     text = service.ask(question).markdown
@@ -379,32 +453,284 @@ def test_ledger_writes_are_redirected_to_test_environment():
     assert ledger_paths.ledger_dir() == directory
     assert ledger_paths.write_path("equity-conclusions.jsonl") == write_path
     assert ledger_paths.read_path("equity-conclusions.jsonl") == REAL_LEDGER
-    service = AskService(allow_update=False, write_ledger=False)
+    service = AskService(allow_update=False)
     assert service.ledger_path == REAL_LEDGER
-    assert service.write_ledger_path == write_path
 
 
 def test_clock_injection_changes_default_analysis_date(monkeypatch):
     monkeypatch.setenv(clock.TODAY_ENV, "2027-06-01")
     assert clock.today() == date(2027, 6, 1)
     assert clock.now().hour == 12
-    service = AskService(allow_update=False, write_ledger=False)
+    service = AskService(allow_update=False)
     assert service.analysis_date == date(2027, 6, 1)
 
 
-def test_ask_write_keeps_real_ledger_and_policy_unchanged():
+def test_ask_does_not_write_formal_ledger():
+    """v1.3 §5：./ask 不再写正式账本（只有每日更新写），真实账本与政策文件不变。"""
     ledger_before = ledger_paths.ledger_hashes()
     policy_before = ledger_paths.file_sha256(APPROVED_POLICY)
-    service = AskService(
-        allow_update=False, write_ledger=True, use_live_quotes=False,
-        analysis_date=date(2026, 11, 14),
-    )
+    service = AskService(allow_update=False, use_live_quotes=False, analysis_date=date(2026, 11, 14))
+    rows_before = len(ConclusionLedger(REAL_LEDGER).load())
     service.ask("杰克科技怎么样")
+    service.ask("招商银行怎么样")
     assert ledger_paths.ledger_hashes() == ledger_before
     assert ledger_paths.file_sha256(APPROVED_POLICY) == policy_before
+    assert len(ConclusionLedger(REAL_LEDGER).load()) == rows_before
+
+
+def _write_legacy(path: Path, records: list[ConclusionRecord]) -> None:
+    """按旧格式写没有 prev_hash 的行（模拟上链之前的历史）。"""
+    path.write_text(
+        "\n".join(json.dumps(row.to_dict(), ensure_ascii=False, sort_keys=True) for row in records)
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_first_chained_record_seals_legacy_segment(tmp_path):
+    """第一条带 prev_hash 的记录同时写旧段总哈希与旧行数；之后删旧行会被查出。"""
+    from engine.ledger.conclusions import LEGACY_HASH_FIELD, LEGACY_LINES_FIELD, lines_digest
+
+    path = tmp_path / "ledger.jsonl"
+    _write_legacy(path, [ConclusionRecord(**{**_formal().__dict__, "snapshot_id": "snap-old-1"}),
+                         ConclusionRecord(**{**_formal().__dict__, "snapshot_id": "snap-old-2"})])
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal(snapshot="snap-new")])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    first_chained = json.loads(lines[2])
+    assert first_chained[LEGACY_LINES_FIELD] == 2
+    assert first_chained[LEGACY_HASH_FIELD] == lines_digest(lines[:2])
+    report = ledger.chain_report()
+    assert (report["chained"], report["total"], report["problems"]) == (1, 3, [])
+
+    path.write_text(lines[0] + "\n" + lines[2] + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("旧段行数不一致" in item for item in problems)
+
+
+def test_chain_detects_deleted_old_line_before_first_chain(tmp_path):
+    """还没有上链记录时，删掉旧段一行靠链头锚点的旧段总哈希查出。"""
+    path = tmp_path / "ledger.jsonl"
+    rows = [_formal(snapshot=f"snap-{index}") for index in range(3)]
+    _write_legacy(path, rows)
+    ledger = ConclusionLedger(path)
+    ledger.write_anchor()
+    assert ledger.chain_report()["problems"] == []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:1] + lines[2:]) + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("旧段行数不一致" in item for item in problems)
+    assert any("旧段总哈希" in item for item in problems)
+
+
+def test_prev_hash_chain_detects_deleted_middle_line(tmp_path):
+    """删掉中间一行，后一行的 prev_hash 对不上。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
     rows = [
-        json.loads(line)
-        for line in service.write_ledger_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        _formal(price=10.0 + index, snapshot=f"snap-{index}") for index in range(3)
     ]
-    assert any(row.get("code") == "603337" for row in rows)
+    for row in rows:
+        ledger.append([row])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert all("prev_hash" in line for line in lines)
+    assert ledger.chain_report()["problems"] == []
+    path.write_text(lines[0] + "\n" + lines[2] + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert problems and "prev_hash" in problems[0] and "删行或改行" in problems[0]
+
+
+def test_chain_detects_deleted_last_line(tmp_path):
+    """删掉最后一行：链头锚点的总行数与最后一行哈希对不上。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    for index in range(2):
+        ledger.append([_formal(price=10.0 + index, snapshot=f"snap-{index}")])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("最后一行" in item for item in problems)
+
+
+def test_chain_detects_whole_ledger_deleted(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal()])
+    path.write_text("", encoding="utf-8")
+    problems = ledger.chain_report()["problems"]
+    assert any("整份删除" in item for item in problems)
+
+
+def test_committed_ledger_anchor_matches(tmp_path):
+    """仓库里的结论账本与链头锚点一致（已链 0 行 / 共 178 行）。"""
+    ledger = ConclusionLedger(REAL_LEDGER)
+    report = ledger.chain_report()
+    assert report["problems"] == []
+    assert report["total"] == len(ledger.load())
+    anchor = ledger.read_anchor()
+    assert anchor is not None and anchor["lines"] == report["total"]
+    assert anchor["legacy_lines"] == report["total"] - report["chained"]
+
+
+def test_bank_v30_undetermined_after_formal_appends_reversal(tmp_path):
+    """银行正式结论变无法判断：按个股同一规则追加改判记录（旧记录不改）。"""
+    path, approved = _approved_bank_policy(tmp_path)
+    digest = ledger_paths.file_sha256(path)
+    valuation = _bank_valuation()
+    ledger_path = tmp_path / "equity-conclusions.jsonl"
+    record_bank(
+        valuation, ledger_path=ledger_path, analysis_date="2026-11-16",
+        policy=approved, policy_digest=digest,
+    )
+    first = ConclusionLedger(ledger_path).load()[0]
+    stale = dict(valuation)
+    stale.update({
+        "conclusion": "undetermined",
+        "reasons": ["行情过期（2026-11-13）"],
+        "price_freshness": {"status": "stale"},
+    })
+    outcome = record_bank(
+        stale, ledger_path=ledger_path, analysis_date="2026-11-20",
+        policy=approved, policy_digest=digest,
+    )
+    assert outcome["status"] == "reversal"
+    ledger = ConclusionLedger(ledger_path)
+    rows = ledger.load()
+    assert len(rows) == 2
+    assert rows[-1]["record_type"] == "reversal"
+    assert rows[-1]["conclusion"] == "undetermined"
+    assert rows[-1]["reversal_of"] == first["record_id"]
+    assert rows[-1]["reason_codes"] == ["STALE_PRICE"]
+    assert "行情过期" in rows[-1]["reason"]
+    assert ledger.chain_report()["problems"] == []
+
+
+# --- §4 链头锚点重建与批准字段 ----------------------------------------------
+def test_rebuild_anchor_allows_normal_growth(tmp_path):
+    """账本比锚点多一行（正常增长）：校验内部链通过后按当前账本重写锚点。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    ledger.append([_formal(snapshot="snap-1")])
+    old_anchor = ledger.anchor_path.read_text(encoding="utf-8")
+    ledger.append([_formal(snapshot="snap-2", price=99.0)])
+    ledger.anchor_path.write_text(old_anchor, encoding="utf-8")
+    assert any("最后一行" in item for item in ledger.chain_report()["problems"])
+    payload = ledger.rebuild_anchor()
+    assert payload["status"] == "rebuilt"
+    assert payload["lines"] == 2 and payload["previous_lines"] == 1
+    assert ledger.chain_report()["problems"] == []
+    assert ledger.read_anchor()["lines"] == 2
+
+
+def test_rebuild_anchor_refuses_deleted_line_or_rewrite(tmp_path):
+    """账本被删行或改写时拒绝重建，锚点保持原样。"""
+    path = tmp_path / "ledger.jsonl"
+    ledger = ConclusionLedger(path)
+    for index in range(3):
+        ledger.append([_formal(snapshot=f"snap-{index}", price=10.0 + index)])
+    anchor_before = ledger.anchor_path.read_text(encoding="utf-8")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="少于锚点"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    altered = dict(lines[-1] and json.loads(lines[-1]))
+    altered["price"] = 1.0
+    path.write_text("\n".join(lines[:-1] + [json.dumps(altered, ensure_ascii=False)]) + "\n",
+                    encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="最后一行哈希不同"):
+        ledger.rebuild_anchor()
+
+    path.write_text("\n".join([lines[0], lines[2]]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="校验失败"):
+        ledger.rebuild_anchor()
+
+
+def _legacy_ledger(tmp_path, count: int = 178) -> tuple[Path, ConclusionLedger]:
+    """全旧行（没有 prev_hash）的账本：每行一条正式记录，外加与行数一致的链头锚点。"""
+    path = tmp_path / "ledger.jsonl"
+    lines = [
+        json.dumps(
+            _formal(snapshot=f"snap-{index}").to_dict(), ensure_ascii=False, sort_keys=True,
+        )
+        for index in range(count)
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ledger = ConclusionLedger(path)
+    ledger.write_anchor()
+    return path, ledger
+
+
+def test_rebuild_anchor_accepts_legacy_growth(tmp_path):
+    """178 行锚点 + 179 行全旧行账本（合并场景）：前 178 行一致就算正常增长，重建成功。"""
+    path, ledger = _legacy_ledger(tmp_path)
+    growth = json.dumps(
+        _formal(snapshot="snap-growth", price=99.0).to_dict(), ensure_ascii=False, sort_keys=True,
+    )
+    path.write_text(path.read_text(encoding="utf-8") + growth + "\n", encoding="utf-8")
+    assert any("链头锚点记录 178 行，实际 179 行" in item for item in ledger.chain_report()["problems"])
+    payload = ledger.rebuild_anchor()
+    assert payload["status"] == "rebuilt"
+    assert payload["lines"] == 179 and payload["previous_lines"] == 178
+    assert ledger.read_anchor()["lines"] == 179
+    assert ledger.read_anchor()["legacy_lines"] == 179
+    assert ledger.chain_report()["problems"] == []
+
+
+def test_rebuild_anchor_refuses_legacy_prefix_change(tmp_path):
+    """删掉或改写锚点所记的前 178 行任意一行：拒绝重建，锚点不动。"""
+    path, ledger = _legacy_ledger(tmp_path)
+    growth = json.dumps(
+        _formal(snapshot="snap-growth", price=99.0).to_dict(), ensure_ascii=False, sort_keys=True,
+    )
+    original = path.read_text(encoding="utf-8") + growth + "\n"
+    anchor_before = ledger.anchor_path.read_text(encoding="utf-8")
+
+    lines = original.splitlines()
+    path.write_text("\n".join(lines[:99] + lines[100:]) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="哈希|少于锚点"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+    changed = json.loads(lines[99])
+    changed["price"] = 1.0
+    lines[99] = json.dumps(changed, ensure_ascii=False, sort_keys=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(ConclusionLedgerError, match="旧段前 178 行总哈希"):
+        ledger.rebuild_anchor()
+    assert ledger.anchor_path.read_text(encoding="utf-8") == anchor_before
+
+
+def test_approval_fields_documented_are_enough(tmp_path):
+    """照文档列全的批准字段改一份临时规则，能通过加载校验（审查 3-2）。"""
+    from engine.valuation.policy import load_policy
+
+    payload = json.loads(APPROVED_POLICY.read_text(encoding="utf-8"))
+    payload["status"] = "approved"
+    payload["approved"] = True
+    payload["approval"].update({
+        "approved_by": "股东", "approved_at": "2026-12-01", "review_date": "2027-06-01",
+    })
+    path = tmp_path / "policy-approved.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    policy = load_policy(path)
+    assert policy.status == "approved" and policy.approved is True
+    assert policy.approval_label == "已批准"
+
+
+def test_daily_summary_reports_ledger_write_failure():
+    """账本写入失败：摘要写「账本写入失败 N 家：原因」，整次更新 failed（审查新 1-2）。"""
+    from engine.data.daily_update import summary_text
+
+    payload = {
+        "status": "failed", "run_at": "2026-12-01T18:30:00+08:00",
+        "steps": [{
+            "step": "conclusion_changes", "status": "failed",
+            "errors": [{"code": "600519", "error": "账本写入失败：链校验失败，拒绝写入"}],
+        }],
+    }
+    text = summary_text(payload)
+    assert "结论变化：failed" in text
+    assert "账本写入失败 1 家" in text and "链校验失败" in text

@@ -1,6 +1,8 @@
 """财报季更新：5/5、9/5、11/5 之后的首次每日更新抓取新报告期并切换批量快照。
 
-- 报告期：5/5 → 上年年报；9/5 → 当年半年报；11/5 → 当年三季报；
+- 报告期：5/5 → 上年年报 ＋ 今年一季报 ＋ 去年一季报；9/5 → 今年半年报 ＋ 去年半年报；
+  11/5 → 今年三季报 ＋ 去年三季报。去年同期是为了让「最近 12 个月」有可比数，快照里
+  已有的期间不重抓；
 - 新快照生成后旧快照保留；`data/pool-valuation/manifest.json` 的 `current` 切换；
 - 单个公司缺新报表时沿用旧数据，卡片由 `BatchStore.report_note()` 注明「财报未更新」。
 """
@@ -44,12 +46,28 @@ class Season:
     period: str
     anchor: date
 
+    @property
+    def interim_periods(self) -> tuple[str, ...]:
+        """本次要抓（或确认已在快照里）的季报期：本期与去年同期。"""
+        if self.kind == "annual":
+            return (f"{self.year}-03-31", f"{self.year - 1}-03-31")
+        suffix = "06-30" if self.kind == "interim" else "09-30"
+        return (f"{self.year}-{suffix}", f"{self.year - 1}-{suffix}")
+
+    @property
+    def fetch_periods(self) -> tuple[str, ...]:
+        """本次会涉及的全部报告期（年报期在前，季报期去重）。"""
+        if self.kind == "annual":
+            return (self.period, *self.interim_periods)
+        return tuple(dict.fromkeys(self.interim_periods))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "season": self.key,
             "kind": self.kind,
             "label": self.label,
             "period": self.period,
+            "interim_periods": list(self.interim_periods),
             "anchor": self.anchor.isoformat(),
         }
 
@@ -176,6 +194,7 @@ def _apply_season(
             period=season.period,
             kind=season.kind,
             source=source,
+            interim_periods=season.interim_periods,
             pool_dir=pool_dir,
             now=clock,
             dry_run=dry_run,
@@ -191,7 +210,8 @@ def _apply_season(
 
         try:
             result = refresh_inputs(
-                batch=_batch_store(build.directory), bank_dir=bank_dir, now=clock
+                batch=_batch_store(build.directory), bank_dir=bank_dir, now=clock,
+                period=max(season.fetch_periods),
             )
             bank = result.to_dict()
         except Exception as exc:  # noqa: BLE001 - 银行输入失败不阻断个股快照，如实记录
@@ -199,7 +219,10 @@ def _apply_season(
     if not dry_run and store is not None:
         entry = change_entry(build, day=clock.date().isoformat())
         if bank:
-            entry["detail"] += f"；银行估值输入已切换（{bank.get('period') or '失败'}）"
+            if bank.get("status") == "failed":
+                entry["detail"] += f"；银行估值输入刷新失败：{bank.get('error') or '原因未记录'}"
+            else:
+                entry["detail"] += f"；银行估值输入已刷新（{bank.get('period')}）"
             entry["evidence"]["bank_inputs"] = bank
         store.append_changes([entry], now=clock)
     return build, bank
@@ -259,12 +282,16 @@ def run_due_earnings(
         builds.append(build)
         if bank is not None:
             bank_results.append(bank)
+    failures = [item for item in bank_results if item.get("status") == "failed"]
     return {
-        "status": "applied" if builds else "skipped",
+        "status": "failed" if failures else ("applied" if builds else "skipped"),
         "dry_run": dry_run,
         "seasons": [season.to_dict() for season in due],
         "snapshots": [build.to_dict() for build in builds],
         "bank_inputs": bank_results,
+        "errors": [
+            f"银行估值输入刷新失败：{item.get('error') or '原因未记录'}" for item in failures
+        ],
     }
 
 

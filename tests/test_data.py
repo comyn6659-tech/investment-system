@@ -32,7 +32,7 @@ PRICES = {"600519": 10.0, "000001": 20.0, "601398": 30.0}
 SATURDAY = datetime(2026, 11, 21, 10, 0, tzinfo=TZ)
 
 def _service(analysis_date: date = date(2026, 11, 22), *, now: datetime | None = None) -> AskService:
-    return AskService(allow_update=False, write_ledger=False, analysis_date=analysis_date, now=now)
+    return AskService(allow_update=False, analysis_date=analysis_date, now=now)
 
 def _quote_rows(price: float = 10.0) -> list[dict]:
     return [
@@ -446,19 +446,25 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v22_approved_and_ask_gives_formal_conclusion(project_root):
-    """v2.2 于 2026-11-27 批准生效：问答给银行正式结论，并展示三档价值与买点线。"""
-    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v2.2.json").read_text(encoding="utf-8"))
-    assert policy["status"] == "approved" and policy["approved"] is True
+def test_bank_valuation_v30_pending_review_still_shows_numbers(project_root):
+    """v3.0 修订 1 待独立审查：问答照常算并展示分位，但卡片标待审查、不写正式账本。"""
+    policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    assert policy["status"] == "pending_review" and policy["approved"] is False
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     payload = json.loads(run.stdout)
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
-    assert "银行专用估值政策 v2.2，已批准" in payload["markdown"]
-    for term in ("三档价值", "距买点线", "敏感度（基准价值）", "市场在赌什么", "正常化"):
+    assert "ledger" not in payload["data"]
+    assert "银行专用估值政策 v3.0" in payload["markdown"] and "待审查" in payload["markdown"]
+    for term in ("市净率 0.91 倍，处于 2018-01 以来（106 个月）19.8% 分位",
+                 "分位只说明比自己过去便宜"):
         assert term in payload["markdown"], term
+    for term in ("PB-ROE 理论价", "现价/理论价", "市场普遍只给理论价的一半左右"):
+        assert term not in payload["markdown"], term
+    for term in ("三档价值", "买点线", "悲观价值", "资金成本 k"):
+        assert term not in payload["markdown"], term
 
 def test_index_and_etf_names_resolve_to_out_of_scope():
     service = _service()
@@ -485,7 +491,8 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
     assert "data/income-pool/snapshot-" in ASK_OWNERSHIP.as_posix()
     assert CACHE_MARKERS[0] not in ASK_OWNERSHIP.as_posix()
     required = [ASK_OWNERSHIP] + [project_root / relative for relative in (
-        "data/policies/equity-policy-v1.2.json", "data/policies/cyclical-industries-v1.json",
+        "data/policies/equity-policy-v2.0.json", "data/policies/bank-valuation-v3.0.json",
+        "data/policies/cyclical-industries-v2.json",
         "data/income-pool/snapshot-qps-d8fb7e3718675b93/ownership.csv.gz", "data/ledger/equity-conclusions.jsonl",
         "data/ledger/update-log.jsonl",
         "data/pool-valuation/live/manifest.json", "data/ask/aliases.json")]
@@ -494,3 +501,99 @@ def test_committed_paths_exist_and_are_not_git_ignored(project_root):
         if (project_root / ".git").exists():
             ignored = subprocess.run(["git", "check-ignore", "-q", str(path)], cwd=project_root)
             assert ignored.returncode == 1, f"{path} 被 git 忽略"
+
+# --- §1 除权只认交易所名称标记（T19-补） --------------------------------------
+def _write_live_snapshot(live: Path, price_date: str, rows: list[dict]) -> None:
+    from engine.data.quote_payload import live_payload
+
+    live.mkdir(parents=True, exist_ok=True)
+    payload = live_payload(rows, now=datetime(2026, 11, 17, 16, 30, tzinfo=TZ))
+    (live / f"quotes-{price_date}.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    manifest_path = live / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {
+        "schema_version": "live-quotes-manifest/1", "snapshots": []}
+    manifest["snapshots"].append({"file": f"quotes-{price_date}.json", "price_date": price_date})
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_ex_rights_detection_uses_name_mark_and_appends(tmp_path):
+    """名称 XR / DR 开头才记除权；XD 只分红不记，按价差猜也会误记（T19-补 第 1 条）。"""
+    from engine.data import ex_rights
+
+    path = tmp_path / "ex-rights.jsonl"
+    rows = [
+        {"code": "600519", "name": "XR贵州茅台", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 12.0},
+        {"code": "000001", "name": "DR平安银行", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
+        {"code": "601398", "name": "XD工商银行", "price": 9.0,
+         "price_date": "2026-11-17", "previous_close": 9.5},
+        {"code": "600036", "name": "招商银行", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
+    ]
+    count = ex_rights.detect_and_append(
+        rows, price_date="2026-11-17", path=path,
+        now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ),
+    )
+    assert count == 2
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert {(row["code"], row["date"]) for row in records} == {
+        ("600519", "2026-11-17"), ("000001", "2026-11-17")}
+    assert records[0]["name"] == "XR贵州茅台"
+    assert "tolerance" not in records[0] and "difference" not in records[0]
+    # 同一股票同一日期重复识别不重复记；XD 不记。
+    assert ex_rights.detect_and_append(rows, price_date="2026-11-17", path=path) == 0
+    assert ex_rights.latest_date("601398", path=path) is None
+    assert ex_rights.share_stale("600519", "2026-06-30", path=path) == "2026-11-17"
+    assert ex_rights.share_stale("600519", "2026-12-31", path=path) is None
+
+
+def test_quotes_refresh_returns_ex_rights_records_for_shares_step(tmp_path, monkeypatch):
+    """行情刷新把识别到的除权记录带在结果里，供每日更新重抓股本（T19-补 第 2 条）。"""
+    from engine.data import ex_rights
+
+    live = tmp_path / "live"
+    _write_live_snapshot(live, "2026-11-17", [
+        {"code": "600519", "name": "XR贵州茅台", "price": 10.0,
+         "price_date": "2026-11-17", "previous_close": 10.0},
+    ])
+    path = tmp_path / "ex-rights.jsonl"
+    monkeypatch.setattr(quotes, "LIVE_DIR", live)
+    monkeypatch.setattr(ex_rights, "EX_RIGHTS_PATH", path)
+    result = ex_rights.annotate_result(
+        {"status": "appended"}, now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ),
+        latest=quotes.latest_snapshot,
+    )
+    assert result["ex_rights_detected"] == 1
+    assert result["ex_rights_records"][0]["code"] == "600519"
+    assert ex_rights.latest_date("600519", path=path) == "2026-11-17"
+
+
+def test_update_full_refetches_shares_for_new_ex_rights(tmp_path, monkeypatch):
+    """完整更新在行情之后跑「除权重抓股本」一步，轻量更新不跑（T19-补 第 2 条）。"""
+    from engine.monitor import shares_refresh
+
+    monkeypatch.setattr(update, "LOG", tmp_path / "update-log.jsonl")
+    monkeypatch.setattr(update, "run_monitoring", lambda clock, dry_run=False: [])
+    seen: dict = {}
+
+    def fake_refresh(records, **kwargs):
+        seen["records"] = list(records)
+        return {"status": "ok", "codes": ["600519"], "updated": 1, "bank_codes": []}
+
+    monkeypatch.setattr(shares_refresh, "refresh_ex_rights_shares", fake_refresh)
+    monkeypatch.setattr(update.quotes, "refresh", lambda **kwargs: {
+        "status": "appended", "price_date": "2026-11-17", "rows": 10,
+        "ex_rights_records": [{"code": "600519", "date": "2026-11-17", "name": "XR贵州茅台"}],
+    })
+    payload = update.run(now=datetime(2026, 11, 17, 18, 30, tzinfo=TZ), commit_data=False)
+    steps = {item["step"]: item for item in payload["steps"]}
+    assert steps["ex_rights_shares"]["status"] == "ok"
+    assert seen["records"][0]["code"] == "600519"
+
+    seen.clear()
+    light = update.run(
+        now=datetime(2026, 11, 17, 19, 0, tzinfo=TZ), light=True, commit_data=False,
+    )
+    assert [item["step"] for item in light["steps"]] == ["quotes"] and seen == {}

@@ -10,6 +10,7 @@ from typing import Any
 
 from engine.data.snapshot import Snapshot
 from engine.ledger import trace as policy_trace
+from engine.valuation import bank_ledger
 from engine.valuation.bank import BINDING_TEXT, valuation_for as bank_valuation_for
 from engine.valuation.batch import BatchStore, build_snapshot, load_evidence
 from engine.valuation.freshness import check_freshness
@@ -18,8 +19,8 @@ from engine.valuation.pipeline import evaluate_company
 from engine.valuation.policy import load_policy
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v1.2.json"
-BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v2.2.json"
+EQUITY_POLICY = ROOT / "data" / "policies" / "equity-policy-v2.0.json"
+BANK_POLICY = ROOT / "data" / "policies" / "bank-valuation-v3.0.json"
 MACRO = ROOT / "data" / "macro" / "cn-10y-yield.json"
 POOL_VALUATION_RESULTS = (
     ROOT / "data" / "pool-valuation" / "pool-member-valuation.json",
@@ -45,11 +46,55 @@ def _same_number(recorded: Any, recomputed: Any) -> bool:
         return recorded == recomputed
 
 
+_BANK_NUMERIC_FIELDS = ("bvps", "pb", "pb_percentile", "history_months")
+_BANK_TEXT_FIELDS = ("report_date", "history_end")
+
+
+def _compare_bank(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[str, Any]]:
+    """银行 v3.0 记录逐项对比：v3.0 输入/结果、临界项与结论，不用个股三档。"""
+    recorded = record.get("bank") or {}
+    fresh = recomputed.get("bank") or {}
+    fields: list[dict[str, Any]] = []
+    for name in _BANK_NUMERIC_FIELDS:
+        fields.append({
+            "name": f"bank.{name}",
+            "recorded": recorded.get(name),
+            "recomputed": fresh.get(name),
+            "relative_difference": _rel_diff(recorded.get(name), fresh.get(name)),
+            "ok": _same_number(recorded.get(name), fresh.get(name)),
+        })
+    for name in _BANK_TEXT_FIELDS:
+        fields.append({
+            "name": f"bank.{name}", "recorded": recorded.get(name),
+            "recomputed": fresh.get(name), "relative_difference": None,
+            "ok": recorded.get(name) == fresh.get(name),
+        })
+    fields.append({
+        "name": "bank.critical",
+        "recorded": list(recorded.get("critical") or []),
+        "recomputed": list(fresh.get("critical") or []),
+        "relative_difference": None,
+        "ok": list(recorded.get("critical") or []) == list(fresh.get("critical") or []),
+    })
+    for name in ("price", "price_date", "conclusion", "binding_condition"):
+        recorded_value = record.get(name)
+        fresh_value = recomputed.get(name)
+        numeric = name == "price"
+        fields.append({
+            "name": name, "recorded": recorded_value, "recomputed": fresh_value,
+            "relative_difference": _rel_diff(recorded_value, fresh_value) if numeric else None,
+            "ok": _same_number(recorded_value, fresh_value) if numeric else recorded_value == fresh_value,
+        })
+    return fields
+
+
 def _compare(record: dict[str, Any], recomputed: dict[str, Any]) -> list[dict[str, Any]]:
+    if record.get("bank") is not None:
+        return _compare_bank(record, recomputed)
     fields: list[dict[str, Any]] = []
     recorded_values = record.get("values") or {}
     recomputed_values = recomputed.get("values") or {}
-    for key in ("pessimistic", "base", "optimistic"):
+    for key in ("pessimistic", "base", "optimistic", "theory_price"):
         fields.append({
             "name": f"values.{key}",
             "recorded": recorded_values.get(key),
@@ -139,7 +184,7 @@ def _resolve_price(record: dict[str, Any], trace: dict[str, Any] | None) -> tupl
 def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     policy = trace.get("policy") or {}
     policy_file = (
-        BANK_POLICY if str(record.get("policy_version") or "").startswith("bank-valuation-v2")
+        BANK_POLICY if str(record.get("policy_version") or "").startswith("bank-valuation-v")
         else EQUITY_POLICY
     )
     if policy.get("sha256") != policy_trace.file_sha256(policy_file):
@@ -169,13 +214,20 @@ def _verify_trace(record: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[s
             return None, "单标的快照文件哈希不一致"
         return None, None
     if kind == "bank_valuation_inputs":
+        from engine.valuation.bank_history import history_digest
+
         path = ROOT / str(financial.get("path") or "")
         if not path.exists() or policy_trace.file_sha256(path) != financial.get("sha256"):
             return None, "银行估值输入文件缺失或哈希不一致"
         for item in financial.get("files") or []:
             extra = ROOT / str(item.get("path") or "")
-            if not extra.exists() or policy_trace.file_sha256(extra) != item.get("sha256"):
-                return None, f"银行估值依赖文件缺失或哈希不一致：{item.get('path')}"
+            if not extra.exists():
+                return None, f"银行估值依赖文件缺失：{item.get('path')}"
+            if "history_cutoff" in item:
+                if history_digest(before_month=item["history_cutoff"]) != item.get("sha256"):
+                    return None, "月末序列旧段哈希不一致（已追加月份的旧段被改写）"
+            elif policy_trace.file_sha256(extra) != item.get("sha256"):
+                return None, f"银行估值依赖文件哈希不一致：{item.get('path')}"
         return None, None
     return None, f"不支持的财务引用类型：{kind}"
 
@@ -200,7 +252,7 @@ def _evaluate_stock_batch(record: dict[str, Any], directory: Path, price: float 
     )
     result = evaluate_company(
         policy, snapshot=snapshot, evidence=evidence, macro=macro, code=code,
-        pools=_pool_names(code),
+        pools=_pool_names(code), share_date=batch.share_date_for(code),
     )
     _apply_freshness(policy, snapshot, result, record)
     return _stock_summary(result)
@@ -250,16 +302,24 @@ def _stock_summary(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _bank_summary(record: dict[str, Any]) -> dict[str, Any]:
-    valuation = bank_valuation_for(str(record["code"]), price=record.get("price"), price_date=record.get("price_date"))
+    """按记录里的价格重算一家银行，返回与 v3.0 记录同结构的字段。"""
+    try:
+        analysis_date = date.fromisoformat(str(record.get("analysis_date")))
+    except ValueError:
+        analysis_date = None
+    valuation = bank_valuation_for(
+        str(record["code"]), price=record.get("price"),
+        price_date=record.get("price_date"), analysis_date=analysis_date,
+    )
     if valuation is None:
         raise ValueError(f"银行估值输入中没有 {record['code']}")
-    values = valuation.get("values") or {}
-    return {"price": valuation.get("price"), "price_date": str(valuation.get("price_date") or ""),
-            "values": {"pessimistic": values.get("pessimistic"), "base": values.get("base"),
-                       "optimistic": values.get("optimistic")},
-            "grade": "B", "margin_of_safety": valuation.get("margin_of_safety"),
-            "conclusion": valuation.get("conclusion"),
-            "binding_condition": BINDING_TEXT.get(valuation.get("binding_condition"), "")}
+    return {
+        "price": valuation.get("price"),
+        "price_date": str(valuation.get("price_date") or ""),
+        "bank": bank_ledger.ledger_fields(valuation),
+        "conclusion": valuation.get("conclusion"),
+        "binding_condition": BINDING_TEXT["percentile"],
+    }
 
 
 def _checked_price(
@@ -286,7 +346,11 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
         return _not_recomputable(record, "只读：v2.1 代码已按股东 11-25 决定删除，不再复算")
     if policy_version == "equity-policy-v1.1":
         return _not_recomputable(record, "只读：v1.1 个股代码已按 v1.2 替换删除，不再复算")
-    if policy_version == "bank-valuation-v2.2":
+    if policy_version in ("equity-policy-v1.2", "equity-policy-v1.3"):
+        return _not_recomputable(record, "只读：v1.2 / v1.3 个股代码已按 v2.0 替换删除，不再复算")
+    if policy_version in ("bank-valuation-v2.2", "bank-valuation-v2.3"):
+        return _not_recomputable(record, "只读：v2.2 / v2.3 银行代码已按 v3.0 替换删除，不再复算")
+    if policy_version == "bank-valuation-v3.0":
         if trace:
             _batch, error = _verify_trace(record, trace)
             if error:
@@ -298,7 +362,8 @@ def recompute(record: dict[str, Any]) -> dict[str, Any]:
             fresh = _bank_summary(record)
         except Exception as exc:
             return _not_recomputable(record, f"银行估重复算失败：{type(exc).__name__}: {exc}")
-        return _result(record, fresh, trace_present=bool(trace), note=None)
+        note = None if trace else "旧记录无追溯字段；按当前银行估值输入尽力复算"
+        return _result(record, fresh, trace_present=bool(trace), note=note)
 
     if trace:
         directory, error = _verify_trace(record, trace)

@@ -5,18 +5,22 @@
     "stale": null,
     "financial": "2025 年报 + 2026 三季报（东方财富合并报表，批量快照 2026-11-12）",
     "equity_policy": {
-      "policy_id": "equity-policy-v1.2",
-      "status": "approved",
-      "approved_at": "2026-11-27",
-      "review_date": "2027-05-31"
+      "policy_id": "equity-policy-v2.0",
+      "status": "pending_review",
+      "status_label": "待独立审查",
+      "approved": false,
+      "approved_at": null,
+      "review_date": "待审查通过后确定"
     },
     "pool_rules": {
       "approved_at": "2026-11-13",
       "next_review_date": "2027-11-13"
     },
     "bank_valuation": {
-      "approved_at": "2026-11-27",
-      "review_date": null
+      "policy_id": "bank-valuation-v3.0",
+      "status": "pending_review",
+      "approved_at": null,
+      "review_date": "待审查通过后确定"
     },
     "update": {
       "run_at": "2026-11-26T18:34:34+08:00",

@@ -1,4 +1,4 @@
-"""排行行的共用渲染：按类型分组、分行渲染与「距买点线最近」一段；池排行与银行排行共用。"""
+"""排行行的共用渲染：按类型分组、候选分段（非临界／深折扣／临界）与「距买点线最近」一段。"""
 
 from __future__ import annotations
 
@@ -28,6 +28,48 @@ def distance_line(row: dict[str, Any]) -> str:
     )
 
 
+DEEP_DISCOUNT_PCT = -30.0
+DEEP_DISCOUNT_MARK = "折扣异常深，先查数据口径"
+
+
+def _is_critical(row: dict[str, Any]) -> bool:
+    return bool((row.get("critical") or {}).get("items"))
+
+
+def candidate_section(
+    rows: list[dict[str, Any]], *, render: Callable[[dict], str],
+) -> list[str]:
+    """候选买点分两段：非临界在前（深折扣排在非临界之后并标口径），临界另列在最后。
+
+    候选全部列出、不截断（审查 2-5）；返回行列表。
+    """
+    normal: list[dict[str, Any]] = []
+    deep: list[dict[str, Any]] = []
+    critical: list[dict[str, Any]] = []
+    for row in rows:
+        if _is_critical(row):
+            critical.append(row)
+        elif row.get("distance") is not None and float(row["distance"]) <= DEEP_DISCOUNT_PCT:
+            deep.append(row)
+        else:
+            normal.append(row)
+    lines: list[str] = []
+    ordered = normal + deep
+    if ordered:
+        lines.append(f"候选买点（非临界 {len(ordered)} 家）：")
+        for row in ordered:
+            line = render(row)
+            if any(row is item for item in deep):
+                line += f"｜{DEEP_DISCOUNT_MARK}"
+            lines.append(line)
+    if critical:
+        lines.append(f"候选买点（临界 {len(critical)} 家）——结论会随敏感度变化：")
+        for row in critical:
+            items = "；".join((row.get("critical") or {}).get("items") or [])
+            lines.append(render(row) + f"｜临界：{items}")
+    return lines
+
+
 def closest_block(rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
     """「距买点线最近（尚未到买点）」一段；没有可列的行时返回空列表。"""
     closest = [
@@ -40,4 +82,7 @@ def closest_block(rows: list[dict[str, Any]], *, detail: bool) -> list[str]:
     )
 
 
-__all__ = ["closest_block", "distance_line", "grouped_ranking_lines"]
+__all__ = [
+    "DEEP_DISCOUNT_MARK", "DEEP_DISCOUNT_PCT", "candidate_section",
+    "closest_block", "distance_line", "grouped_ranking_lines",
+]
