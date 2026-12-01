@@ -247,10 +247,13 @@ def test_bank_v30_formal_record_fields_chain_and_recompute(tmp_path):
 
 
 def test_bank_v30_pending_policy_does_not_write(tmp_path):
-    """待审查（现状）：record_bank 不写银行正式账本，只返回原因。"""
+    """规则未批准（pending_review，现状不是）：record_bank 不写银行正式账本，只返回原因。"""
+    pending = dict(bank_module.load_policy())
+    pending["status"] = "pending_review"
+    pending["approved"] = False
     outcome = record_bank(
         _bank_valuation(), ledger_path=tmp_path / "equity-conclusions.jsonl",
-        analysis_date="2026-11-16", policy=bank_module.load_policy(),
+        analysis_date="2026-11-16", policy=pending,
         policy_digest="pending-digest",
     )
     assert outcome["status"] == "skipped" and "待独立审查" in outcome["reason"]

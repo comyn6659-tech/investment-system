@@ -304,12 +304,14 @@ def test_bank_pool_conclusions_match_revision_one_distribution():
     assert sum(1 for row in rows if row["critical"]["is_critical"]) == 5
 
 
-def test_bank_policy_v30_revision_one_is_pending_review():
+def test_bank_policy_v30_revision_one_is_approved():
     payload = json.loads(
         (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
     assert payload["policy_id"] == "bank-valuation-v3.0"
-    assert payload["status"] == "pending_review" and payload["approved"] is False
-    assert "待独立审查" in payload["approval"]["status"]
+    assert payload["status"] == "approved" and payload["approved"] is True
+    assert payload["approval"]["approved_by"] == "股东"
+    assert payload["approval"]["approved_at"] == "2026-12-01"
+    assert payload["approval"]["review_date"] == "2027-05-31"
     node = payload["parameters"]["percentile"]
     assert (node["low"], node["high"], node["min_months"], node["window_months"],
             node["stale_months"]) == (20.0, 80.0, 60, 120, 2)
@@ -366,7 +368,8 @@ def test_bank_card_wording_has_no_theory_price_on_first_screen(card):
     for banned in ("PB-ROE 理论价", "现价/理论价", "市场普遍只给理论价的一半左右",
                    "买点线", "三档", "悲观", "乐观价值", "资金成本 k", "v2.3", "k 锚定"):
         assert banned not in text, banned
-    assert "银行专用估值政策 v3.0" in text and "待审查" in text
+    assert "银行专用估值政策 v3.0" in text and "已批准" in text
+    assert "待审查" not in text and "修补中" not in text
     detail = card("招商银行怎么样", detail=True).markdown
     assert "按 ROE 推的参考倍数 1.94 倍（参考价 90.83 元，市场长期不认，不参与结论）" in detail
     assert "结论规则：候选 = 市净率分位 < 20%；回避 = 分位 > 80%" in detail
@@ -385,7 +388,7 @@ def test_bank_card_dates_are_separate_and_only_one_nav_number(card):
     """底部日期各写各的；「局限」不再出现另一套每股净资产口径。"""
     text = card("招商银行怎么样").markdown
     assert "来源与日期：每股净资产 2026-09-30｜ROE 2025 年报｜行情 腾讯财经 2026-11-13｜" in text
-    assert "分位序列截至 2026-10；银行专用估值政策 v3.0（待审查）。" in text
+    assert "分位序列截至 2026-10；银行专用估值政策 v3.0（已批准）。" in text
     assert "财务截至" not in text
     assert "普通股每股净资产口径" not in text
     assert "归母净利润 ÷ 加权净资产收益率推算" not in text

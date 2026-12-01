@@ -404,7 +404,17 @@ def test_conclusion_step_skips_bank_ledger_when_policy_unapproved(tmp_path, monk
 
     from engine.ledger.conclusions import ConclusionLedger
     from engine.monitor import conclusions as conclusions_module
+    from engine.valuation import bank as bank_module
     from engine.valuation.market import MarketContext
+
+    payload = json.loads(
+        (ROOT / "data/policies/bank-valuation-v3.0.json").read_text(encoding="utf-8"))
+    payload["status"] = "pending_review"
+    payload["approved"] = False
+    pending_path = tmp_path / "bank-valuation-v3.0-pending.json"
+    pending_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    pending_bank = bank_module.load_policy(pending_path)
+    monkeypatch.setattr(conclusions_module, "load_bank_policy", lambda path: pending_bank)
 
     ledger_path = tmp_path / "equity-conclusions.jsonl"
     ledger = ConclusionLedger(ledger_path)

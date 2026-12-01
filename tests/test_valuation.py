@@ -268,11 +268,12 @@ def test_guardrails_hit_on_non_positive_value_and_leverage():
 
 
 # --- 个股政策 ---------------------------------------------------------------
-def test_policy_is_pending_review_and_single_source_of_truth(policy, project_root):
-    assert policy.status == "pending_review" and policy.approved is False
+def test_policy_is_approved_and_single_source_of_truth(policy, project_root):
+    assert policy.status == "approved" and policy.approved is True
+    assert policy.approval_label == "已批准" and policy.approval_label != "待独立审查"
     assert policy.policy_id == "equity-policy-v2.0"
     tampered = copy.deepcopy(policy.data)
-    tampered.update(approved=True)
+    tampered.update(approved=False)
     assert any("approved" in problem
                for problem in EquityPolicy(data=tampered, path="mem").validate())
 

@@ -40,8 +40,8 @@ def test_pool_snapshot_and_live_600519_evaluation(policy, project_root):
         assert record["inputs"]["available_cash"] >= 0
         assert record["inputs"]["ebit_fy"] > 0
         assert record["two_layer"]["normalized_nopat"] > 0
-    assert record["trial_conclusion"]["is_trial_only"] is True
-    assert record["trial_conclusion"]["label"] == "待审查结论（政策 equity-policy-v2.0，待独立审查）"
+    assert record["trial_conclusion"]["is_trial_only"] is False
+    assert record["trial_conclusion"]["label"] == "正式结论（政策 equity-policy-v2.0，已批准）"
 
 
 def test_committed_reports_and_ledger_are_unchanged(project_root):

@@ -19,7 +19,7 @@ from engine.app.service import AskService
 
 ROOT = Path(__file__).resolve().parent.parent
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
-FORMAL_LABEL = "待审查结论（政策 equity-policy-v2.0，待独立审查）"
+FORMAL_LABEL = "正式结论（政策 equity-policy-v2.0，已批准）"
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 
 
@@ -150,26 +150,26 @@ def test_market_bet_line_variants_use_plain_wording():
     assert "模型假设利润停在现在的水平" in over_line
 
 
-def test_market_bet_line_sits_right_below_conclusion_note(card):
-    """结论行下面是今年累计（所有公司）与临时提示，再下面是「市场在赌什么」。"""
+def test_market_bet_line_sits_right_below_conclusion_lines(card):
+    """结论行下面是今年累计（所有公司）与临界行，再下面是「市场在赌什么」；批准后不再有临时提示。"""
     lines = card("华特达因怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论："))
     assert lines[index + 1].startswith("今年累计（截至 ")
-    assert lines[index + 2] == AVOID_NOT_SELL_NOTE
-    assert lines[index + 3].startswith("临界：")
-    assert lines[index + 4].startswith("市场在赌什么：")
-    assert "结论" not in lines[index + 4].replace("市场在赌什么", "")
+    assert lines[index + 2].startswith("临界：")
+    assert lines[index + 3].startswith("市场在赌什么：")
+    assert "结论" not in lines[index + 3].replace("市场在赌什么", "")
+    assert AVOID_NOT_SELL_NOTE not in card("华特达因怎么样").markdown
 
 
-def test_candidate_cards_carry_review_note(card):
-    """待审查期间：候选卡片的临时提示在结论与今年累计／利润降幅之后。"""
+def test_candidate_cards_have_no_review_note_after_approval(card):
+    """批准后：候选卡片不再有临时提示；结论、今年累计、利润降幅行之后是市场在赌什么。"""
     lines = card("国药股份怎么样").markdown.splitlines()
     index = next(i for i, line in enumerate(lines) if line.startswith("**结论：候选买点**"))
     assert lines[index + 1].startswith("今年累计（截至 ")
     assert lines[index + 2].startswith("从卡片所用的经营利润 ")
     assert lines[index + 2].endswith("再降 40% 就变成 等待")
-    assert lines[index + 3] == CANDIDATE_REVIEW_NOTE
-    for question in ("招商银行怎么样", "贵州茅台怎么样"):
+    assert lines[index + 3].startswith("市场在赌什么：")
+    for question in ("国药股份怎么样", "招商银行怎么样", "贵州茅台怎么样"):
         assert CANDIDATE_REVIEW_NOTE not in card(question).markdown, question
 
 
@@ -180,6 +180,9 @@ def test_conclusion_note_covers_candidate_and_avoid_only():
     assert conclusion_note("candidate_buy_point") == CANDIDATE_REVIEW_NOTE
     assert conclusion_note("avoid") == AVOID_NOT_SELL_NOTE
     assert conclusion_note("wait") is None and conclusion_note("undetermined") is None
+    # 规则已批准：两句临时提示都不出现（与 使用说明 §3.4 一致）。
+    for conclusion in ("candidate_buy_point", "avoid", "wait", "undetermined"):
+        assert conclusion_note(conclusion, approved=True) is None
 
 
 def test_bank_card_shows_v30_numbers_and_decision_rule(card):
@@ -236,7 +239,7 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
     assert all(str(row["code"]).zfill(6) not in bank_codes for row in ledger[:99])
     bank_rows = ledger[99:110]
     assert len(bank_rows) == 11
-    # v2.1/v2.2 历史记录保留、不改写；新政策（待审查）不写账本。
+    # v2.1/v2.2 历史记录保留、不改写；v3.0 于 2026-12-01 批准后由今晚的每日更新写起点记录。
     assert all(row.get("record_type", "formal") == "formal" for row in bank_rows)
 
     payload = json.loads((ROOT / "data" / "bank-pool" / "report.json").read_text(encoding="utf-8"))
@@ -244,11 +247,12 @@ def test_bank_pool_cards_match_policy_and_first_ledger_batch(card):
         code, name = str(item["code"]).zfill(6), item["name"]
         text = card(f"{name}怎么样").markdown
         conclusion = card(f"{name}怎么样").data.get("conclusion")
-        # v3.0 修订 1 待审查：池内银行照常算结论（候选买点/等待/回避），首屏只写分位，卡片标待审查。
+        # v3.0 修订 1 已批准：池内银行照常算结论（候选买点/等待/回避），首屏只写分位，卡片标已批准。
         assert conclusion in ("candidate_buy_point", "wait", "avoid"), (code, conclusion)
         assert "**结论：" in text and "PB-ROE 理论价" not in text, (code, text[:80])
         assert re.search(r"市净率 [\d.]+ 倍，处于 20\d{2}-\d{2} 以来（\d+ 个月）", text), code
-        assert "银行专用估值政策 v3.0" in text and "待审查" in text, code
+        assert "银行专用估值政策 v3.0" in text and "已批准" in text, code
+        assert "待审查" not in text and "修补中" not in text, code
         assert "银行估值重做中" not in text, code
         for banned in ("买点线", "三档", "悲观价值"):
             assert banned not in text, (code, banned)

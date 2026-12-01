@@ -47,7 +47,7 @@ REPORTS = {
 }
 EQUITY_LEDGER = ROOT / "data" / "ledger" / "equity-conclusions.jsonl"
 TZ = ZoneInfo("Asia/Singapore")
-FORMAL_LABEL = "待审查结论（政策 equity-policy-v2.0，待独立审查）"
+FORMAL_LABEL = "正式结论（政策 equity-policy-v2.0，已批准）"
 FORBIDDEN = ("建议买入", "建议卖出", "推荐买入", "推荐卖出", "强烈推荐", "建议加仓", "建议减仓")
 INTERNAL_TERMS = ("bank-check", "draft", "bank-pool", "equity-policy", "ROE", "研究画像", "entry", "exit")
 GROUP_RE = re.compile(r"^【(?P<type>.+?)】（(?P<count>\d+) 家）$")
@@ -201,14 +201,14 @@ def test_ranking_candidate_order_discount_mark_and_counts(card):
         r"行情 腾讯财经 \d{4}-\d{2}-\d{2}；政策 ", text), "总览底部与个股卡片同一写法"
     assert "东方财富批量快照" not in text
     assert "入池不等于买入" in text
-    assert text.splitlines()[1] == CANDIDATE_REVIEW_NOTE
+    assert CANDIDATE_REVIEW_NOTE not in text and text.splitlines()[1] == ""
 
 
 def test_ranking_bank_card_sections_and_note(card):
     """银行排行：标题家数写实；候选全部列出，按市净率分位，不出现理论价。"""
     text = card("银行池里谁离买点最近").markdown
     lines = text.splitlines()
-    assert lines[1] == CANDIDATE_REVIEW_NOTE
+    assert CANDIDATE_REVIEW_NOTE not in text and lines[1] == ""
     assert "银行池" in lines[0]
     non_critical = _section_lines(text, "候选买点（")
     assert "候选买点（1 家" in text
@@ -293,7 +293,7 @@ def test_stock_card_structure_and_detail(card):
     assert lines[1].startswith("提示：系统不判断护城河")
     assert "**结论：回避**" in default.markdown
     assert FORMAL_LABEL in default.markdown
-    assert AVOID_NOT_SELL_NOTE in default.markdown
+    assert AVOID_NOT_SELL_NOTE not in default.markdown
     for prefix in ("现价 ", "两层价值（元/股）：", "买点线 ", "为什么：", "它是什么：", "局限：",
                    "来源与日期："):
         assert any(line.startswith(prefix) for line in lines), prefix
@@ -429,8 +429,8 @@ def test_equity_report_line_lists_two_layer_numbers_and_reason(service):
 
 
 # --- `./update --check` 的政策文件自检 ---------------------------------------
-def test_update_check_covers_policy_files_and_pending_review():
-    """--check 覆盖当前政策文件：个股 v2.0、银行 v3.0（待审查）、三池与监测政策（已批准）。"""
+def test_update_check_covers_policy_files_and_approval():
+    """--check 覆盖当前政策文件：个股 v2.0、银行 v3.0 与三池、监测政策都已是已批准状态。"""
     from engine.app.update_cli import policy_problems
 
     facts, problems = policy_problems()
@@ -441,9 +441,5 @@ def test_update_check_covers_policy_files_and_pending_review():
         "equity-policy-v2.0", "bank-valuation-v3.0", "quality-pool-v1.2",
         "income-pool-v1", "bank-pool-v1", "pool-monitoring-v1",
     }
-    pending = ("equity-policy-v2.0", "bank-valuation-v3.0")
     for item in facts.values():
-        if item["policy_id"] in pending:
-            assert item["status"] == "pending_review" and item["approved"] is False
-        else:
-            assert item["status"] == "approved" and item["approved"] is True
+        assert item["status"] == "approved" and item["approved"] is True, item["policy_id"]

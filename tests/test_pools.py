@@ -557,7 +557,7 @@ def test_ask_json_bank_card_has_formal_conclusion(project_root):
     payload = json.loads(result.stdout)
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
     assert payload["data"]["company_type"] == "银行池"
-    assert "银行专用估值政策 v3.0" in payload["markdown"] and "待审查" in payload["markdown"]
+    assert "银行专用估值政策 v3.0" in payload["markdown"] and "已批准" in payload["markdown"]
     assert "市净率" in payload["markdown"] and "分位" in payload["markdown"]
     assert "PB-ROE 理论价" not in payload["markdown"]
     for term in ("三档价值", "买点线", "资金成本 k"):

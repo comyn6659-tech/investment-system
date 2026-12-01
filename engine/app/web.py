@@ -460,7 +460,7 @@ class WebApp:
         pools = data["pool_rules"]
         for name, value in (
             (f"个股政策 {equity['policy_id']}", equity.get("review_date")),
-            ("银行专用估值 v3.0（待独立审查）", bank.get("review_date")),
+            ("银行专用估值 v3.0", bank.get("review_date")),
             ("三池规则", pools.get("next_review_date")),
         ):
             if value:

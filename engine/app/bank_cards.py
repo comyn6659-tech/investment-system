@@ -187,7 +187,7 @@ def bank_formal_card(
     *,
     detail: bool = False,
 ) -> dict[str, Any]:
-    """银行池正式结论卡片（v3.0 修订 1 待审查，不写正式账本）。"""
+    """银行池正式结论卡片（v3.0 修订 1，已批准后写正式账本）。"""
     code = target.code
     conclusion = valuation.get("conclusion")
     status_text, policy_label = policy_texts()

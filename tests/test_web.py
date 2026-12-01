@@ -271,15 +271,16 @@ def test_status_endpoint_reports_data_date_update_and_reviews(web):
     data = payload["status"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["quote_date"])
     assert data["equity_policy"]["policy_id"] == "equity-policy-v2.0"
-    assert data["equity_policy"]["status"] == "pending_review"
-    assert data["equity_policy"]["approved_at"] is None
-    assert data["equity_policy"]["review_date"] == "待审查通过后确定"
+    assert data["equity_policy"]["status"] == "approved"
+    assert data["equity_policy"]["status_label"] == "已批准"
+    assert data["equity_policy"]["approved_at"] == "2026-12-01"
+    assert data["equity_policy"]["review_date"] == "2027-05-31"
     assert data["pool_rules"]["next_review_date"] == "2027-11-13"
-    # 银行估值 v2.3 待独立审查：未批准，复核日待审查通过后确定。
-    assert data["bank_valuation"]["status"] == "pending_review"
-    assert data["bank_valuation"]["approved_at"] is None
-    assert data["bank_valuation"]["review_date"] == "待审查通过后确定"
-    assert payload["next_review_date"] == "2027-11-13"
+    # 银行估值 v3.0 已批准（2026-12-01）：批准日与复核日来自 approval 块。
+    assert data["bank_valuation"]["status"] == "approved"
+    assert data["bank_valuation"]["approved_at"] == "2026-12-01"
+    assert data["bank_valuation"]["review_date"] == "2027-05-31"
+    assert payload["next_review_date"] == "2027-05-31"
     assert data["update"]["run_at"]
 
 

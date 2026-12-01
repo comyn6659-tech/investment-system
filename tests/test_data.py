@@ -446,10 +446,10 @@ def test_annual_rerun_steps_cover_fetch_snapshot_screen_report_ledger():
     for line, keyword in zip(steps, ("抓取最新数据", "生成新快照目录", "筛选三池", "写三池报告", "追加三本账本")):
         assert keyword in line
 
-def test_bank_valuation_v30_pending_review_still_shows_numbers(project_root):
-    """v3.0 修订 1 待独立审查：问答照常算并展示分位，但卡片标待审查、不写正式账本。"""
+def test_bank_valuation_v30_approved_still_shows_numbers(project_root):
+    """v3.0 修订 1 已批准（2026-12-01）：问答照常算并展示分位，卡片标已批准、不写正式账本。"""
     policy = json.loads((project_root / "data" / "policies" / "bank-valuation-v3.0.json").read_text(encoding="utf-8"))
-    assert policy["status"] == "pending_review" and policy["approved"] is False
+    assert policy["status"] == "approved" and policy["approved"] is True
     run = subprocess.run([sys.executable, "-m", "engine.app", "--no-update", "--json", "招商银行怎么样"],
                          cwd=project_root, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
@@ -457,10 +457,13 @@ def test_bank_valuation_v30_pending_review_still_shows_numbers(project_root):
     assert payload["data"]["company_type"] == "银行池" and payload["data"]["in_bank_pool"] is True
     assert payload["data"]["conclusion"] in ("candidate_buy_point", "wait", "avoid")
     assert "ledger" not in payload["data"]
-    assert "银行专用估值政策 v3.0" in payload["markdown"] and "待审查" in payload["markdown"]
-    for term in ("市净率 0.91 倍，处于 2018-01 以来（106 个月）19.8% 分位",
-                 "分位只说明比自己过去便宜"):
-        assert term in payload["markdown"], term
+    assert "银行专用估值政策 v3.0" in payload["markdown"] and "已批准" in payload["markdown"]
+    assert "待审查" not in payload["markdown"]
+    # 分位数字随每天行情变化，只钉写法与窗口，不钉某天的股价。
+    assert re.search(
+        r"市净率 \d+\.\d+ 倍，处于 2018-01 以来（\d+ 个月）\d+\.\d% 分位",
+        payload["markdown"])
+    assert "分位只说明比自己过去便宜" in payload["markdown"]
     for term in ("PB-ROE 理论价", "现价/理论价", "市场普遍只给理论价的一半左右"):
         assert term not in payload["markdown"], term
     for term in ("三档价值", "买点线", "悲观价值", "资金成本 k"):
