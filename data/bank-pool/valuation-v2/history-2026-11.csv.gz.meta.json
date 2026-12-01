@@ -1,0 +1,23 @@
+{
+  "schema_version": "quality-pool-table/1",
+  "table_id": "history-2026-11",
+  "file": "history-2026-11.csv.gz",
+  "rows": 4098,
+  "columns": [
+    "code",
+    "month",
+    "date",
+    "close",
+    "pb",
+    "trailing_dps",
+    "dividend_yield",
+    "source"
+  ],
+  "content_hash": "4e2b84131e6c78ba1dcbb165457679345f358689c5380c8518e11b259e03a4e7",
+  "size_bytes": 69009,
+  "kind": "bank-valuation-history",
+  "source_id": "bank.valuation.history",
+  "publisher": "本系统（新行）／东方财富（旧行）",
+  "definition_note": "月末市净率序列；旧行 source=eastmoney，追加或替换未完成月份的月末行 source=system。取不到价的银行不写空行，已有市净率的旧行不被空行替换；补齐最后一个有市净率的月份到上个月之间缺的月份。",
+  "generated_at": "2026-12-01T18:46:57+08:00"
+}

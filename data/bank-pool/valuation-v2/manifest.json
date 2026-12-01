@@ -1,8 +1,8 @@
 {
   "schema_version": "bank-valuation-v2-data/1",
-  "generated_at": "2026-11-14T17:16:41+08:00",
+  "generated_at": "2026-12-01T18:46:57+08:00",
   "inputs": "inputs.csv.gz",
-  "history": "history.csv.gz",
+  "history": "history-2026-11.csv.gz",
   "inputs_rows": 42,
   "in_scope": 36,
   "history_rows": 4098,
@@ -74,6 +74,29 @@
       "kind": "bank-valuation-history",
       "generated_at": "2026-11-14T17:16:41+08:00",
       "definition_note": "月末 PB 与滚动 12 个月股息率；同源东方财富收盘价、市净率与分红（除权除息日）。"
+    },
+    {
+      "schema_version": "quality-pool-table/1",
+      "table_id": "history-2026-11",
+      "file": "history-2026-11.csv.gz",
+      "rows": 4098,
+      "columns": [
+        "code",
+        "month",
+        "date",
+        "close",
+        "pb",
+        "trailing_dps",
+        "dividend_yield",
+        "source"
+      ],
+      "content_hash": "4e2b84131e6c78ba1dcbb165457679345f358689c5380c8518e11b259e03a4e7",
+      "size_bytes": 69009,
+      "kind": "bank-valuation-history",
+      "source_id": "bank.valuation.history",
+      "publisher": "本系统（新行）／东方财富（旧行）",
+      "definition_note": "月末市净率序列；旧行 source=eastmoney，追加或替换未完成月份的月末行 source=system。取不到价的银行不写空行，已有市净率的旧行不被空行替换；补齐最后一个有市净率的月份到上个月之间缺的月份。",
+      "generated_at": "2026-12-01T18:46:57+08:00"
     }
   ],
   "sources": [
@@ -82,5 +105,6 @@
     "eastmoney.f10.dividend (stock_history_dividend_detail)",
     "bank-pool snapshot bank-indicators.csv.gz"
   ],
-  "warning": "本数据只用于银行估值 v2 试运行与历史位置描述，不写正式账本，不改变 CLI 银行结论。"
+  "warning": "本数据只用于银行估值 v2 试运行与历史位置描述，不写正式账本，不改变 CLI 银行结论。",
+  "current_history": "history-2026-11.csv.gz"
 }
