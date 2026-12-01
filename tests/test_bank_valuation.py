@@ -1,6 +1,7 @@
 """银行 v3.0 修订 1 测试：分位按当天股价重算、结论只看分位、月度序列追加与报告口径。
 
-主体用手算夹具核对分位与判定；另有一组用仓库真实输入与已提交行情（2026-11-27）核对
+主体用手算夹具核对分位与判定；另有一组用仓库真实输入与固定行情夹具
+（`tests/fixtures/quotes-2026-11-27.json`，来自已提交的 2026-11-27 快照）核对
 修订 1 原型数字（验收工具/银行v3修订1-原型结果.json）。全部离线，不写仓库数据。
 """
 
@@ -270,14 +271,14 @@ def test_outside_pool_bank_keeps_numbers_but_no_formal_conclusion(monkeypatch):
     assert module.OUTSIDE_POOL_REASON in out["reasons"]
 
 
-# --- 真实输入与修订 1 原型数字（行情 2026-11-27） -----------------------------
+# --- 真实输入与修订 1 原型数字（固定行情夹具 2026-11-27） ---------------------
 def _committed_rows():
     from engine.valuation.market import MarketContext
 
     return bank_module.valuation_rows(MarketContext().quote_for)
 
 
-def test_pingan_numbers_match_revision_one_prototype():
+def test_pingan_numbers_match_revision_one_prototype(fixed_quotes):
     """平安：今天市净率 0.50 倍、分位 18.9%（106 个月），池外不给结论；参考价照算不入结论。"""
     row = next(item for item in _committed_rows() if item["code"] == "000001")
     assert row["pb"] == pytest.approx(0.4979, abs=0.001)
@@ -289,7 +290,7 @@ def test_pingan_numbers_match_revision_one_prototype():
     assert row["critical"]["is_critical"] is True
 
 
-def test_bank_pool_conclusions_match_revision_one_distribution():
+def test_bank_pool_conclusions_match_revision_one_distribution(fixed_quotes):
     """银行池 11 家：候选 2（张家港行 3.8%、招商银行 19.8% 临界）/ 等待 5 / 回避 4；临界 5。"""
     rows = [item for item in _committed_rows() if item["in_bank_pool"]]
     counts = {"candidate_buy_point": 0, "wait": 0, "avoid": 0}
@@ -322,7 +323,7 @@ def test_bank_policy_v30_revision_one_is_approved():
     assert not (ROOT / "data/bank-pool/k-anchor.json").exists()
 
 
-def test_bank_report_lists_all_banks_with_pingan_first(capsys):
+def test_bank_report_lists_all_banks_with_pingan_first(capsys, fixed_quotes):
     from engine.app.update_cli import bank_report_command
 
     assert bank_report_command(as_json=False) == 0
@@ -339,7 +340,7 @@ def test_bank_report_lists_all_banks_with_pingan_first(capsys):
     assert "参考 1.21 倍／29.75 元（不参与结论）" in body[0]
 
 
-def test_bank_history_position_uses_committed_series():
+def test_bank_history_position_uses_committed_series(fixed_quotes):
     from engine.valuation.market import MarketContext
 
     rows = _committed_rows()
@@ -397,7 +398,7 @@ def test_bank_card_dates_are_separate_and_only_one_nav_number(card):
     assert "- 股本：" in detail
 
 
-def test_bank_history_window_uses_actual_start_and_months():
+def test_bank_history_window_uses_actual_start_and_months(fixed_quotes):
     """分位窗口写实际起始年月与月数：苏州银行 2019-08 起 87 个月，不能写「近 10 年」。"""
     from engine.valuation.market import MarketContext
 
@@ -407,7 +408,7 @@ def test_bank_history_window_uses_actual_start_and_months():
     assert "2019-08 以来（87 个月）" in line and "近 10 年" not in line
 
 
-def test_bank_report_and_ranking_write_percentile_window(capsys, card):
+def test_bank_report_and_ranking_write_percentile_window(capsys, card, fixed_quotes):
     """--bank-report 与银行池排行也写实际分位窗口。"""
     from engine.app.update_cli import bank_report_command
 

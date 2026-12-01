@@ -585,11 +585,11 @@ def test_two_stage_tax_is_noop_when_effective_rate_is_statutory(policy):
     assert result.values["pessimistic"] == pytest.approx(expected, rel=1e-12)
 
 
-def test_cash_attribution_sensitivity_matches_review_four():
+def test_cash_attribution_sensitivity_matches_review_four(fixed_quotes):
     """审查 1-4：要偿还净经营占用时，中钢国际→回避、山东出版→回避、长江传媒→等待、宁德时代→等待。
 
     正式结论不变；净经营占用按年报科目手算（中钢：应付 124.32 ＋ 合同负债 47.44 − 应收等 85.75
-    ＝ 86.01 亿元）。非临界候选相应从 9 家剩 8 家。
+    ＝ 86.01 亿元）。非临界候选相应从 9 家剩 8 家。行情用固定夹具（2026-11-27），不随每日更新变化。
     """
     from pathlib import Path
 
