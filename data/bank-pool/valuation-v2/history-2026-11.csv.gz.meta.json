@@ -13,11 +13,11 @@
     "dividend_yield",
     "source"
   ],
-  "content_hash": "4e2b84131e6c78ba1dcbb165457679345f358689c5380c8518e11b259e03a4e7",
-  "size_bytes": 69009,
+  "content_hash": "8d2eae82de4d91fb11830a8a7a2a2c7d52d59527844e4aa6449dbe606f5f3726",
+  "size_bytes": 69008,
   "kind": "bank-valuation-history",
   "source_id": "bank.valuation.history",
   "publisher": "本系统（新行）／东方财富（旧行）",
   "definition_note": "月末市净率序列；旧行 source=eastmoney，追加或替换未完成月份的月末行 source=system。取不到价的银行不写空行，已有市净率的旧行不被空行替换；补齐最后一个有市净率的月份到上个月之间缺的月份。",
-  "generated_at": "2026-12-01T18:46:57+08:00"
+  "generated_at": "2026-12-02T18:36:07+08:00"
 }
